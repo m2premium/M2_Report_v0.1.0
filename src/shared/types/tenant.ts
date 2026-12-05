@@ -1,0 +1,803 @@
+import type { OrganizationAuditEventRecord } from './common.ts';
+
+export type PlatformRole = 'super_admin' | 'org_admin' | 'org_user';
+
+export type OrganizationMemberRole = 'org_admin' | 'org_user';
+
+export type AccountStatus = 'active' | 'locked' | 'suspended' | 'disabled';
+
+export type OrganizationStatus =
+  | 'PENDING'
+  | 'ACTIVE'
+  | 'SUSPENDED'
+  | 'INACTIVE'
+  | 'CLOSED';
+
+export type OrganizationType =
+  | 'enterprise'
+  | 'government'
+  | 'ngo'
+  | 'healthcare'
+  | 'education'
+  | 'research'
+  | 'other';
+
+export type PermissionKey =
+  | 'platform:manage'
+  | 'platform:orgs:read_all'
+  | 'platform:orgs:create'
+  | 'platform:roles:manage'
+  | 'platform:audit:read_all'
+  | 'platform:plans:manage'
+  | 'platform:subscriptions:manage'
+  | 'org:read'
+  | 'org:manage'
+  | 'org:settings:manage'
+  | 'org:members:read'
+  | 'org:members:manage'
+  | 'org:invites:manage'
+  | 'org:permissions:manage'
+  | 'org:audit:read'
+  | 'org:billing:read'
+  | 'org:billing:manage'
+  | 'org:submissions:review'
+  | 'org:reports:read'
+  | 'org:activity:read_own'
+  | 'org:submissions:submit'
+  | 'module:validation:access'
+  | 'module:collect:access'
+  | 'module:analysis:access';
+
+export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly PermissionKey[]>> = {
+  super_admin: [
+    'platform:manage',
+    'platform:orgs:read_all',
+    'platform:orgs:create',
+    'platform:roles:manage',
+    'platform:audit:read_all',
+    'platform:plans:manage',
+    'platform:subscriptions:manage',
+    'org:read',
+    'org:manage',
+    'org:settings:manage',
+    'org:members:read',
+    'org:members:manage',
+    'org:invites:manage',
+    'org:permissions:manage',
+    'org:audit:read',
+    'org:billing:read',
+    'org:billing:manage',
+    'org:submissions:review',
+    'org:submissions:submit',
+    'org:reports:read',
+    'org:activity:read_own',
+    'module:validation:access',
+    'module:collect:access',
+    'module:analysis:access',
+  ],
+  org_admin: [
+    'org:read',
+    'org:manage',
+    'org:settings:manage',
+    'org:members:read',
+    'org:members:manage',
+    'org:invites:manage',
+    'org:permissions:manage',
+    'org:audit:read',
+    'org:billing:read',
+    'org:billing:manage',
+    'org:submissions:review',
+    'org:submissions:submit',
+    'org:reports:read',
+    'org:activity:read_own',
+    'module:validation:access',
+    'module:collect:access',
+    'module:analysis:access',
+  ],
+  org_user: [
+    'org:read',
+    'org:activity:read_own',
+    'org:submissions:submit',
+    'module:validation:access',
+    'module:collect:access',
+    'module:analysis:access',
+  ],
+};
+
+export interface AuthenticatedPrincipal {
+  userId: string;
+  uid: string;
+  email: string;
+  displayName: string | null;
+  platformRole: PlatformRole;
+  accountStatus: AccountStatus;
+  sessionId?: string;
+}
+
+export interface ActiveSessionSummary {
+  sessionId: string;
+  authMethod: 'password' | 'firebase';
+  createdAt: string;
+  lastActivityAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface RoleDefinitionSummary {
+  code: PlatformRole;
+  displayName: string;
+  description: string;
+  permissions: readonly PermissionKey[];
+}
+
+export interface UserSummaryRecord {
+  id: string;
+  email: string;
+  displayName: string | null;
+  platformRole: PlatformRole;
+  accountStatus: AccountStatus;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export interface TenantContext {
+  organizationId: string;
+  organizationCode: string;
+  organizationSlug: string;
+  organizationName: string;
+  organizationStatus: OrganizationStatus;
+  effectiveRole: PlatformRole;
+  membershipRole: OrganizationMemberRole | null;
+  verifiedByServer: true;
+}
+
+export type SubscriptionTier = 'foundation' | 'team' | 'enterprise';
+
+export type SubscriptionVerificationStatus =
+  | 'unverified'
+  | 'pending_verification'
+  | 'verified_active'
+  | 'suspended'
+  | 'expired'
+  | 'cancelled';
+
+export type PlanDurationType = 'monthly' | 'quarterly' | 'yearly' | 'custom';
+
+export type Module003SubscriptionStatus =
+  | 'PENDING_PAYMENT'
+  | 'PAYMENT_VERIFIED'
+  | 'PENDING_APPROVAL'
+  | 'ACTIVE'
+  | 'EXPIRED'
+  | 'SUSPENDED'
+  | 'CANCELLED'
+  | 'PAYMENT_FAILED';
+
+export type PaymentTransactionStatus =
+  | 'PENDING'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'REFUNDED';
+
+export type PaymentVerificationState =
+  | 'UNVERIFIED'
+  | 'VERIFIED'
+  | 'FAILED'
+  | 'DISPUTED';
+
+export type ApprovalDecisionState = 'PENDING' | 'APPROVED' | 'REJECTED';
+export type ApprovalMode = 'MANUAL' | 'AUTO_24H';
+
+export interface SubscriptionPlanFeatures {
+  readonly validation: boolean;
+  readonly collect: boolean;
+  readonly analysis: boolean;
+  readonly exportFormats: readonly string[];
+  readonly maxMonthlyRecords: number | null;
+}
+
+export interface SubscriptionPlanRecord {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  priceCents: number;
+  currency: string;
+  durationType: PlanDurationType;
+  durationDays: number;
+  maxUsers: number;
+  features: SubscriptionPlanFeatures;
+  isActive: boolean;
+  subscribedOrgCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationSubscriptionRecord {
+  id: string;
+  organizationId: string;
+  organizationName?: string;
+  organizationCode?: string;
+  planId: string;
+  planCode: string;
+  planName: string;
+  priceCents: number;
+  currency: string;
+  maxUsers: number;
+  features: SubscriptionPlanFeatures;
+  status: Module003SubscriptionStatus;
+  startsAt: string | null;
+  expiresAt: string | null;
+  paymentVerifiedAt: string | null;
+  autoApproveAt: string | null;
+  approvedAt: string | null;
+  approvedByUserId: string | null;
+  approvedByEmail?: string | null;
+  approvalType: ApprovalMode | null;
+  rejectionReason: string | null;
+  suspensionReason: string | null;
+  renewalOfSubscriptionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentTransactionRecord {
+  id: string;
+  organizationId: string;
+  organizationName?: string;
+  organizationCode?: string;
+  subscriptionId: string;
+  planId: string;
+  planName?: string;
+  paymentReference: string;
+  providerCode: string;
+  providerTransactionId: string | null;
+  providerMode: 'sandbox_development' | 'live';
+  amountCents: number;
+  currency: string;
+  status: PaymentTransactionStatus;
+  verificationStatus: PaymentVerificationState;
+  failureReason: string | null;
+  paidAt: string | null;
+  verifiedAt: string | null;
+  refundedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentVerificationRecord {
+  id: string;
+  paymentTransactionId: string;
+  organizationId: string;
+  providerCode: string;
+  providerEventId: string;
+  verificationMethod: 'api' | 'webhook' | 'sandbox_webhook';
+  signatureValid: boolean;
+  verified: boolean;
+  outcome: PaymentVerificationState;
+  notes: string | null;
+  verifiedAt: string;
+}
+
+export interface SubscriptionApprovalRecord {
+  id: string;
+  subscriptionId: string;
+  organizationId: string;
+  paymentTransactionId: string | null;
+  decision: ApprovalDecisionState;
+  approvalType: ApprovalMode | null;
+  decidedByUserId: string | null;
+  decidedByEmail?: string | null;
+  reason: string | null;
+  scheduledAutoApproveAt: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+}
+
+export interface SubscriptionAuditEventRecord {
+  id: string;
+  organizationId: string;
+  subscriptionId: string | null;
+  paymentTransactionId: string | null;
+  actorUserId: string | null;
+  actorEmail?: string | null;
+  actorRole: string | null;
+  action: string;
+  previousStatus: string | null;
+  newStatus: string | null;
+  details: Record<string, unknown>;
+  requestId?: string;
+  createdAt: string;
+}
+
+export interface PaymentReceipt {
+  receiptNumber: string;
+  paymentReference: string;
+  providerTransactionId: string | null;
+  providerCode: string;
+  providerMode: 'sandbox_development' | 'live';
+  organizationId: string;
+  organizationName: string;
+  organizationCode: string;
+  planName: string;
+  planCode: string;
+  subscriptionId: string;
+  subscriptionStatus: Module003SubscriptionStatus;
+  amountCents: number;
+  currency: string;
+  paymentStatus: PaymentTransactionStatus;
+  verificationStatus: PaymentVerificationState;
+  paidAt: string | null;
+  verifiedAt: string | null;
+  issuedAt: string;
+}
+
+export interface OrganizationBillingOverview {
+  organizationId: string;
+  organizationName: string;
+  organizationCode: string;
+  providerMode: 'sandbox_development' | 'live';
+  isLiveProviderConfigured: boolean;
+  currentSubscription: OrganizationSubscriptionRecord | null;
+  latestPayment: PaymentTransactionRecord | null;
+  latestApproval: SubscriptionApprovalRecord | null;
+  activeUserCount: number;
+  plans: readonly SubscriptionPlanRecord[];
+  payments: readonly PaymentTransactionRecord[];
+  auditHistory: readonly SubscriptionAuditEventRecord[];
+}
+
+export interface AdminBillingOverview {
+  providerMode: 'sandbox_development' | 'live';
+  isLiveProviderConfigured: boolean;
+  summary: {
+    totalOrganizations: number;
+    activePlans: number;
+    pendingPayments: number;
+    pendingApprovals: number;
+    activeSubscriptions: number;
+  };
+  plans: readonly SubscriptionPlanRecord[];
+  subscriptions: readonly OrganizationSubscriptionRecord[];
+  payments: readonly PaymentTransactionRecord[];
+}
+
+export interface OrganizationSubscription {
+  organizationId: string;
+  tier: SubscriptionTier;
+  verificationStatus: SubscriptionVerificationStatus;
+  seatLimit: number;
+  activeSeats: number;
+  verifiedPaymentReference: string | null;
+  updatedAt: string;
+}
+
+export interface OrganizationAdminSummary {
+  userId: string;
+  email: string;
+  displayName: string | null;
+  role: OrganizationMemberRole;
+  status: 'active' | 'invited' | 'revoked';
+}
+
+export interface Organization {
+  id: string;
+  code: string;
+  slug: string;
+  name: string;
+  contactEmail: string | null;
+  contactPhone: string | null;
+  address: string | null;
+  country: string | null;
+  organizationType: OrganizationType;
+  registeredAt: string;
+  status: OrganizationStatus;
+  subscriptionReference: string | null;
+  subscriptionTier: SubscriptionTier;
+  subscriptionStatus: SubscriptionVerificationStatus;
+  seatLimit: number;
+  userCount?: number;
+  primaryAdmin?: OrganizationAdminSummary | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrganizationSettings {
+  organizationId: string;
+  timezone: string;
+  locale: string;
+  defaultExportFormat: 'csv' | 'xlsx' | 'json' | 'pdf';
+  requireAdminApproval: boolean;
+  dataRetentionDays: number;
+  updatedAt: string;
+}
+
+export interface OrganizationMemberRecord {
+  membershipId: string;
+  organizationId: string;
+  userId: string;
+  email: string;
+  displayName: string | null;
+  memberRole: OrganizationMemberRole;
+  membershipStatus: 'active' | 'invited' | 'suspended' | 'deactivated' | 'revoked';
+  accountStatus: AccountStatus;
+  isPrimaryAdmin: boolean;
+  lastLoginAt?: string | null;
+  lastActivityAt?: string | null;
+  grantedPermissions?: readonly GranularPermissionCode[];
+  joinedAt: string;
+}
+
+export interface OrganizationProfileDetails {
+  organization: Organization;
+  settings: OrganizationSettings;
+  userCount: number;
+  activeAdminCount: number;
+  primaryAdmin: OrganizationAdminSummary | null;
+}
+
+export interface OrganizationDashboardData extends OrganizationProfileDetails {
+  subscriptionPlaceholder: {
+    tier: SubscriptionTier;
+    verificationStatus: SubscriptionVerificationStatus;
+    reference: string | null;
+    seatLimit: number;
+    billingConnected: false;
+    notice: string;
+  };
+  recentActivity: readonly OrganizationAuditEventRecord[];
+}
+
+export interface OrganizationMembership {
+  id: string;
+  organizationId: string;
+  organizationCode: string;
+  organizationName: string;
+  organizationSlug: string;
+  organizationStatus: OrganizationStatus;
+  userId: string;
+  role: OrganizationMemberRole;
+  status: 'active' | 'invited' | 'revoked';
+  createdAt: string;
+}
+
+export type ModulePermissionDomain =
+  | 'validation'
+  | 'collect'
+  | 'analysis'
+  | 'reports'
+  | 'user_management'
+  | 'org_settings';
+
+export type ModulePermissionAction =
+  | 'view'
+  | 'create'
+  | 'edit'
+  | 'delete'
+  | 'export'
+  | 'approve';
+
+export type GranularPermissionCode = `${ModulePermissionDomain}:${ModulePermissionAction}`;
+
+export const MODULE_PERMISSION_DOMAINS: readonly {
+  domain: ModulePermissionDomain;
+  label: string;
+  actions: readonly ModulePermissionAction[];
+  orgUserAllowedActions: readonly ModulePermissionAction[];
+}[] = [
+  {
+    domain: 'validation',
+    label: 'Validation',
+    actions: ['view', 'create', 'edit', 'delete', 'export', 'approve'],
+    orgUserAllowedActions: ['view', 'create', 'edit', 'export'],
+  },
+  {
+    domain: 'collect',
+    label: 'Collect',
+    actions: ['view', 'create', 'edit', 'delete', 'export', 'approve'],
+    orgUserAllowedActions: ['view', 'create', 'edit', 'export'],
+  },
+  {
+    domain: 'analysis',
+    label: 'Analysis',
+    actions: ['view', 'create', 'edit', 'delete', 'export', 'approve'],
+    orgUserAllowedActions: ['view', 'create', 'export'],
+  },
+  {
+    domain: 'reports',
+    label: 'Reports',
+    actions: ['view', 'create', 'edit', 'delete', 'export', 'approve'],
+    orgUserAllowedActions: ['view', 'export'],
+  },
+  {
+    domain: 'user_management',
+    label: 'User Management',
+    actions: ['view', 'create', 'edit', 'delete', 'approve'],
+    orgUserAllowedActions: [],
+  },
+  {
+    domain: 'org_settings',
+    label: 'Organization Settings',
+    actions: ['view', 'edit'],
+    orgUserAllowedActions: [],
+  },
+] as const;
+
+export const ALL_GRANULAR_PERMISSIONS: readonly GranularPermissionCode[] =
+  MODULE_PERMISSION_DOMAINS.flatMap((entry) =>
+    entry.actions.map(
+      (action) => `${entry.domain}:${action}` as GranularPermissionCode,
+    ),
+  );
+
+export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED';
+
+export interface UserInvitationRecord {
+  id: string;
+  organizationId: string;
+  email: string;
+  displayName: string | null;
+  invitedRole: OrganizationMemberRole;
+  initialPermissions: readonly GranularPermissionCode[];
+  status: InvitationStatus;
+  invitedByUserId: string | null;
+  invitedByEmail?: string | null;
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface OrganizationSeatPolicy {
+  hasActiveSubscription: boolean;
+  subscriptionStatus: Module003SubscriptionStatus | 'NONE';
+  planName: string | null;
+  maxUsers: number;
+  activeUsers: number;
+  pendingInvites: number;
+  usedSeats: number;
+  availableSeats: number;
+  canAddUsers: boolean;
+  blockReason: string | null;
+}
+
+export interface OrgUsersDashboardSummary {
+  totalUsers: number;
+  activeUsers: number;
+  pendingInvites: number;
+  availableSeats: number;
+  seatPolicy: OrganizationSeatPolicy;
+}
+
+export interface PlatformUserStatistics {
+  totalUsers: number;
+  activeUsers: number;
+  suspendedUsers: number;
+  disabledUsers: number;
+  lockedUsers: number;
+  pendingInvites: number;
+  superAdmins: number;
+  orgAdmins: number;
+  orgUsers: number;
+}
+
+export interface ModuleUpdateManifest {
+  moduleId: string;
+  version: string;
+  minCoreVersion: string;
+  targetSchemaVersion: number;
+  compatibleApiVersions: readonly string[];
+  migrationKeys: readonly string[];
+  releaseNotes: string;
+  issuedAt: string;
+  signature: string;
+}
+
+export interface ModuleUpdateStatusRecord {
+  moduleId: string;
+  displayName: string;
+  installedVersion: string;
+  previousVersion: string | null;
+  schemaVersion: number;
+  previousSchemaVersion: number | null;
+  status: 'installed' | 'updating' | 'rolled_back' | 'failed';
+  lastError: string | null;
+  compatible: boolean;
+  updatedAt: string;
+}
+
+export interface AuthProviderInterface {
+  verifyToken(token: string): Promise<AuthenticatedPrincipal>;
+}
+
+export interface AuthorizationService {
+  getPermissionsForRole(role: PlatformRole): readonly PermissionKey[];
+  hasPermission(role: PlatformRole, permission: PermissionKey): boolean;
+  assertPermission(role: PlatformRole, permission: PermissionKey): void;
+}
+
+// Module 005: Approval & Submission Workflow contracts
+
+export type SubmissionType =
+  | 'validation_report'
+  | 'collect_submission'
+  | 'analysis_report';
+
+export type SubmissionStatus =
+  | 'DRAFT'
+  | 'SUBMITTED'
+  | 'UNDER_REVIEW'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'FORWARDING'
+  | 'FORWARDED'
+  | 'FORWARD_FAILED'
+  | 'WITHDRAWN';
+
+export type ForwardingQueueStatus =
+  | 'QUEUED'
+  | 'IN_PROGRESS'
+  | 'SUCCEEDED'
+  | 'RETRY_SCHEDULED'
+  | 'FAILED';
+
+export type NotificationEventType =
+  | 'submission.received'
+  | 'submission.awaiting_review'
+  | 'submission.approved'
+  | 'submission.rejected'
+  | 'forwarding.succeeded'
+  | 'forwarding.failed';
+
+export interface SubmissionFileRef {
+  readonly fileId: string;
+  readonly fileName: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly checksumSha256?: string;
+  readonly storageRef?: string;
+}
+
+export interface SubmissionSourceCapability {
+  readonly submissionType: SubmissionType;
+  readonly sourceModuleId: 'm2-validation' | 'm2-collect' | 'm2-analysis';
+  readonly label: string;
+  readonly integrationState: 'active' | 'interface_ready_pending_module';
+  readonly allowsPostRejectionEdit: boolean;
+  readonly note: string;
+}
+
+export interface SubmissionVersionRecord {
+  readonly id: string;
+  readonly submissionId: string;
+  readonly versionNumber: number;
+  readonly title: string;
+  readonly summary: string | null;
+  readonly payloadSnapshot: Record<string, unknown>;
+  readonly snapshotSha256: string;
+  readonly fileReferences: readonly SubmissionFileRef[];
+  readonly validationSummary: Record<string, unknown>;
+  readonly createdByUserId: string;
+  readonly createdByEmail?: string | null;
+  readonly isImmutable: boolean;
+  readonly createdAt: string;
+}
+
+export interface SubmissionDecisionRecord {
+  readonly id: string;
+  readonly submissionId: string;
+  readonly submissionVersionId: string;
+  readonly reviewerUserId: string;
+  readonly reviewerEmail?: string | null;
+  readonly reviewerDisplayName?: string | null;
+  readonly decision: 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'WITHDRAWN';
+  readonly reason: string | null;
+  readonly notes: string | null;
+  readonly createdAt: string;
+}
+
+export interface ForwardingAttemptRecord {
+  readonly id: string;
+  readonly attemptNumber: number;
+  readonly endpointUrl: string;
+  readonly httpStatus: number | null;
+  readonly outcome:
+    | 'SUCCEEDED'
+    | 'RETRYABLE_FAILURE'
+    | 'PERMANENT_FAILURE'
+    | 'CONFIG_MISSING';
+  readonly errorMessage: string | null;
+  readonly durationMs: number | null;
+  readonly createdAt: string;
+}
+
+export interface CentralAcknowledgementRecord {
+  readonly id: string;
+  readonly centralReceiptId: string;
+  readonly idempotencyKey: string;
+  readonly statusCode: number;
+  readonly responseDigest: string;
+  readonly remoteOrganizationVerified: boolean;
+  readonly acknowledgedAt: string;
+}
+
+export interface ForwardingJobRecord {
+  readonly id: string;
+  readonly submissionId: string;
+  readonly submissionVersionId: string;
+  readonly idempotencyKey: string;
+  readonly status: ForwardingQueueStatus;
+  readonly attemptCount: number;
+  readonly maxAttempts: number;
+  readonly nextAttemptAt: string;
+  readonly lastAttemptAt: string | null;
+  readonly lastError: string | null;
+  readonly lastHttpStatus: number | null;
+  readonly targetEndpoint: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface SubmissionRecord {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly organizationName?: string;
+  readonly submissionType: SubmissionType;
+  readonly sourceModuleId: 'm2-validation' | 'm2-collect' | 'm2-analysis';
+  readonly sourceRecordRef: string | null;
+  readonly title: string;
+  readonly summary: string | null;
+  readonly status: SubmissionStatus;
+  readonly currentVersion: number;
+  readonly submittedByUserId: string;
+  readonly submittedByEmail?: string | null;
+  readonly submittedByName?: string | null;
+  readonly reviewedByUserId: string | null;
+  readonly reviewedByEmail?: string | null;
+  readonly reviewedByName?: string | null;
+  readonly parentSubmissionId: string | null;
+  readonly lockedAfterApproval: boolean;
+  readonly rejectionReason: string | null;
+  readonly forwardingStatus: ForwardingQueueStatus | null;
+  readonly forwardingError: string | null;
+  readonly centralReceiptId: string | null;
+  readonly submittedAt: string | null;
+  readonly reviewStartedAt: string | null;
+  readonly decidedAt: string | null;
+  readonly forwardedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface SubmissionDetailBundle {
+  readonly submission: SubmissionRecord;
+  readonly versions: readonly SubmissionVersionRecord[];
+  readonly decisions: readonly SubmissionDecisionRecord[];
+  readonly forwardingJob: ForwardingJobRecord | null;
+  readonly forwardingAttempts: readonly ForwardingAttemptRecord[];
+  readonly acknowledgement: CentralAcknowledgementRecord | null;
+  readonly centralServerConfigured: boolean;
+  readonly sourceCapability: SubmissionSourceCapability;
+}
+
+export interface WorkflowNotificationRecord {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly submissionId: string;
+  readonly eventType: NotificationEventType;
+  readonly title: string;
+  readonly message: string;
+  readonly isRead: boolean;
+  readonly readAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface SubmissionQueueSummary {
+  readonly pendingCount: number;
+  readonly underReviewCount: number;
+  readonly approvedForwardingCount: number;
+  readonly forwardedCount: number;
+  readonly failedForwardCount: number;
+  readonly rejectedCount: number;
+}
+

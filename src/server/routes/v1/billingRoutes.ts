@@ -1,0 +1,787 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import {
+  approveSubscriptionManually,
+  createSubscriptionPlan,
+  getAdminBillingOverview,
+  getOrganizationBillingOverview,
+  getPaymentReceipt,
+  listSubscriptionPlans,
+  rejectSubscriptionManually,
+  setOrganizationSubscriptionSuspension,
+  setSubscriptionPlanActive,
+  updateSubscriptionPlan,
+} from '../../../db/subscriptionRepository.ts';
+import { recordOrganizationAuditEvent } from '../../../db/organizationRepository.ts';
+import { getServerEnv } from '../../config/env.ts';
+import {
+  NotFoundError,
+  ValidationError,
+  sendSuccess,
+} from '../../errors/AppError.ts';
+import {
+  requireAuth,
+  requirePermission,
+  resolveTenantContext,
+} from '../../middleware/auth.ts';
+import { getActivePaymentProvider } from '../../services/paymentProvider.ts';
+import { auditLogger } from '../../services/platformServices.ts';
+import {
+  formatReceiptAsText,
+  initiateOrganizationSubscriptionPayment,
+  mapSubscriptionDomainError,
+  processVerifiedPaymentWebhook,
+  runSubscriptionLifecycleSweep,
+  verifyOrganizationPaymentFromProvider,
+} from '../../services/subscriptionService.ts';
+
+const PlanDurationEnum = z.enum(['monthly', 'quarterly', 'yearly', 'custom']);
+
+const PlanFeaturesSchema = z.object({
+  validation: z.boolean().default(true),
+  collect: z.boolean().default(true),
+  analysis: z.boolean().default(true),
+  exportFormats: z.array(z.string().trim().min(1)).default(['csv', 'json']),
+  maxMonthlyRecords: z.coerce.number().int().positive().nullable().default(null),
+});
+
+const CreatePlanSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(
+      /^[A-Z0-9][A-Z0-9_-]{1,31}$/,
+      'Plan code must be 2-32 uppercase alphanumeric characters, hyphens, or underscores.',
+    ),
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(240).optional().nullable(),
+  priceCents: z.coerce.number().int().min(100, 'Price must be at least 100 minor units.'),
+  currency: z.string().trim().toUpperCase().length(3).default('GBP'),
+  durationType: PlanDurationEnum.default('monthly'),
+  durationDays: z.coerce.number().int().min(1).max(3650).optional().nullable(),
+  maxUsers: z.coerce.number().int().min(1).max(100000),
+  features: PlanFeaturesSchema.default({
+    validation: true,
+    collect: true,
+    analysis: true,
+    exportFormats: ['csv', 'json'],
+    maxMonthlyRecords: null,
+  }),
+  isActive: z.boolean().default(true),
+});
+
+const UpdatePlanSchema = z
+  .object({
+    name: z.string().trim().min(2).max(80).optional(),
+    description: z.string().trim().max(240).optional().nullable(),
+    priceCents: z.coerce.number().int().min(100).optional(),
+    currency: z.string().trim().toUpperCase().length(3).optional(),
+    durationType: PlanDurationEnum.optional(),
+    durationDays: z.coerce.number().int().min(1).max(3650).optional().nullable(),
+    maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
+    features: PlanFeaturesSchema.optional(),
+  })
+  .strict();
+
+const SetPlanStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
+const InitiateSubscriptionSchema = z.object({
+  planId: z.coerce.number().int().positive(),
+  idempotencyKey: z.string().trim().min(4).max(120).optional(),
+});
+
+const VerifyPaymentSchema = z.object({
+  simulateOutcome: z.enum(['succeeded', 'failed', 'unverified']).optional(),
+});
+
+const ApproveSubscriptionSchema = z.object({
+  reason: z.string().trim().max(240).optional(),
+});
+
+const RejectSubscriptionSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'A clear rejection reason is required.')
+    .max(240),
+});
+
+const SuspendReactivateSchema = z.object({
+  action: z.enum(['suspend', 'reactivate']),
+  reason: z.string().trim().max(240).optional(),
+});
+
+const WebhookPayloadSchema = z.object({
+  eventId: z.string().trim().min(4).max(128),
+  paymentReference: z.string().trim().min(4).max(128),
+  providerTransactionId: z.string().trim().max(128).optional(),
+  status: z.enum(['succeeded', 'failed', 'disputed', 'pending']),
+  amountCents: z.coerce.number().int().nonnegative().optional(),
+  currency: z.string().trim().toUpperCase().length(3).optional(),
+  notes: z.string().trim().max(240).optional(),
+});
+
+export interface BillingRouterOptions {
+  webhookSecret?: string;
+}
+
+export function createBillingRouter(options: BillingRouterOptions = {}): Router {
+  const router = Router();
+  const env = getServerEnv();
+
+  // --- Super Admin Plan & Subscription Governance ---
+
+  router.get(
+    '/admin/billing/overview',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const statusFilter =
+          typeof req.query.status === 'string' && req.query.status.trim().length > 0
+            ? req.query.status.trim().toUpperCase()
+            : undefined;
+        const provider = getActivePaymentProvider();
+        const overview = await getAdminBillingOverview({
+          providerMode: provider.mode,
+          isLiveProviderConfigured: env.isLivePaymentProviderConfigured,
+          statusFilter,
+        });
+        return sendSuccess(req, res, overview);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/admin/plans',
+    requireAuth,
+    requirePermission('platform:plans:manage'),
+    async (req, res, next) => {
+      try {
+        const plans = await listSubscriptionPlans({ includeInactive: true });
+        return sendSuccess(req, res, { plans });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/plans',
+    requireAuth,
+    requirePermission('platform:plans:manage'),
+    async (req, res, next) => {
+      try {
+        const parsed = CreatePlanSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please check the subscription plan details.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let plan;
+        try {
+          plan = await createSubscriptionPlan({
+            code: parsed.data.code,
+            name: parsed.data.name,
+            description: parsed.data.description ?? null,
+            priceCents: parsed.data.priceCents,
+            currency: parsed.data.currency,
+            durationType: parsed.data.durationType,
+            durationDays: parsed.data.durationDays ?? null,
+            maxUsers: parsed.data.maxUsers,
+            features: parsed.data.features,
+            isActive: parsed.data.isActive,
+            createdByUserId: Number(principal.userId),
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        await auditLogger
+          .record({
+            organizationId: null,
+            actorUserId: principal.userId,
+            actorRole: principal.platformRole,
+            action: 'plan.created',
+            resourceType: 'subscription_plan',
+            resourceId: plan.id,
+            metadata: {
+              code: plan.code,
+              priceCents: plan.priceCents,
+              currency: plan.currency,
+              durationType: plan.durationType,
+              durationDays: plan.durationDays,
+              maxUsers: plan.maxUsers,
+            },
+            requestId: req.requestId,
+          })
+          .catch(() => undefined);
+
+        return sendSuccess(req, res, plan, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/admin/plans/:planId',
+    requireAuth,
+    requirePermission('platform:plans:manage'),
+    async (req, res, next) => {
+      try {
+        const planId = Number(req.params.planId);
+        if (!Number.isInteger(planId) || planId <= 0) {
+          throw new ValidationError('Invalid subscription plan identifier.');
+        }
+
+        const parsed = UpdatePlanSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please check the subscription plan updates.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let updated;
+        try {
+          updated = await updateSubscriptionPlan(planId, parsed.data);
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        await auditLogger
+          .record({
+            organizationId: null,
+            actorUserId: principal.userId,
+            actorRole: principal.platformRole,
+            action: 'plan.updated',
+            resourceType: 'subscription_plan',
+            resourceId: updated.id,
+            metadata: { updatedFields: Object.keys(parsed.data) },
+            requestId: req.requestId,
+          })
+          .catch(() => undefined);
+
+        return sendSuccess(req, res, updated);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/admin/plans/:planId/status',
+    requireAuth,
+    requirePermission('platform:plans:manage'),
+    async (req, res, next) => {
+      try {
+        const planId = Number(req.params.planId);
+        if (!Number.isInteger(planId) || planId <= 0) {
+          throw new ValidationError('Invalid subscription plan identifier.');
+        }
+
+        const parsed = SetPlanStatusSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError('Provide isActive boolean.');
+        }
+
+        const principal = req.principal!;
+        let updated;
+        try {
+          updated = await setSubscriptionPlanActive(planId, parsed.data.isActive);
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        await auditLogger
+          .record({
+            organizationId: null,
+            actorUserId: principal.userId,
+            actorRole: principal.platformRole,
+            action: 'plan.status_changed',
+            resourceType: 'subscription_plan',
+            resourceId: updated.id,
+            metadata: { isActive: updated.isActive },
+            requestId: req.requestId,
+          })
+          .catch(() => undefined);
+
+        return sendSuccess(req, res, updated);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/admin/subscriptions',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const statusFilter =
+          typeof req.query.status === 'string' && req.query.status.trim().length > 0
+            ? req.query.status.trim().toUpperCase()
+            : undefined;
+        const provider = getActivePaymentProvider();
+        const overview = await getAdminBillingOverview({
+          providerMode: provider.mode,
+          isLiveProviderConfigured: env.isLivePaymentProviderConfigured,
+          statusFilter,
+        });
+        return sendSuccess(req, res, { subscriptions: overview.subscriptions });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/subscriptions/:subscriptionId/approve',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const subscriptionId = Number(req.params.subscriptionId);
+        if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) {
+          throw new ValidationError('Invalid subscription identifier.');
+        }
+
+        const parsed = ApproveSubscriptionSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid approval payload.');
+        }
+
+        const principal = req.principal!;
+        let approved;
+        try {
+          approved = await approveSubscriptionManually({
+            subscriptionId,
+            approvedByUserId: Number(principal.userId),
+            reason: parsed.data.reason ?? null,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, approved);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/subscriptions/:subscriptionId/reject',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const subscriptionId = Number(req.params.subscriptionId);
+        if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) {
+          throw new ValidationError('Invalid subscription identifier.');
+        }
+
+        const parsed = RejectSubscriptionSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'A rejection reason is required.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let rejected;
+        try {
+          rejected = await rejectSubscriptionManually({
+            subscriptionId,
+            rejectedByUserId: Number(principal.userId),
+            reason: parsed.data.reason,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, rejected);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/admin/subscriptions/:subscriptionId/status',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const subscriptionId = Number(req.params.subscriptionId);
+        if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) {
+          throw new ValidationError('Invalid subscription identifier.');
+        }
+
+        const parsed = SuspendReactivateSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError('Provide action ("suspend" or "reactivate").');
+        }
+
+        const principal = req.principal!;
+        let updated;
+        try {
+          updated = await setOrganizationSubscriptionSuspension({
+            subscriptionId,
+            action: parsed.data.action,
+            actorUserId: Number(principal.userId),
+            reason: parsed.data.reason ?? null,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, updated);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/billing/sweep',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const result = await runSubscriptionLifecycleSweep(
+          new Date(),
+          req.requestId,
+        );
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/admin/payments/:paymentId/receipt',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const paymentId = Number(req.params.paymentId);
+        if (!Number.isInteger(paymentId) || paymentId <= 0) {
+          throw new ValidationError('Invalid payment identifier.');
+        }
+
+        const receipt = await getPaymentReceipt({ paymentId });
+        if (!receipt) {
+          throw new NotFoundError('Payment receipt was not found.');
+        }
+
+        if (req.query.format === 'txt') {
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="receipt-${receipt.paymentReference}.txt"`,
+          );
+          res.status(200).send(formatReceiptAsText(receipt));
+          return;
+        }
+
+        return sendSuccess(req, res, receipt);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --- Organization Admin Billing & Subscription Routes ---
+
+  router.get(
+    '/org/billing',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:billing:read'),
+    async (req, res, next) => {
+      try {
+        const provider = getActivePaymentProvider();
+        let overview;
+        try {
+          overview = await getOrganizationBillingOverview({
+            organizationId: Number(req.tenantContext!.organizationId),
+            providerMode: provider.mode,
+            isLiveProviderConfigured: env.isLivePaymentProviderConfigured,
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+        return sendSuccess(req, res, overview);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/plans',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:billing:read'),
+    async (req, res, next) => {
+      try {
+        const plans = await listSubscriptionPlans({ includeInactive: false });
+        return sendSuccess(req, res, { plans });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/subscriptions/initiate',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:billing:manage'),
+    async (req, res, next) => {
+      try {
+        const parsed = InitiateSubscriptionSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please select a valid subscription plan.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        const tenant = req.tenantContext!;
+
+        let result;
+        try {
+          result = await initiateOrganizationSubscriptionPayment({
+            organizationId: Number(tenant.organizationId),
+            planId: parsed.data.planId,
+            initiatedByUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            idempotencyKey: parsed.data.idempotencyKey,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, result, result.deduplicated ? 200 : 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/payments/:paymentId/verify',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:billing:manage'),
+    async (req, res, next) => {
+      try {
+        const paymentId = Number(req.params.paymentId);
+        if (!Number.isInteger(paymentId) || paymentId <= 0) {
+          throw new ValidationError('Invalid payment identifier.');
+        }
+
+        const parsed = VerifyPaymentSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid verification request.');
+        }
+
+        const principal = req.principal!;
+        const tenant = req.tenantContext!;
+
+        let verification;
+        try {
+          verification = await verifyOrganizationPaymentFromProvider({
+            paymentId,
+            organizationId: Number(tenant.organizationId),
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            simulateOutcome: parsed.data.simulateOutcome,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, verification);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/payments',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:billing:read'),
+    async (req, res, next) => {
+      try {
+        const provider = getActivePaymentProvider();
+        const overview = await getOrganizationBillingOverview({
+          organizationId: Number(req.tenantContext!.organizationId),
+          providerMode: provider.mode,
+          isLiveProviderConfigured: env.isLivePaymentProviderConfigured,
+        });
+        return sendSuccess(req, res, { payments: overview.payments });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/payments/:paymentId/receipt',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:billing:read'),
+    async (req, res, next) => {
+      try {
+        const paymentId = Number(req.params.paymentId);
+        if (!Number.isInteger(paymentId) || paymentId <= 0) {
+          throw new ValidationError('Invalid payment identifier.');
+        }
+
+        const receipt = await getPaymentReceipt({
+          paymentId,
+          scopedOrganizationId: Number(req.tenantContext!.organizationId),
+        });
+
+        if (!receipt) {
+          throw new NotFoundError('Payment receipt was not found for this organization.');
+        }
+
+        if (req.query.format === 'txt') {
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="receipt-${receipt.paymentReference}.txt"`,
+          );
+          res.status(200).send(formatReceiptAsText(receipt));
+          return;
+        }
+
+        return sendSuccess(req, res, receipt);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --- Trusted Payment Provider Webhook (Signature-Verified, Idempotent) ---
+
+  const handleWebhook = async (
+    req: Parameters<Parameters<typeof router.post>[1]>[0],
+    res: Parameters<Parameters<typeof router.post>[1]>[1],
+    next: Parameters<Parameters<typeof router.post>[1]>[2],
+  ) => {
+    try {
+      const signatureHeader =
+        req.header('x-m2-signature') ?? req.header('stripe-signature') ?? undefined;
+      const timestampHeader = req.header('x-m2-timestamp') ?? undefined;
+      const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
+
+      const parsed = WebhookPayloadSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new ValidationError(
+          'Invalid payment webhook payload.',
+          parsed.error.issues.map((issue) => ({
+            field: issue.path.join('.'),
+            message: issue.message,
+          })),
+        );
+      }
+
+      let processed;
+      try {
+        processed = await processVerifiedPaymentWebhook({
+          rawBody,
+          signatureHeader,
+          timestampHeader,
+          secretOverride: options.webhookSecret,
+          payload: parsed.data,
+          requestId: req.requestId,
+        });
+      } catch (domainErr) {
+        if (
+          domainErr instanceof Error &&
+          domainErr.name === 'AuthorizationError'
+        ) {
+          await auditLogger
+            .record({
+              organizationId: null,
+              actorUserId: null,
+              actorRole: 'webhook',
+              action: 'webhook.rejected',
+              resourceType: 'payment_webhook',
+              resourceId: parsed.data.paymentReference,
+              metadata: { reason: domainErr.message },
+              requestId: req.requestId,
+            })
+            .catch(() => undefined);
+        }
+        mapSubscriptionDomainError(domainErr);
+      }
+
+      if (processed.duplicate) {
+        await recordOrganizationAuditEvent({
+          organizationId: Number(processed.payment.organizationId),
+          actorUserId: null,
+          actorRole: 'webhook',
+          action: 'webhook.duplicate_ignored',
+          result: 'success',
+          targetType: 'payment_transaction',
+          targetId: processed.payment.paymentReference,
+          details: { eventId: parsed.data.eventId },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+      }
+
+      return sendSuccess(req, res, {
+        received: true,
+        duplicate: processed.duplicate,
+        payment: processed.payment,
+        subscription: processed.subscription,
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  router.post('/payments/webhook', handleWebhook);
+  router.post('/payments/webhook/:providerCode', handleWebhook);
+
+  return router;
+}

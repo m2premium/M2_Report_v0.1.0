@@ -1,0 +1,6 @@
+{
+  "name": "M2 Report",
+  "description": "Lightweight, modular, multi-tenant data platform uniting M2 Validation, M2 Collect, and M2 Analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

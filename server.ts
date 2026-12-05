@@ -1,0 +1,99 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import express from 'express';
+import { getServerEnv } from './src/server/config/env.ts';
+import {
+  NotFoundError,
+  errorHandlerMiddleware,
+} from './src/server/errors/AppError.ts';
+import { createLogger } from './src/server/logging/logger.ts';
+import { requestContextMiddleware } from './src/server/middleware/auth.ts';
+import { createV1Router } from './src/server/routes/v1/index.ts';
+import { startSubscriptionLifecycleScheduler } from './src/server/services/subscriptionService.ts';
+import { startForwardingQueueScheduler } from './src/server/services/submissionWorkflowService.ts';
+import { validateModuleRegistry } from './src/shared/registry/moduleRegistry.ts';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export async function createServerApp() {
+  const env = getServerEnv();
+  const logger = createLogger('server', env.logLevel);
+
+  const registryCheck = validateModuleRegistry();
+  if (!registryCheck.valid) {
+    throw new Error(
+      `Module registry validation failed: ${registryCheck.errors.join('; ')}`,
+    );
+  }
+
+  const app = express();
+  app.disable('x-powered-by');
+
+  app.use(requestContextMiddleware);
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request).rawBody = buf;
+      },
+    }),
+  );
+
+  app.use('/api/v1', createV1Router());
+
+  app.use('/api', (req, _res, next) => {
+    next(new NotFoundError(`API route not found: ${req.method} ${req.path}`));
+  });
+
+  if (env.nodeEnv !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res, next) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        next(new NotFoundError('Frontend build output not found.'));
+      }
+    });
+  }
+
+  app.use(errorHandlerMiddleware);
+
+  return { app, env, logger };
+}
+
+const isEntrypoint =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isEntrypoint) {
+  createServerApp()
+    .then(({ app, env, logger }) => {
+      startSubscriptionLifecycleScheduler();
+      startForwardingQueueScheduler();
+      app.listen(env.port, '0.0.0.0', () => {
+        logger.info('M2 Report server started', {
+          port: env.port,
+          nodeEnv: env.nodeEnv,
+          databaseConfigured: env.isDatabaseConfigured,
+        });
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start M2 Report server:', err);
+      process.exit(1);
+    });
+}

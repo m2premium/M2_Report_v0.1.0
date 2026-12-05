@@ -1,0 +1,217 @@
+import type { PermissionKey, PlatformRole } from '../types/tenant.ts';
+import { ROLE_PERMISSIONS } from '../types/tenant.ts';
+
+export type ModuleId =
+  | 'm2-core'
+  | 'm2-users'
+  | 'm2-approval'
+  | 'm2-validation'
+  | 'm2-collect'
+  | 'm2-analysis';
+
+export type ModuleStatus = 'operational' | 'foundation_ready' | 'disabled';
+
+export type ModuleLifecycleState =
+  | 'active'
+  | 'registered'
+  | 'deprecated'
+  | 'maintenance';
+
+export type SupportedPlatform = 'web' | 'android' | 'ios' | 'tablet';
+
+export interface ModuleDefinition {
+  readonly id: ModuleId;
+  readonly displayName: string;
+  readonly version: string;
+  readonly schemaVersion: number;
+  readonly minCoreVersion: string;
+  readonly compatibleApiVersions: readonly string[];
+  readonly migrationKeys: readonly string[];
+  readonly description: string;
+  readonly status: ModuleStatus;
+  readonly dependencies: readonly ModuleId[];
+  readonly requiredPermissions: readonly PermissionKey[];
+  readonly apiNamespace: `/api/v1/${string}`;
+  readonly lifecycleState: ModuleLifecycleState;
+  readonly supportedPlatforms: readonly SupportedPlatform[];
+  readonly routePath: string;
+}
+
+/**
+ * Single authoritative module registry for M2 Report.
+ * Do not duplicate module definitions elsewhere in client or server code.
+ */
+export const AUTHORITATIVE_MODULES: readonly ModuleDefinition[] = [
+  {
+    id: 'm2-core',
+    displayName: 'Core Platform Services',
+    version: '0.3.0',
+    schemaVersion: 3,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['000_core', '001_auth', '002_orgs', '003_subscriptions'],
+    description:
+      'Multi-tenant isolation, role-based access control, structured audit logging, versioned API routing, and subscription billing.',
+    status: 'operational',
+    dependencies: [],
+    requiredPermissions: ['org:read'],
+    apiNamespace: '/api/v1/platform',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/platform',
+  },
+  {
+    id: 'm2-users',
+    displayName: 'User Management & Permissions',
+    version: '0.4.0',
+    schemaVersion: 4,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['004_user_invitations_and_permissions'],
+    description:
+      'Tenant-scoped user lifecycle, secure single-use invitations, granular module permissions, and subscription seat enforcement.',
+    status: 'operational',
+    dependencies: ['m2-core'],
+    requiredPermissions: ['org:members:read'],
+    apiNamespace: '/api/v1/org/users',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/org/users',
+  },
+  {
+    id: 'm2-approval',
+    displayName: 'Approval & Submission Workflow',
+    version: '0.5.0',
+    schemaVersion: 5,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['005_approval_submission_workflow'],
+    description:
+      'Organization-level task submission, immutable snapshots, administrator review/approval, and idempotent central server forwarding.',
+    status: 'operational',
+    dependencies: ['m2-core', 'm2-users'],
+    requiredPermissions: ['org:read'],
+    apiNamespace: '/api/v1/org/submissions',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/org/queue',
+  },
+  {
+    id: 'm2-validation',
+    displayName: 'M2 Validation',
+    version: '0.1.0',
+    schemaVersion: 1,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: [],
+    description:
+      'Schema verification, rule-based data quality checks, and chunked dataset validation pipelines.',
+    status: 'foundation_ready',
+    dependencies: ['m2-core'],
+    requiredPermissions: ['module:validation:access'],
+    apiNamespace: '/api/v1/validation',
+    lifecycleState: 'registered',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/modules/validation',
+  },
+  {
+    id: 'm2-collect',
+    displayName: 'M2 Collect',
+    version: '0.1.0',
+    schemaVersion: 1,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: [],
+    description:
+      'Structured field data capture, multi-tenant submission intake, and offline-resilient sync foundations.',
+    status: 'foundation_ready',
+    dependencies: ['m2-core', 'm2-validation'],
+    requiredPermissions: ['module:collect:access'],
+    apiNamespace: '/api/v1/collect',
+    lifecycleState: 'registered',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/modules/collect',
+  },
+  {
+    id: 'm2-analysis',
+    displayName: 'M2 Analysis',
+    version: '0.1.0',
+    schemaVersion: 1,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: [],
+    description:
+      'Aggregated reporting views, cross-dataset metrics, and background export processing.',
+    status: 'foundation_ready',
+    dependencies: ['m2-core', 'm2-collect'],
+    requiredPermissions: ['module:analysis:access'],
+    apiNamespace: '/api/v1/analysis',
+    lifecycleState: 'registered',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/modules/analysis',
+  },
+] as const;
+
+const MODULE_MAP = new Map<ModuleId, ModuleDefinition>(
+  AUTHORITATIVE_MODULES.map((mod) => [mod.id, mod]),
+);
+
+export function getAuthoritativeModules(): readonly ModuleDefinition[] {
+  return AUTHORITATIVE_MODULES;
+}
+
+export function getModuleById(id: ModuleId): ModuleDefinition | undefined {
+  return MODULE_MAP.get(id);
+}
+
+export function getModulesForRole(role: PlatformRole): readonly ModuleDefinition[] {
+  const granted = new Set<PermissionKey>(ROLE_PERMISSIONS[role]);
+  return AUTHORITATIVE_MODULES.filter((mod) =>
+    mod.requiredPermissions.every((perm) => granted.has(perm)),
+  );
+}
+
+export interface RegistryValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
+export function validateModuleRegistry(
+  modules: readonly ModuleDefinition[] = AUTHORITATIVE_MODULES,
+): RegistryValidationResult {
+  const errors: string[] = [];
+  const seenIds = new Set<string>();
+  const seenNamespaces = new Set<string>();
+
+  for (const mod of modules) {
+    if (seenIds.has(mod.id)) {
+      errors.push(`Duplicate module ID: ${mod.id}`);
+    }
+    seenIds.add(mod.id);
+
+    if (seenNamespaces.has(mod.apiNamespace)) {
+      errors.push(`Duplicate API namespace: ${mod.apiNamespace}`);
+    }
+    seenNamespaces.add(mod.apiNamespace);
+
+    if (!mod.apiNamespace.startsWith('/api/v1/')) {
+      errors.push(`Invalid API namespace for ${mod.id}: ${mod.apiNamespace}`);
+    }
+  }
+
+  for (const mod of modules) {
+    for (const dep of mod.dependencies) {
+      if (!seenIds.has(dep)) {
+        errors.push(`Module ${mod.id} depends on unknown module: ${dep}`);
+      }
+      if (dep === mod.id) {
+        errors.push(`Module ${mod.id} cannot depend on itself`);
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+  };
+}
