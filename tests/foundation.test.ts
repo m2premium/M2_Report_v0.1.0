@@ -29,12 +29,13 @@ import {
 } from '../src/shared/registry/moduleRegistry.ts';
 
 describe('Module 000: Authoritative Module Registry', () => {
-  it('registers Core, Users, Approval, Validation, Collect, and Analysis with valid metadata', () => {
+  it('registers Core, Users, Approval, Storage, Validation, Collect, and Analysis with valid metadata', () => {
     const modules = getAuthoritativeModules();
     expect(modules.map((m) => m.id)).toEqual([
       'm2-core',
       'm2-users',
       'm2-approval',
+      'm2-storage',
       'm2-validation',
       'm2-collect',
       'm2-analysis',
@@ -56,11 +57,15 @@ describe('Module 000: Authoritative Module Registry', () => {
     expect(getModuleById('m2-validation')?.apiNamespace).toBe(
       '/api/v1/validation',
     );
-    expect(getModulesForRole('super_admin')).toHaveLength(6);
-    expect(getModulesForRole('org_admin')).toHaveLength(6);
+    expect(getModuleById('m2-storage')?.apiNamespace).toBe(
+      '/api/v1/org/files',
+    );
+    expect(getModulesForRole('super_admin')).toHaveLength(7);
+    expect(getModulesForRole('org_admin')).toHaveLength(7);
     expect(getModulesForRole('org_user').map((m) => m.id)).toEqual([
       'm2-core',
       'm2-approval',
+      'm2-storage',
       'm2-validation',
       'm2-collect',
       'm2-analysis',
@@ -183,6 +188,7 @@ describe('Module 000: Versioned API Client & Express v1 Foundation', () => {
       'm2-core',
       'm2-users',
       'm2-approval',
+      'm2-storage',
       'm2-validation',
       'm2-collect',
       'm2-analysis',

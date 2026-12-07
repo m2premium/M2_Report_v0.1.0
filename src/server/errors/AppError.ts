@@ -106,6 +106,12 @@ export class NotImplementedIntegrationError extends AppError {
   }
 }
 
+export class InternalServerError extends AppError {
+  constructor(message = 'An internal server error occurred.') {
+    super(message, 500, 'INTERNAL_ERROR');
+  }
+}
+
 export function buildApiMeta(req: Request) {
   return {
     apiVersion: APP_CONFIG.defaultApiVersion,

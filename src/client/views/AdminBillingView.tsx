@@ -179,7 +179,9 @@ export default function AdminBillingView({
       const a = document.createElement('a');
       a.href = url;
       a.download = `receipt-${r.paymentReference}.txt`;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
       setError(

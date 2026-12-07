@@ -31,6 +31,52 @@ const ServerEnvSchema = z.object({
   CENTRAL_SERVER_HMAC_SECRET: z.string().optional().default(''),
   CENTRAL_SERVER_ALLOWED_HOSTS: z.string().optional().default(''),
   CENTRAL_FORWARDING_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(4),
+  STORAGE_PROVIDER: z.enum(['local', 'cloud_object']).default('local'),
+  STORAGE_LOCAL_DIR: z.string().optional().default('./storage/m2-files'),
+  STORAGE_BUCKET: z.string().optional().default(''),
+  STORAGE_REGION: z.string().optional().default(''),
+  STORAGE_ENDPOINT: z.string().optional().default(''),
+  STORAGE_ACCESS_KEY_ID: z.string().optional().default(''),
+  STORAGE_SECRET_ACCESS_KEY: z.string().optional().default(''),
+  STORAGE_SIGNING_SECRET: z.string().optional().default(''),
+  MALWARE_SCANNER_URL: z.string().optional().default(''),
+  MALWARE_SCANNER_API_KEY: z.string().optional().default(''),
+  EXPORT_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+  DEFAULT_MAX_FILE_SIZE_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .max(524288000)
+    .default(26214400),
+  DEFAULT_ORG_STORAGE_QUOTA_BYTES: z.coerce
+    .number()
+    .int()
+    .min(10240)
+    .max(107374182400)
+    .default(536870912),
+  BANK_VERIFICATION_MODE: z.enum(['sandbox', 'live']).default('sandbox'),
+  BANK_VERIFICATION_PROVIDER_URL: z.string().optional().default(''),
+  BANK_VERIFICATION_API_KEY: z.string().optional().default(''),
+  BANK_VERIFICATION_RATE_LIMIT_PER_SEC: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(5000)
+    .default(25),
+  BANK_VERIFICATION_CONCURRENCY: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(16)
+    .default(4),
+  VALIDATION_CHUNK_SIZE: z.coerce
+    .number()
+    .int()
+    .min(25)
+    .max(2000)
+    .default(250),
+  VALIDATION_ENCRYPTION_KEY: z.string().optional().default(''),
+  COLLECT_ALLOWED_EXTERNAL_HOSTS: z.string().optional().default(''),
 });
 
 export interface ServerEnvironment {
@@ -55,6 +101,30 @@ export interface ServerEnvironment {
   readonly centralServerAllowedHosts: readonly string[];
   readonly centralForwardingMaxAttempts: number;
   readonly isCentralServerConfigured: boolean;
+  readonly storageProvider: 'local' | 'cloud_object';
+  readonly storageLocalDir: string;
+  readonly storageBucket: string;
+  readonly storageRegion: string;
+  readonly storageEndpoint: string;
+  readonly storageAccessKeyId: string;
+  readonly storageSecretAccessKey: string;
+  readonly isCloudObjectStorageConfigured: boolean;
+  readonly storageSigningSecret: string;
+  readonly malwareScannerUrl: string;
+  readonly malwareScannerApiKey: string;
+  readonly isMalwareScannerConfigured: boolean;
+  readonly exportWorkerConcurrency: number;
+  readonly defaultMaxFileSizeBytes: number;
+  readonly defaultOrgStorageQuotaBytes: number;
+  readonly bankVerificationMode: 'sandbox' | 'live';
+  readonly bankVerificationProviderUrl: string;
+  readonly bankVerificationApiKey: string;
+  readonly isLiveBankVerificationConfigured: boolean;
+  readonly bankVerificationRateLimitPerSec: number;
+  readonly bankVerificationConcurrency: number;
+  readonly validationChunkSize: number;
+  readonly validationEncryptionKey: string;
+  readonly collectAllowedExternalHosts: readonly string[];
 }
 
 let cachedEnv: ServerEnvironment | null = null;
@@ -89,6 +159,27 @@ export function getServerEnv(): ServerEnvironment {
     centralUrl.length > 0 && (centralToken.length > 0 || centralHmac.length > 0),
   );
 
+  const storageBucket = data.STORAGE_BUCKET.trim();
+  const storageEndpoint = data.STORAGE_ENDPOINT.trim();
+  const storageAccessKeyId = data.STORAGE_ACCESS_KEY_ID.trim();
+  const storageSecretAccessKey = data.STORAGE_SECRET_ACCESS_KEY.trim();
+  const isCloudObjectStorageConfigured = Boolean(
+    storageBucket.length > 0 &&
+      storageEndpoint.length > 0 &&
+      storageAccessKeyId.length > 0 &&
+      storageSecretAccessKey.length > 0,
+  );
+  const malwareScannerUrl = data.MALWARE_SCANNER_URL.trim();
+  const malwareScannerApiKey = data.MALWARE_SCANNER_API_KEY.trim();
+  const isMalwareScannerConfigured = malwareScannerUrl.length > 0;
+  const bankProviderUrl = data.BANK_VERIFICATION_PROVIDER_URL.trim();
+  const bankProviderKey = data.BANK_VERIFICATION_API_KEY.trim();
+  const isLiveBankVerificationConfigured = Boolean(
+    data.BANK_VERIFICATION_MODE === 'live' &&
+      bankProviderUrl.startsWith('https://') &&
+      bankProviderKey.length > 0,
+  );
+
   cachedEnv = {
     nodeEnv: data.NODE_ENV,
     port: data.PORT,
@@ -111,6 +202,32 @@ export function getServerEnv(): ServerEnvironment {
     centralServerAllowedHosts: allowedHosts,
     centralForwardingMaxAttempts: data.CENTRAL_FORWARDING_MAX_ATTEMPTS,
     isCentralServerConfigured,
+    storageProvider: data.STORAGE_PROVIDER,
+    storageLocalDir: data.STORAGE_LOCAL_DIR.trim() || './storage/m2-files',
+    storageBucket,
+    storageRegion: data.STORAGE_REGION.trim() || 'europe-west2',
+    storageEndpoint,
+    storageAccessKeyId,
+    storageSecretAccessKey,
+    isCloudObjectStorageConfigured,
+    storageSigningSecret: data.STORAGE_SIGNING_SECRET.trim(),
+    malwareScannerUrl,
+    malwareScannerApiKey,
+    isMalwareScannerConfigured,
+    exportWorkerConcurrency: data.EXPORT_WORKER_CONCURRENCY,
+    defaultMaxFileSizeBytes: data.DEFAULT_MAX_FILE_SIZE_BYTES,
+    defaultOrgStorageQuotaBytes: data.DEFAULT_ORG_STORAGE_QUOTA_BYTES,
+    bankVerificationMode: data.BANK_VERIFICATION_MODE,
+    bankVerificationProviderUrl: bankProviderUrl,
+    bankVerificationApiKey: bankProviderKey,
+    isLiveBankVerificationConfigured,
+    bankVerificationRateLimitPerSec: data.BANK_VERIFICATION_RATE_LIMIT_PER_SEC,
+    bankVerificationConcurrency: data.BANK_VERIFICATION_CONCURRENCY,
+    validationChunkSize: data.VALIDATION_CHUNK_SIZE,
+    validationEncryptionKey: data.VALIDATION_ENCRYPTION_KEY.trim(),
+    collectAllowedExternalHosts: data.COLLECT_ALLOWED_EXTERNAL_HOSTS.split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
   };
 
   return cachedEnv;

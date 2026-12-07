@@ -1,4 +1,4 @@
-import { Menu, X } from 'lucide-react';
+import { Menu, WifiOff, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   getNavigationForRole,
@@ -6,6 +6,8 @@ import {
   type NavViewId,
 } from '../config/navigation.ts';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { useOnlineStatus } from '../lib/useOnlineStatus.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 export function AppShell({
   activeView,
@@ -26,6 +28,7 @@ export function AppShell({
   } = usePlatform();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isOnline = useOnlineStatus();
 
   const navItems = getNavigationForRole(effectiveRole);
   const currentNavItem =
@@ -50,7 +53,7 @@ export function AppShell({
   };
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-white border-r border-slate-200">
+    <div className="flex flex-col h-full bg-white border-r border-slate-200 overflow-y-auto">
       <div className="h-14 px-5 flex items-center border-b border-slate-200">
         <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
           M2 Report
@@ -128,9 +131,9 @@ export function AppShell({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="h-dvh overflow-hidden bg-slate-50 text-slate-900 flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+      <aside className="hidden lg:block w-64 shrink-0 h-full">
         {sidebarContent}
       </aside>
 
@@ -161,8 +164,8 @@ export function AppShell({
       ) : null}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <header className="shrink-0 z-30 h-14 bg-white border-b-2 border-slate-300 shadow-xs px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -185,18 +188,35 @@ export function AppShell({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void signOutUser()}
-            className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:text-slate-900 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-          >
-            Sign Out
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => void signOutUser()}
+              className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:text-slate-900 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            >
+              Sign Out
+            </button>
+          </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8 max-w-6xl w-full mx-auto">
-          {children}
-        </main>
+        {!isOnline ? (
+          <div
+            role="status"
+            className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 text-xs font-medium text-amber-900 flex items-center gap-2"
+          >
+            <WifiOff className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+            <span>
+              Offline Mode — Cached forms and local drafts remain available and will queue for sync when reconnected.
+            </span>
+          </div>
+        ) : null}
+
+        <div className="flex-1 overflow-y-auto">
+          <main className="px-4 sm:px-6 lg:px-8 py-6 sm:py-8 max-w-6xl w-full mx-auto">
+            {children}
+          </main>
+        </div>
       </div>
     </div>
   );

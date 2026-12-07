@@ -1,0 +1,1075 @@
+import { PassThrough } from 'node:stream';
+import ExcelJS from 'exceljs';
+import { and, asc, desc, eq, gte, inArray, lte } from 'drizzle-orm';
+import { db } from '../../db/index.ts';
+import {
+  centralServerAcknowledgements,
+  collectForms,
+  collectRecords,
+  collectRepeatEntries,
+  organizationAuditEvents,
+  organizations,
+  storedFiles,
+  submissions,
+  submissionVersions,
+  users,
+  validationJobs,
+  validationRecords,
+} from '../../db/schema.ts';
+import type {
+  ExportResourceType,
+  ExportSourceModuleId,
+  PdfFormattingOptions,
+} from '../../shared/types/tenant.ts';
+import { NotFoundError, ValidationError } from '../errors/AppError.ts';
+import {
+  generateConfigurablePdfBuffer,
+  type PdfColumnDefinition,
+  type PdfSummaryItem,
+} from './pdfGenerator.ts';
+import type { StorageProvider, StoredObjectResult } from './storageProvider.ts';
+
+export interface ExportColumnSpec {
+  readonly key: string;
+  readonly header: string;
+  readonly type: 'string' | 'number' | 'boolean' | 'date';
+  readonly widthWeight: number;
+  readonly excelWidth: number;
+  readonly align?: 'left' | 'right' | 'center';
+}
+
+export interface ExportDatasetAdapter {
+  readonly sourceModuleId: ExportSourceModuleId;
+  readonly resourceType: ExportResourceType;
+  readonly columns: readonly ExportColumnSpec[];
+  getSummary(
+    organizationId: number,
+    filters: Record<string, unknown>,
+  ): Promise<readonly PdfSummaryItem[]>;
+  streamRows(
+    organizationId: number,
+    filters: Record<string, unknown>,
+  ): AsyncGenerator<Record<string, unknown>, void, void>;
+}
+
+const APPROVED_SUBMISSIONS_COLUMNS: readonly ExportColumnSpec[] = [
+  { key: 'submissionId', header: 'Submission ID', type: 'number', widthWeight: 1, excelWidth: 14, align: 'right' },
+  { key: 'title', header: 'Title', type: 'string', widthWeight: 2.5, excelWidth: 34 },
+  { key: 'sourceModuleId', header: 'Module', type: 'string', widthWeight: 1.3, excelWidth: 16 },
+  { key: 'submissionType', header: 'Type', type: 'string', widthWeight: 1.5, excelWidth: 20 },
+  { key: 'status', header: 'Status', type: 'string', widthWeight: 1.2, excelWidth: 16 },
+  { key: 'currentVersion', header: 'Version', type: 'number', widthWeight: 0.8, excelWidth: 10, align: 'right' },
+  { key: 'submittedByEmail', header: 'Submitted By', type: 'string', widthWeight: 2, excelWidth: 26 },
+  { key: 'approvedAt', header: 'Decided At', type: 'date', widthWeight: 1.6, excelWidth: 22 },
+  { key: 'forwardedAt', header: 'Forwarded At', type: 'date', widthWeight: 1.6, excelWidth: 22 },
+  { key: 'centralReceiptId', header: 'Central Receipt ID', type: 'string', widthWeight: 1.8, excelWidth: 24 },
+];
+
+const ORGANIZATION_REPORTS_COLUMNS: readonly ExportColumnSpec[] = [
+  { key: 'eventId', header: 'Event ID', type: 'number', widthWeight: 1, excelWidth: 12, align: 'right' },
+  { key: 'createdAt', header: 'Timestamp', type: 'date', widthWeight: 1.8, excelWidth: 22 },
+  { key: 'action', header: 'Action', type: 'string', widthWeight: 2.2, excelWidth: 28 },
+  { key: 'result', header: 'Result', type: 'string', widthWeight: 1, excelWidth: 12 },
+  { key: 'targetType', header: 'Target Type', type: 'string', widthWeight: 1.5, excelWidth: 20 },
+  { key: 'targetId', header: 'Target ID', type: 'string', widthWeight: 1.3, excelWidth: 16 },
+  { key: 'actorEmail', header: 'Actor', type: 'string', widthWeight: 2, excelWidth: 28 },
+];
+
+const FUTURE_MODULE_DATASET_COLUMNS: readonly ExportColumnSpec[] = [
+  { key: 'submissionId', header: 'Record ID', type: 'number', widthWeight: 1, excelWidth: 14, align: 'right' },
+  { key: 'title', header: 'Title', type: 'string', widthWeight: 2.5, excelWidth: 34 },
+  { key: 'sourceRecordRef', header: 'Source Ref', type: 'string', widthWeight: 1.6, excelWidth: 22 },
+  { key: 'status', header: 'Workflow Status', type: 'string', widthWeight: 1.3, excelWidth: 18 },
+  { key: 'currentVersion', header: 'Version', type: 'number', widthWeight: 0.9, excelWidth: 10, align: 'right' },
+  { key: 'snapshotSha256', header: 'Snapshot SHA-256', type: 'string', widthWeight: 2.2, excelWidth: 32 },
+  { key: 'createdAt', header: 'Created At', type: 'date', widthWeight: 1.7, excelWidth: 22 },
+];
+
+const VALIDATION_JOB_RECORDS_COLUMNS: readonly ExportColumnSpec[] = [
+  { key: 'rowNumber', header: 'Row #', type: 'number', widthWeight: 0.7, excelWidth: 10, align: 'right' },
+  { key: 'accountNumberMasked', header: 'Account Number (Masked)', type: 'string', widthWeight: 1.5, excelWidth: 20 },
+  { key: 'accountName', header: 'Account Name', type: 'string', widthWeight: 2.1, excelWidth: 28 },
+  { key: 'bankName', header: 'Bank Name', type: 'string', widthWeight: 1.9, excelWidth: 26 },
+  { key: 'bankCode', header: 'Bank Code', type: 'string', widthWeight: 0.9, excelWidth: 12 },
+  { key: 'overallStatus', header: 'Validation Status', type: 'string', widthWeight: 1.4, excelWidth: 20 },
+  { key: 'verificationStatus', header: 'Bank Verification', type: 'string', widthWeight: 1.5, excelWidth: 22 },
+  { key: 'verifiedAccountName', header: 'Verified Name', type: 'string', widthWeight: 2.0, excelWidth: 28 },
+  { key: 'failureReason', header: 'Failure Reason', type: 'string', widthWeight: 2.4, excelWidth: 34 },
+  { key: 'correctionStatus', header: 'Correction Status', type: 'string', widthWeight: 1.4, excelWidth: 22 },
+  { key: 'lastValidatedAt', header: 'Validated At', type: 'date', widthWeight: 1.6, excelWidth: 22 },
+];
+
+const COLLECT_FORM_RECORDS_COLUMNS: readonly ExportColumnSpec[] = [
+  { key: 'recordCode', header: 'Record Code', type: 'string', widthWeight: 1.4, excelWidth: 20 },
+  { key: 'rowType', header: 'Row Type', type: 'string', widthWeight: 1.0, excelWidth: 15 },
+  { key: 'entryKey', header: 'Entry Key', type: 'string', widthWeight: 1.3, excelWidth: 20 },
+  { key: 'parentEntryKey', header: 'Parent Entry Key', type: 'string', widthWeight: 1.3, excelWidth: 20 },
+  { key: 'groupPath', header: 'Repeat Path', type: 'string', widthWeight: 1.3, excelWidth: 22 },
+  { key: 'repeatIndex', header: 'Repeat #', type: 'number', widthWeight: 0.7, excelWidth: 10, align: 'right' },
+  { key: 'formCode', header: 'Form Code', type: 'string', widthWeight: 1.2, excelWidth: 18 },
+  { key: 'formTitle', header: 'Form Title', type: 'string', widthWeight: 1.8, excelWidth: 24 },
+  { key: 'title', header: 'Record Title', type: 'string', widthWeight: 1.8, excelWidth: 26 },
+  { key: 'collectorEmail', header: 'Collector', type: 'string', widthWeight: 1.6, excelWidth: 24 },
+  { key: 'approvalStatus', header: 'Approval', type: 'string', widthWeight: 1.2, excelWidth: 18 },
+  { key: 'gpsSummary', header: 'GPS', type: 'string', widthWeight: 1.3, excelWidth: 22 },
+  { key: 'answersText', header: 'Answers', type: 'string', widthWeight: 3.0, excelWidth: 48 },
+  { key: 'syncedAt', header: 'Synced At', type: 'date', widthWeight: 1.4, excelWidth: 22 },
+];
+
+function parseDateFilter(value: unknown): Date | null {
+  if (typeof value !== 'string' || !value.trim()) {
+    return null;
+  }
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+const APPROVED_STATUS_LIST = [
+  'APPROVED',
+  'FORWARDING',
+  'FORWARDED',
+  'FORWARD_FAILED',
+];
+
+async function* streamApprovedSubmissionRows(
+  organizationId: number,
+  filters: Record<string, unknown>,
+): AsyncGenerator<Record<string, unknown>, void, void> {
+  const statusFilter =
+    typeof filters.status === 'string' && filters.status.trim()
+      ? [filters.status.trim()]
+      : APPROVED_STATUS_LIST;
+  const fromDate = parseDateFilter(filters.fromDate);
+  const toDate = parseDateFilter(filters.toDate);
+  const batchSize = 250;
+  let lastId = 0;
+
+  while (true) {
+    const conditions = [
+      eq(submissions.organizationId, organizationId),
+      inArray(submissions.status, statusFilter),
+      sqlGTId(lastId),
+    ];
+    if (fromDate) {
+      conditions.push(gte(submissions.createdAt, fromDate));
+    }
+    if (toDate) {
+      conditions.push(lte(submissions.createdAt, toDate));
+    }
+
+    const batch = await db
+      .select({
+        id: submissions.id,
+        title: submissions.title,
+        sourceModuleId: submissions.sourceModuleId,
+        submissionType: submissions.submissionType,
+        status: submissions.status,
+        currentVersion: submissions.currentVersion,
+        submittedByEmail: users.email,
+        decidedAt: submissions.decidedAt,
+        forwardedAt: submissions.forwardedAt,
+        centralReceiptId: centralServerAcknowledgements.centralReceiptId,
+      })
+      .from(submissions)
+      .leftJoin(users, eq(submissions.submittedByUserId, users.id))
+      .leftJoin(
+        centralServerAcknowledgements,
+        eq(centralServerAcknowledgements.submissionId, submissions.id),
+      )
+      .where(and(...conditions))
+      .orderBy(asc(submissions.id))
+      .limit(batchSize);
+
+    if (batch.length === 0) {
+      break;
+    }
+
+    for (const row of batch) {
+      lastId = row.id;
+      yield {
+        submissionId: row.id,
+        title: row.title,
+        sourceModuleId: row.sourceModuleId,
+        submissionType: row.submissionType,
+        status: row.status,
+        currentVersion: row.currentVersion,
+        submittedByEmail: row.submittedByEmail ?? 'unknown',
+        approvedAt: row.decidedAt ?? null,
+        forwardedAt: row.forwardedAt ?? null,
+        centralReceiptId: row.centralReceiptId ?? null,
+      };
+    }
+
+    if (batch.length < batchSize) {
+      break;
+    }
+  }
+}
+
+async function queryCollectExportDataset(
+  organizationId: number,
+  filters: Record<string, unknown>,
+) {
+  const formId = Number(filters.formId);
+  const collectorUserId = Number(filters.collectorUserId);
+  const fromDate = parseDateFilter(filters.fromDate);
+  const toDate = parseDateFilter(filters.toDate);
+  const recordIds = Array.isArray(filters.recordIds)
+    ? filters.recordIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+
+  const conditions = [eq(collectRecords.organizationId, organizationId)];
+  if (Number.isInteger(formId) && formId > 0) {
+    conditions.push(eq(collectRecords.formId, formId));
+  }
+  if (Number.isInteger(collectorUserId) && collectorUserId > 0) {
+    conditions.push(eq(collectRecords.collectorUserId, collectorUserId));
+  }
+  if (recordIds.length > 0) {
+    conditions.push(inArray(collectRecords.id, recordIds));
+  }
+  if (fromDate) {
+    conditions.push(gte(collectRecords.createdAt, fromDate));
+  }
+  if (toDate) {
+    conditions.push(lte(collectRecords.createdAt, toDate));
+  }
+
+  const rows = await db
+    .select({
+      rec: collectRecords,
+      formCode: collectForms.formCode,
+      formTitle: collectForms.title,
+      collectorEmail: users.email,
+      liveSubStatus: submissions.status,
+    })
+    .from(collectRecords)
+    .leftJoin(collectForms, eq(collectRecords.formId, collectForms.id))
+    .leftJoin(users, eq(collectRecords.collectorUserId, users.id))
+    .leftJoin(submissions, eq(collectRecords.linkedSubmissionId, submissions.id))
+    .where(and(...conditions))
+    .orderBy(desc(collectRecords.createdAt), desc(collectRecords.id))
+    .limit(5000);
+
+  if (rows.length === 0) {
+    return { records: [], repeatEntries: [] };
+  }
+
+  const recIds = rows.map((r) => r.rec.id);
+  const repeats = await db
+    .select()
+    .from(collectRepeatEntries)
+    .where(
+      and(
+        eq(collectRepeatEntries.organizationId, organizationId),
+        inArray(collectRepeatEntries.recordId, recIds),
+      ),
+    )
+    .orderBy(
+      asc(collectRepeatEntries.recordId),
+      asc(collectRepeatEntries.depth),
+      asc(collectRepeatEntries.repeatIndex),
+      asc(collectRepeatEntries.id),
+    );
+
+  return { records: rows, repeatEntries: repeats };
+}
+
+function summarizeAnswersMap(ans: Record<string, unknown>): string {
+  const entries = Object.entries(ans);
+  if (entries.length === 0) return '—';
+  return entries
+    .map(([k, v]) =>
+      `${k}: ${Array.isArray(v) ? v.join('|') : typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '')}`,
+    )
+    .join('; ');
+}
+
+async function* streamCollectFormRecordRows(
+  organizationId: number,
+  filters: Record<string, unknown>,
+): AsyncGenerator<Record<string, unknown>, void, void> {
+  const { records, repeatEntries } = await queryCollectExportDataset(
+    organizationId,
+    filters,
+  );
+  if (records.length === 0 && filters.failOnEmpty === true) {
+    throw new NotFoundError('No M2 Collect records matched the export filters.');
+  }
+
+  for (const row of records) {
+    const gpsSummary =
+      row.rec.gpsLatitude !== null && row.rec.gpsLongitude !== null
+        ? `${row.rec.gpsLatitude.toFixed(5)}, ${row.rec.gpsLongitude.toFixed(5)}`
+        : row.rec.gpsStatus;
+
+    yield {
+      recordCode: row.rec.recordCode,
+      rowType: 'RECORD',
+      entryKey: 'ROOT',
+      parentEntryKey: '',
+      groupPath: '',
+      repeatIndex: 0,
+      formCode: row.formCode ?? '—',
+      formTitle: row.formTitle ?? '—',
+      title: row.rec.title,
+      collectorEmail: row.collectorEmail ?? 'unknown',
+      approvalStatus: row.liveSubStatus ?? row.rec.approvalStatusSnapshot,
+      gpsSummary,
+      answersText: summarizeAnswersMap(row.rec.rootAnswers),
+      syncedAt: row.rec.syncedAt,
+    };
+
+    const children = repeatEntries.filter((re) => re.recordId === row.rec.id);
+    for (const child of children) {
+      yield {
+        recordCode: row.rec.recordCode,
+        rowType: 'REPEAT_ENTRY',
+        entryKey: child.entryKey,
+        parentEntryKey: child.parentEntryKey ?? 'ROOT',
+        groupPath: child.groupPath,
+        repeatIndex: child.repeatIndex + 1,
+        formCode: row.formCode ?? '—',
+        formTitle: row.formTitle ?? '—',
+        title: `${row.rec.title} › ${child.groupLabel} #${child.repeatIndex + 1}`,
+        collectorEmail: row.collectorEmail ?? 'unknown',
+        approvalStatus: row.liveSubStatus ?? row.rec.approvalStatusSnapshot,
+        gpsSummary: '—',
+        answersText: summarizeAnswersMap(child.answers),
+        syncedAt: row.rec.syncedAt,
+      };
+    }
+  }
+}
+
+import { gt } from 'drizzle-orm';
+function sqlGTId(lastId: number) {
+  return gt(submissions.id, lastId);
+}
+
+async function* streamOrganizationReportRows(
+  organizationId: number,
+  filters: Record<string, unknown>,
+): AsyncGenerator<Record<string, unknown>, void, void> {
+  const fromDate = parseDateFilter(filters.fromDate);
+  const toDate = parseDateFilter(filters.toDate);
+  const batchSize = 250;
+  let lastId = 0;
+
+  while (true) {
+    const conditions = [
+      eq(organizationAuditEvents.organizationId, organizationId),
+      gt(organizationAuditEvents.id, lastId),
+    ];
+    if (fromDate) {
+      conditions.push(gte(organizationAuditEvents.createdAt, fromDate));
+    }
+    if (toDate) {
+      conditions.push(lte(organizationAuditEvents.createdAt, toDate));
+    }
+
+    const batch = await db
+      .select({
+        id: organizationAuditEvents.id,
+        createdAt: organizationAuditEvents.createdAt,
+        action: organizationAuditEvents.action,
+        result: organizationAuditEvents.result,
+        targetType: organizationAuditEvents.targetType,
+        targetId: organizationAuditEvents.targetId,
+        actorEmail: users.email,
+      })
+      .from(organizationAuditEvents)
+      .leftJoin(users, eq(organizationAuditEvents.actorUserId, users.id))
+      .where(and(...conditions))
+      .orderBy(asc(organizationAuditEvents.id))
+      .limit(batchSize);
+
+    if (batch.length === 0) {
+      break;
+    }
+
+    for (const row of batch) {
+      lastId = row.id;
+      yield {
+        eventId: row.id,
+        createdAt: row.createdAt,
+        action: row.action,
+        result: row.result,
+        targetType: row.targetType,
+        targetId: row.targetId ?? '—',
+        actorEmail: row.actorEmail ?? 'system',
+      };
+    }
+
+    if (batch.length < batchSize) {
+      break;
+    }
+  }
+}
+
+async function* streamModuleSubmissionRows(
+  organizationId: number,
+  moduleId: 'm2-validation' | 'm2-collect' | 'm2-analysis',
+  filters: Record<string, unknown>,
+): AsyncGenerator<Record<string, unknown>, void, void> {
+  const fromDate = parseDateFilter(filters.fromDate);
+  const toDate = parseDateFilter(filters.toDate);
+  const batchSize = 250;
+  let lastId = 0;
+  let yieldedAny = false;
+
+  while (true) {
+    const conditions = [
+      eq(submissions.organizationId, organizationId),
+      eq(submissions.sourceModuleId, moduleId),
+      gt(submissions.id, lastId),
+    ];
+    if (fromDate) {
+      conditions.push(gte(submissions.createdAt, fromDate));
+    }
+    if (toDate) {
+      conditions.push(lte(submissions.createdAt, toDate));
+    }
+
+    const batch = await db
+      .select({
+        id: submissions.id,
+        title: submissions.title,
+        sourceRecordRef: submissions.sourceRecordRef,
+        status: submissions.status,
+        currentVersion: submissions.currentVersion,
+        createdAt: submissions.createdAt,
+        snapshotSha256: submissionVersions.snapshotSha256,
+      })
+      .from(submissions)
+      .leftJoin(
+        submissionVersions,
+        and(
+          eq(submissionVersions.submissionId, submissions.id),
+          eq(submissionVersions.versionNumber, submissions.currentVersion),
+        ),
+      )
+      .where(and(...conditions))
+      .orderBy(asc(submissions.id))
+      .limit(batchSize);
+
+    if (batch.length === 0) {
+      break;
+    }
+
+    for (const row of batch) {
+      lastId = row.id;
+      yieldedAny = true;
+      yield {
+        submissionId: row.id,
+        title: row.title,
+        sourceRecordRef: row.sourceRecordRef ?? `SUB-${row.id}`,
+        status: row.status,
+        currentVersion: row.currentVersion,
+        snapshotSha256: row.snapshotSha256 ?? '—',
+        createdAt: row.createdAt,
+      };
+    }
+
+    if (batch.length < batchSize) {
+      break;
+    }
+  }
+
+  if (!yieldedAny) {
+    throw new NotFoundError(
+      `No records exist in ${moduleId} for this organization yet.`,
+    );
+  }
+}
+
+async function* streamValidationJobRecordRows(
+  organizationId: number,
+  filters: Record<string, unknown>,
+): AsyncGenerator<Record<string, unknown>, void, void> {
+  const jobId = Number(filters.validationJobId);
+  if (!Number.isInteger(jobId) || jobId <= 0) {
+    throw new ValidationError(
+      'filters.validationJobId must be a valid positive integer.',
+    );
+  }
+
+  const [job] = await db
+    .select({ id: validationJobs.id })
+    .from(validationJobs)
+    .where(
+      and(
+        eq(validationJobs.id, jobId),
+        eq(validationJobs.organizationId, organizationId),
+      ),
+    )
+    .limit(1);
+
+  if (!job) {
+    throw new NotFoundError(
+      'Validation job was not found in this organization.',
+    );
+  }
+
+  const statusFilter =
+    typeof filters.status === 'string' && filters.status.trim()
+      ? filters.status.trim()
+      : 'ALL';
+
+  const batchSize = 500;
+  let lastId = 0;
+
+  while (true) {
+    const conditions = [
+      eq(validationRecords.organizationId, organizationId),
+      eq(validationRecords.validationJobId, jobId),
+      gt(validationRecords.id, lastId),
+    ];
+
+    if (statusFilter === 'FAILED_OR_UNAVAILABLE') {
+      conditions.push(
+        inArray(validationRecords.overallStatus, [
+          'FAILED',
+          'VERIFICATION_UNAVAILABLE',
+        ]),
+      );
+    } else if (statusFilter !== 'ALL') {
+      conditions.push(eq(validationRecords.overallStatus, statusFilter));
+    }
+
+    const batch = await db
+      .select()
+      .from(validationRecords)
+      .where(and(...conditions))
+      .orderBy(asc(validationRecords.id))
+      .limit(batchSize);
+
+    if (batch.length === 0) {
+      break;
+    }
+
+    for (const row of batch) {
+      lastId = row.id;
+      yield {
+        rowNumber: row.rowNumber,
+        accountNumberMasked: row.currentAccountNumberMasked,
+        accountName: row.currentAccountName,
+        bankName: row.currentBankName,
+        bankCode: row.currentBankCode ?? '—',
+        overallStatus: row.overallStatus,
+        verificationStatus: row.verificationStatus,
+        verifiedAccountName: row.verifiedAccountName ?? '—',
+        failureReason: row.failureReason ?? '—',
+        correctionStatus: row.correctionStatus,
+        lastValidatedAt: row.lastValidatedAt ?? null,
+      };
+    }
+
+    if (batch.length < batchSize) {
+      break;
+    }
+  }
+}
+
+export const EXPORT_DATASET_ADAPTERS: readonly ExportDatasetAdapter[] = [
+  {
+    sourceModuleId: 'm2-approval',
+    resourceType: 'approved_submissions',
+    columns: APPROVED_SUBMISSIONS_COLUMNS,
+    async getSummary(organizationId) {
+      const rows = await db
+        .select({ status: submissions.status })
+        .from(submissions)
+        .where(
+          and(
+            eq(submissions.organizationId, organizationId),
+            inArray(submissions.status, APPROVED_STATUS_LIST),
+          ),
+        );
+      const forwardedCount = rows.filter((r) => r.status === 'FORWARDED').length;
+      const failedCount = rows.filter((r) => r.status === 'FORWARD_FAILED').length;
+      return [
+        { label: 'Approved Records', value: String(rows.length) },
+        { label: 'Forwarded', value: String(forwardedCount) },
+        { label: 'Forward Failed', value: String(failedCount) },
+      ];
+    },
+    streamRows: streamApprovedSubmissionRows,
+  },
+  {
+    sourceModuleId: 'm2-storage',
+    resourceType: 'organization_reports',
+    columns: ORGANIZATION_REPORTS_COLUMNS,
+    async getSummary(organizationId) {
+      const files = await db
+        .select({ status: storedFiles.status, sizeBytes: storedFiles.sizeBytes })
+        .from(storedFiles)
+        .where(eq(storedFiles.organizationId, organizationId));
+      const activeCount = files.filter((f) => f.status === 'ACTIVE').length;
+      const totalMb =
+        Math.round(
+          (files.reduce((acc, f) => acc + Number(f.sizeBytes), 0) / (1024 * 1024)) *
+            100,
+        ) / 100;
+      return [
+        { label: 'Active Files', value: String(activeCount) },
+        { label: 'Total Tracked MB', value: `${totalMb} MB` },
+      ];
+    },
+    streamRows: streamOrganizationReportRows,
+  },
+  {
+    sourceModuleId: 'm2-validation',
+    resourceType: 'validation_datasets',
+    columns: FUTURE_MODULE_DATASET_COLUMNS,
+    async getSummary() {
+      return [{ label: 'Source Module', value: 'M2 Validation' }];
+    },
+    streamRows: (organizationId, filters) =>
+      streamModuleSubmissionRows(organizationId, 'm2-validation', filters),
+  },
+  {
+    sourceModuleId: 'm2-validation',
+    resourceType: 'validation_job_records',
+    columns: VALIDATION_JOB_RECORDS_COLUMNS,
+    async getSummary(organizationId, filters) {
+      const jobId = Number(filters.validationJobId);
+      if (!Number.isInteger(jobId) || jobId <= 0) {
+        return [{ label: 'Source Module', value: 'M2 Validation' }];
+      }
+      const [job] = await db
+        .select()
+        .from(validationJobs)
+        .where(
+          and(
+            eq(validationJobs.id, jobId),
+            eq(validationJobs.organizationId, organizationId),
+          ),
+        )
+        .limit(1);
+      if (!job) {
+        return [{ label: 'Source Module', value: 'M2 Validation' }];
+      }
+      return [
+        { label: 'Job Code', value: job.jobCode },
+        { label: 'Provider Mode', value: job.providerMode },
+        { label: 'Total', value: String(job.totalRecords) },
+        { label: 'Valid', value: String(job.validCount) },
+        { label: 'Failed', value: String(job.failedCount) },
+        { label: 'Unavailable', value: String(job.unavailableCount) },
+      ];
+    },
+    streamRows: streamValidationJobRecordRows,
+  },
+  {
+    sourceModuleId: 'm2-collect',
+    resourceType: 'collect_records',
+    columns: FUTURE_MODULE_DATASET_COLUMNS,
+    async getSummary() {
+      return [{ label: 'Source Module', value: 'M2 Collect' }];
+    },
+    streamRows: (organizationId, filters) =>
+      streamModuleSubmissionRows(organizationId, 'm2-collect', filters),
+  },
+  {
+    sourceModuleId: 'm2-collect',
+    resourceType: 'collect_form_records',
+    columns: COLLECT_FORM_RECORDS_COLUMNS,
+    async getSummary(organizationId, filters) {
+      const { records, repeatEntries } = await queryCollectExportDataset(
+        organizationId,
+        filters,
+      );
+      const approvedCount = records.filter((r) =>
+        ['APPROVED', 'FORWARDING', 'FORWARDED'].includes(
+          r.liveSubStatus ?? r.rec.approvalStatusSnapshot,
+        ),
+      ).length;
+      return [
+        { label: 'Records', value: String(records.length) },
+        { label: 'Repeat Entries', value: String(repeatEntries.length) },
+        { label: 'Approved', value: String(approvedCount) },
+      ];
+    },
+    streamRows: streamCollectFormRecordRows,
+  },
+  {
+    sourceModuleId: 'm2-analysis',
+    resourceType: 'analysis_summaries',
+    columns: FUTURE_MODULE_DATASET_COLUMNS,
+    async getSummary() {
+      return [{ label: 'Source Module', value: 'M2 Analysis' }];
+    },
+    streamRows: (organizationId, filters) =>
+      streamModuleSubmissionRows(organizationId, 'm2-analysis', filters),
+  },
+];
+
+export function resolveExportAdapter(
+  sourceModuleId: ExportSourceModuleId,
+  resourceType: ExportResourceType,
+): ExportDatasetAdapter {
+  const match = EXPORT_DATASET_ADAPTERS.find(
+    (a) => a.sourceModuleId === sourceModuleId && a.resourceType === resourceType,
+  );
+  if (!match) {
+    throw new ValidationError(
+      `Unsupported export source "${sourceModuleId}:${resourceType}".`,
+    );
+  }
+  return match;
+}
+
+function escapeCsvField(val: unknown): string {
+  if (val === null || val === undefined) {
+    return '';
+  }
+  let text: string;
+  if (val instanceof Date) {
+    text = val.toISOString();
+  } else if (typeof val === 'object') {
+    text = JSON.stringify(val);
+  } else {
+    text = String(val);
+  }
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+export async function generateStreamingExportObject(input: {
+  organizationId: number;
+  exportCode: string;
+  sourceModuleId: ExportSourceModuleId;
+  resourceType: ExportResourceType;
+  format: 'xlsx' | 'csv' | 'pdf';
+  title: string;
+  filters: Record<string, unknown>;
+  formattingOptions: PdfFormattingOptions;
+  requestedByEmail?: string | null;
+  targetObjectKey: string;
+  storageProvider: StorageProvider;
+}): Promise<{
+  stored: StoredObjectResult;
+  rowCount: number;
+  mimeType: string;
+  extension: string;
+  safeFileName: string;
+}> {
+  const adapter = resolveExportAdapter(input.sourceModuleId, input.resourceType);
+
+  const [org] = await db
+    .select({ name: organizations.name, code: organizations.code })
+    .from(organizations)
+    .where(eq(organizations.id, input.organizationId))
+    .limit(1);
+
+  if (!org) {
+    throw new NotFoundError('Organization was not found for export.');
+  }
+
+  const safeBase = input.exportCode.toLowerCase();
+
+  if (input.format === 'csv') {
+    const pass = new PassThrough();
+    const uploadPromise = input.storageProvider.putObjectFromStream(
+      input.targetObjectKey,
+      pass,
+      'text/csv',
+    );
+
+    const headerLine =
+      adapter.columns.map((c) => escapeCsvField(c.header)).join(',') + '\n';
+    pass.write(headerLine);
+
+    let rowCount = 0;
+    try {
+      for await (const row of adapter.streamRows(
+        input.organizationId,
+        input.filters,
+      )) {
+        const line =
+          adapter.columns.map((c) => escapeCsvField(row[c.key])).join(',') +
+          '\n';
+        if (!pass.write(line)) {
+          await new Promise<void>((resolve) => pass.once('drain', resolve));
+        }
+        rowCount += 1;
+      }
+
+      if (input.filters.failOnEmpty === true && rowCount === 0) {
+        throw new NotFoundError('No matching records found for this export.');
+      }
+
+      pass.end();
+      const stored = await uploadPromise;
+      return {
+        stored,
+        rowCount,
+        mimeType: 'text/csv',
+        extension: 'csv',
+        safeFileName: `${safeBase}.csv`,
+      };
+    } catch (err) {
+      pass.destroy(err instanceof Error ? err : new Error(String(err)));
+      await uploadPromise.catch(() => undefined);
+      throw err;
+    }
+  }
+
+  if (input.format === 'xlsx') {
+    const pass = new PassThrough();
+    const mimeType =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const uploadPromise = input.storageProvider.putObjectFromStream(
+      input.targetObjectKey,
+      pass,
+      mimeType,
+    );
+
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+      stream: pass,
+      useStyles: true,
+      useSharedStrings: false,
+    });
+    workbook.creator = 'M2 Report';
+    workbook.created = new Date();
+
+    if (input.resourceType === 'collect_form_records') {
+      try {
+        const { records, repeatEntries } = await queryCollectExportDataset(
+          input.organizationId,
+          input.filters,
+        );
+        if (input.filters.failOnEmpty === true && records.length === 0) {
+          throw new NotFoundError('No M2 Collect records matched the export filters.');
+        }
+
+        const parentSheet = workbook.addWorksheet('Records');
+        const dynamicRootKeys = Array.from(
+          new Set(records.flatMap((r) => Object.keys(r.rec.rootAnswers ?? {}))),
+        ).slice(0, 60);
+
+        parentSheet.columns = [
+          { header: 'Record Code', key: 'recordCode', width: 20 },
+          { header: 'Form Code', key: 'formCode', width: 18 },
+          { header: 'Form Title', key: 'formTitle', width: 26 },
+          { header: 'Version', key: 'formVersionNumber', width: 10 },
+          { header: 'Title', key: 'title', width: 28 },
+          { header: 'Collector', key: 'collectorEmail', width: 26 },
+          { header: 'Approval Status', key: 'approvalStatus', width: 18 },
+          { header: 'GPS Latitude', key: 'gpsLat', width: 14 },
+          { header: 'GPS Longitude', key: 'gpsLon', width: 14 },
+          { header: 'Repeat Entries', key: 'repeatEntryCount', width: 14 },
+          { header: 'Attachments', key: 'attachmentCount', width: 14 },
+          { header: 'Synced At', key: 'syncedAt', width: 22 },
+          ...dynamicRootKeys.map((k) => ({
+            header: k,
+            key: `ans_${k}`,
+            width: 22,
+          })),
+        ];
+        parentSheet.getRow(1).font = { bold: true };
+        parentSheet.getRow(1).commit();
+
+        let totalWrittenRows = 0;
+        const recordCodeById = new Map<number, string>();
+        for (const r of records) {
+          recordCodeById.set(r.rec.id, r.rec.recordCode);
+          const rowObj: Record<string, unknown> = {
+            recordCode: r.rec.recordCode,
+            formCode: r.formCode ?? '—',
+            formTitle: r.formTitle ?? '—',
+            formVersionNumber: r.rec.formVersionNumber,
+            title: r.rec.title,
+            collectorEmail: r.collectorEmail ?? 'unknown',
+            approvalStatus: r.liveSubStatus ?? r.rec.approvalStatusSnapshot,
+            gpsLat: r.rec.gpsLatitude ?? '',
+            gpsLon: r.rec.gpsLongitude ?? '',
+            repeatEntryCount: r.rec.repeatEntryCount,
+            attachmentCount: r.rec.attachmentRefs.length,
+            syncedAt: r.rec.syncedAt,
+          };
+          for (const k of dynamicRootKeys) {
+            const val = (r.rec.rootAnswers ?? {})[k];
+            rowObj[`ans_${k}`] = Array.isArray(val)
+              ? val.join('; ')
+              : val !== null && typeof val === 'object'
+                ? JSON.stringify(val)
+                : (val ?? '');
+          }
+          parentSheet.addRow(rowObj).commit();
+          totalWrittenRows += 1;
+        }
+        await parentSheet.commit();
+
+        if (repeatEntries.length > 0) {
+          const repeatSheet = workbook.addWorksheet('Repeat_Entries');
+          const dynamicRepeatKeys = Array.from(
+            new Set(repeatEntries.flatMap((e) => Object.keys(e.answers ?? {}))),
+          ).slice(0, 60);
+
+          repeatSheet.columns = [
+            { header: 'Record Code', key: 'recordCode', width: 20 },
+            { header: 'Entry Key', key: 'entryKey', width: 22 },
+            { header: 'Parent Entry Key', key: 'parentEntryKey', width: 22 },
+            { header: 'Group Path', key: 'groupPath', width: 26 },
+            { header: 'Group Label', key: 'groupLabel', width: 24 },
+            { header: 'Repeat Index', key: 'repeatIndex', width: 12 },
+            { header: 'Depth', key: 'depth', width: 10 },
+            ...dynamicRepeatKeys.map((k) => ({
+              header: k,
+              key: `rep_${k}`,
+              width: 22,
+            })),
+          ];
+          repeatSheet.getRow(1).font = { bold: true };
+          repeatSheet.getRow(1).commit();
+
+          for (const entry of repeatEntries) {
+            const rowObj: Record<string, unknown> = {
+              recordCode: recordCodeById.get(entry.recordId) ?? String(entry.recordId),
+              entryKey: entry.entryKey,
+              parentEntryKey: entry.parentEntryKey ?? 'ROOT',
+              groupPath: entry.groupPath,
+              groupLabel: entry.groupLabel,
+              repeatIndex: entry.repeatIndex + 1,
+              depth: entry.depth,
+            };
+            for (const k of dynamicRepeatKeys) {
+              const val = (entry.answers ?? {})[k];
+              rowObj[`rep_${k}`] = Array.isArray(val)
+                ? val.join('; ')
+                : val !== null && typeof val === 'object'
+                  ? JSON.stringify(val)
+                  : (val ?? '');
+            }
+            repeatSheet.addRow(rowObj).commit();
+            totalWrittenRows += 1;
+          }
+          await repeatSheet.commit();
+        }
+
+        await workbook.commit();
+        const stored = await uploadPromise;
+        return {
+          stored,
+          rowCount: totalWrittenRows,
+          mimeType,
+          extension: 'xlsx',
+          safeFileName: `${safeBase}.xlsx`,
+        };
+      } catch (err) {
+        pass.destroy(err instanceof Error ? err : new Error(String(err)));
+        await uploadPromise.catch(() => undefined);
+        throw err;
+      }
+    }
+
+    const sheet = workbook.addWorksheet(
+      input.title.slice(0, 31).replace(/[\\/*?:[\]]/g, '_') || 'M2 Export',
+    );
+    sheet.columns = adapter.columns.map((c) => ({
+      header: c.header,
+      key: c.key,
+      width: c.excelWidth,
+    }));
+
+    const headerRow = sheet.getRow(1);
+    headerRow.font = { bold: true };
+    headerRow.commit();
+
+    let rowCount = 0;
+    try {
+      for await (const row of adapter.streamRows(
+        input.organizationId,
+        input.filters,
+      )) {
+        const rowValues: Record<string, unknown> = {};
+        for (const col of adapter.columns) {
+          const raw = row[col.key];
+          if (col.type === 'number' && raw !== null && raw !== undefined) {
+            rowValues[col.key] = Number(raw);
+          } else if (col.type === 'date' && raw) {
+            rowValues[col.key] = raw instanceof Date ? raw : new Date(String(raw));
+          } else {
+            rowValues[col.key] = raw ?? '';
+          }
+        }
+        sheet.addRow(rowValues).commit();
+        rowCount += 1;
+      }
+
+      if (input.filters.failOnEmpty === true && rowCount === 0) {
+        throw new NotFoundError('No matching records found for this export.');
+      }
+
+      await sheet.commit();
+      await workbook.commit();
+      const stored = await uploadPromise;
+      return {
+        stored,
+        rowCount,
+        mimeType,
+        extension: 'xlsx',
+        safeFileName: `${safeBase}.xlsx`,
+      };
+    } catch (err) {
+      pass.destroy(err instanceof Error ? err : new Error(String(err)));
+      await uploadPromise.catch(() => undefined);
+      throw err;
+    }
+  }
+
+  // Branded PDF Export
+  const summaryItems = await adapter.getSummary(
+    input.organizationId,
+    input.filters,
+  );
+  const pdfCols: PdfColumnDefinition[] = adapter.columns.map((c) => ({
+    key: c.key,
+    header: c.header,
+    widthWeight: c.widthWeight,
+    align: c.align,
+  }));
+
+  const collectedRows: Record<string, unknown>[] = [];
+  for await (const row of adapter.streamRows(
+    input.organizationId,
+    input.filters,
+  )) {
+    collectedRows.push(row);
+  }
+  if (input.filters.failOnEmpty === true && collectedRows.length === 0) {
+    throw new NotFoundError('No matching records found for this export.');
+  }
+
+  const pdfResult = await generateConfigurablePdfBuffer({
+    organizationName: org.name,
+    organizationCode: org.code,
+    title: input.title,
+    subtitle: `${input.sourceModuleId} • ${input.resourceType.replace(/_/g, ' ')}`,
+    generatedAt: new Date(),
+    generatedByEmail: input.requestedByEmail,
+    columns: pdfCols,
+    rows: collectedRows,
+    summaryItems,
+    formatting: input.formattingOptions,
+  });
+
+  const buffer = await pdfResult.done;
+  const stored = await input.storageProvider.putObjectFromBuffer(
+    input.targetObjectKey,
+    buffer,
+    'application/pdf',
+  );
+
+  return {
+    stored,
+    rowCount: pdfResult.rowCount,
+    mimeType: 'application/pdf',
+    extension: 'pdf',
+    safeFileName: `${safeBase}.pdf`,
+  };
+}

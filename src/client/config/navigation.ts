@@ -15,6 +15,10 @@ export type NavViewId =
   | 'queue'
   | 'my_submissions'
   | 'submission_history'
+  | 'files'
+  | 'exports'
+  | 'validation'
+  | 'collect'
   | 'organizations'
   | 'roles'
   | 'team'
@@ -112,6 +116,30 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
     label: 'History',
     description: 'Completed approval decisions and forwarding status',
   },
+  files: {
+    id: 'files',
+    path: '/org/files',
+    label: 'Files',
+    description: 'Upload, download, share, and manage organization files',
+  },
+  exports: {
+    id: 'exports',
+    path: '/org/exports',
+    label: 'Exports',
+    description: 'Generate Excel, CSV, and formatted PDF exports',
+  },
+  validation: {
+    id: 'validation',
+    path: '/modules/validation',
+    label: 'Validation',
+    description: 'Validate bank accounts in Excel workbooks and resolve errors',
+  },
+  collect: {
+    id: 'collect',
+    path: '/modules/collect',
+    label: 'Collect',
+    description: 'Offline-capable field data collection, form sync, and approval routing',
+  },
   organizations: {
     id: 'organizations',
     path: '/organizations',
@@ -146,6 +174,10 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'plans',
     'billing',
     'payments',
+    'validation',
+    'collect',
+    'files',
+    'exports',
     'roles',
     'modules',
     'audit',
@@ -161,16 +193,24 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'plans',
     'payments',
     'team',
+    'validation',
+    'collect',
     'queue',
     'submission_history',
+    'files',
+    'exports',
     'modules',
     'audit',
     'activity',
   ],
   org_user: [
     'overview',
+    'validation',
+    'collect',
     'my_submissions',
     'submission_history',
+    'files',
+    'exports',
     'modules',
     'activity',
   ],

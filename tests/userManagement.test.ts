@@ -511,11 +511,13 @@ describe('Module 004: User Management, Permissions, Limits & Updates Integration
       getOrganizationId: () => orgAId,
     });
 
-    // Initially invitedUser has validation:view -> hits 501 MODULE_NOT_IMPLEMENTED (passed auth & permissions!)
-    await expect(invitedClient.get('/validation/check')).rejects.toMatchObject({
-      status: 501,
-      code: 'MODULE_NOT_IMPLEMENTED',
-    });
+    // Initially invitedUser has validation:view -> passes auth, permissions & active subscription (200 operational)
+    const valCheckRes = await invitedClient.get<{
+      moduleId: string;
+      status: string;
+    }>('/validation/check');
+    expect(valCheckRes.data.moduleId).toBe('m2-validation');
+    expect(valCheckRes.data.status).toBe('operational');
 
     // Revoke validation:view from invitedUser
     await adminAClient.put(`/org/users/${invitedUserId}/permissions`, {
@@ -527,11 +529,13 @@ describe('Module 004: User Management, Permissions, Limits & Updates Integration
       status: 403,
       code: 'FORBIDDEN',
     });
-    // Collect remains accessible (passes to 501)
-    await expect(invitedClient.get('/collect/check')).rejects.toMatchObject({
-      status: 501,
-      code: 'MODULE_NOT_IMPLEMENTED',
-    });
+    // Collect remains accessible (passes auth, permissions & active subscription -> 200 operational)
+    const collectCheckRes = await invitedClient.get<{
+      moduleId: string;
+      status: string;
+    }>('/collect/check');
+    expect(collectCheckRes.data.moduleId).toBe('m2-collect');
+    expect(collectCheckRes.data.status).toBe('operational');
 
     // Block assigning admin-level permissions to org_user (privilege ceiling enforcement)
     await expect(

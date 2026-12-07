@@ -1,4 +1,11 @@
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock,
+} from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { M2ApiClientError } from '../../shared/api/client.ts';
 import { usePlatform } from '../context/PlatformContext.tsx';
@@ -290,16 +297,16 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
   const displayError = errorMessage || sessionError;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center px-4 py-10 sm:px-6">
-      <div className="w-full max-w-md mx-auto space-y-6">
-        <div className="text-center space-y-2">
-          <div className="mx-auto w-11 h-11 rounded-xl bg-blue-700 text-white flex items-center justify-center">
-            <Lock className="w-5 h-5" aria-hidden="true" />
+    <div className="min-h-dvh bg-gradient-to-br from-blue-50 via-slate-50 to-purple-50/70 flex flex-col justify-center px-4 py-3 sm:py-4 sm:px-6">
+      <div className="w-full max-w-md mx-auto space-y-3 sm:space-y-4">
+        <div className="text-center space-y-1">
+          <div className="mx-auto w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white border-[3px] border-blue-950/50 shadow-[0_10px_25px_-5px_rgba(30,58,138,0.45)] flex items-center justify-center">
+            <Lock className="w-4 h-4" aria-hidden="true" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">
             M2 Report
           </h1>
-          <p className="text-sm text-slate-600">
+          <p className="text-xs sm:text-sm text-slate-600">
             {mode === 'bootstrap'
               ? 'Configure the initial Super Admin account for this platform'
               : mode === 'reset_request'
@@ -312,7 +319,9 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-7 space-y-5">
+        <div className="bg-white border-[5px] border-blue-500 rounded-2xl shadow-[0_24px_55px_-10px_rgba(30,58,138,0.42)] overflow-hidden">
+          <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-purple-600 to-blue-600" />
+          <div className="p-4 sm:p-5 space-y-3.5">
           {sessionExpiredMessage ? (
             <div
               role="alert"
@@ -382,13 +391,13 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
           {mode === 'login' ? (
             <form
               onSubmit={(e) => void handleLoginSubmit(e)}
-              className="space-y-4"
+              className="space-y-3"
               noValidate
             >
               <div>
                 <label
                   htmlFor="login-email"
-                  className="block text-sm font-medium text-slate-700 mb-1.5"
+                  className="block text-sm font-medium text-slate-700 mb-1"
                 >
                   Email address
                 </label>
@@ -400,12 +409,12 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@organization.com"
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  className="w-full min-h-[40px] px-3.5 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
                 />
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex items-center justify-between mb-1">
                   <label
                     htmlFor="login-password"
                     className="block text-sm font-medium text-slate-700"
@@ -429,7 +438,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter your password"
-                    className="w-full min-h-[44px] pl-3.5 pr-12 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    className="w-full min-h-[40px] pl-3.5 pr-12 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
                   />
                   <button
                     type="button"
@@ -449,7 +458,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                className="w-full min-h-[42px] px-4 py-2 text-sm font-semibold text-white bg-gradient-to-r from-blue-700 to-indigo-700 hover:from-blue-800 hover:to-indigo-800 disabled:opacity-60 border-[4px] border-blue-950/60 rounded-lg shadow-[0_12px_28px_-5px_rgba(30,58,138,0.5)] hover:shadow-[0_16px_34px_-4px_rgba(30,58,138,0.6)] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
               >
                 {submitting ? 'Signing in...' : 'Sign In'}
               </button>
@@ -539,7 +548,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 border-[4px] border-blue-950/60 rounded-lg shadow-[0_12px_28px_-5px_rgba(30,58,138,0.5)] hover:shadow-[0_16px_34px_-4px_rgba(30,58,138,0.6)] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
               >
                 {submitting ? 'Creating Admin...' : 'Create Super Admin Account'}
               </button>
@@ -574,7 +583,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors"
+                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 border-[4px] border-blue-950/60 rounded-lg shadow-[0_12px_28px_-5px_rgba(30,58,138,0.5)] hover:shadow-[0_16px_34px_-4px_rgba(30,58,138,0.6)] transition-all"
               >
                 {submitting ? 'Submitting...' : 'Request Password Reset'}
               </button>
@@ -660,7 +669,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors"
+                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 border-[4px] border-blue-950/60 rounded-lg shadow-[0_12px_28px_-5px_rgba(30,58,138,0.5)] hover:shadow-[0_16px_34px_-4px_rgba(30,58,138,0.6)] transition-all"
               >
                 {submitting ? 'Updating Password...' : 'Update Password'}
               </button>
@@ -668,7 +677,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
               <button
                 type="button"
                 onClick={() => switchMode('login')}
-                className="w-full text-xs font-medium text-slate-600 hover:text-slate-900 py-1"
+                className="w-full text-xs font-medium text-slate-600 hover:text-slate-900 border-[3px] border-slate-400 rounded-lg shadow-[0_8px_18px_-4px_rgba(15,23,42,0.2)] py-2 transition-all"
               >
                 Back to Sign In
               </button>
@@ -764,7 +773,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors"
+                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 border-[4px] border-blue-950/60 rounded-lg shadow-[0_12px_28px_-5px_rgba(30,58,138,0.5)] hover:shadow-[0_16px_34px_-4px_rgba(30,58,138,0.6)] transition-all"
               >
                 {submitting ? 'Activating...' : 'Accept Invitation'}
               </button>
@@ -772,7 +781,7 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
               <button
                 type="button"
                 onClick={() => switchMode('login')}
-                className="w-full text-xs font-medium text-slate-600 hover:text-slate-900 py-1"
+                className="w-full text-xs font-medium text-slate-600 hover:text-slate-900 border-[3px] border-slate-400 rounded-lg shadow-[0_8px_18px_-4px_rgba(15,23,42,0.2)] py-2 transition-all"
               >
                 Back to Sign In
               </button>
@@ -780,23 +789,24 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
           ) : null}
 
           {mode === 'login' ? (
-            <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="pt-3 border-t border-slate-200 space-y-2.5">
               <button
                 type="button"
                 onClick={() => void signInWithGoogle()}
-                className="w-full min-h-[44px] px-4 py-2.5 text-sm font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                className="w-full min-h-[42px] px-4 py-2 text-sm font-medium text-slate-800 bg-white border-[4px] border-slate-500 hover:border-slate-600 hover:bg-slate-50 rounded-lg shadow-[0_12px_26px_-5px_rgba(15,23,42,0.3)] hover:shadow-[0_16px_32px_-4px_rgba(15,23,42,0.38)] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
               >
                 Continue with Google
               </button>
               <button
                 type="button"
                 onClick={() => switchMode('accept_invite')}
-                className="w-full text-xs font-medium text-blue-700 hover:text-blue-900 py-1"
+                className="w-full min-h-[40px] px-3 py-1.5 text-xs font-semibold text-blue-700 hover:text-blue-900 bg-blue-50/70 hover:bg-blue-50 border-[3px] border-blue-400 hover:border-blue-500 rounded-lg shadow-[0_10px_22px_-5px_rgba(29,78,216,0.3)] transition-all"
               >
                 Have an organization invite token? Accept Invite
               </button>
             </div>
           ) : null}
+          </div>
         </div>
 
         {onCancel ? (
@@ -804,9 +814,10 @@ export function LoginView({ onCancel }: { onCancel?: () => void }) {
             <button
               type="button"
               onClick={onCancel}
-              className="text-xs font-medium text-slate-600 hover:text-slate-900 py-2 px-3"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 text-base font-semibold text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 border-[4px] border-blue-600 hover:border-blue-700 rounded-xl shadow-[0_14px_30px_-5px_rgba(29,78,216,0.42)] hover:shadow-[0_18px_36px_-4px_rgba(29,78,216,0.52)] transition-all whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
             >
-              Return to M2 Report overview
+              <ArrowLeft className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span>Return to description page</span>
             </button>
           </div>
         ) : null}

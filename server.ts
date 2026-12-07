@@ -13,6 +13,8 @@ import { requestContextMiddleware } from './src/server/middleware/auth.ts';
 import { createV1Router } from './src/server/routes/v1/index.ts';
 import { startSubscriptionLifecycleScheduler } from './src/server/services/subscriptionService.ts';
 import { startForwardingQueueScheduler } from './src/server/services/submissionWorkflowService.ts';
+import { startStorageAndExportScheduler } from './src/server/services/storageService.ts';
+import { startValidationScheduler } from './src/server/services/validationService.ts';
 import { validateModuleRegistry } from './src/shared/registry/moduleRegistry.ts';
 
 dotenv.config();
@@ -84,6 +86,8 @@ if (isEntrypoint) {
     .then(({ app, env, logger }) => {
       startSubscriptionLifecycleScheduler();
       startForwardingQueueScheduler();
+      startStorageAndExportScheduler();
+      startValidationScheduler();
       app.listen(env.port, '0.0.0.0', () => {
         logger.info('M2 Report server started', {
           port: env.port,

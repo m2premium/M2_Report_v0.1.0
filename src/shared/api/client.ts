@@ -10,18 +10,21 @@ export class M2ApiClientError extends Error {
   public readonly status: number;
   public readonly code: ApiErrorCode;
   public readonly requestId?: string;
+  public readonly details?: unknown;
 
   constructor(
     message: string,
     status: number,
     code: ApiErrorCode,
     requestId?: string,
+    details?: unknown,
   ) {
     super(message);
     this.name = 'M2ApiClientError';
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.details = details;
   }
 }
 
@@ -120,6 +123,7 @@ export class M2ApiClient {
         response.status,
         code,
         errorPayload?.meta.requestId,
+        errorPayload?.error.data ?? errorPayload?.error.details,
       );
     }
 
@@ -133,9 +137,11 @@ export class M2ApiClient {
   public post<T, TBody = unknown>(
     endpoint: string,
     body?: TBody,
+    extraHeaders?: Record<string, string>,
   ): Promise<ApiSuccessResponse<T>> {
     return this.request<T>(endpoint, {
       method: 'POST',
+      ...(extraHeaders ? { headers: extraHeaders } : {}),
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   }
@@ -163,4 +169,124 @@ export class M2ApiClient {
   public delete<T>(endpoint: string): Promise<ApiSuccessResponse<T>> {
     return this.request<T>(endpoint, { method: 'DELETE' });
   }
+
+  public async uploadBinary<T>(
+    endpoint: string,
+    payload: ArrayBuffer | Uint8Array | Blob,
+    extraHeaders: Record<string, string> = {},
+    method: 'POST' | 'PUT' = 'POST',
+  ): Promise<ApiSuccessResponse<T>> {
+    const headers = new Headers(extraHeaders);
+    headers.set('Accept', 'application/json');
+    headers.set('X-API-Version', this.apiVersion);
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/octet-stream');
+    }
+
+    if (this.getAccessToken) {
+      const token = await this.getAccessToken();
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+    }
+
+    if (this.getOrganizationId) {
+      const orgId = this.getOrganizationId();
+      if (orgId) {
+        headers.set('X-Organization-Id', orgId);
+      }
+    }
+
+    const bodyPayload: BodyInit =
+      payload instanceof Blob
+        ? payload
+        : payload instanceof Uint8Array
+          ? new Blob([new Uint8Array(payload)])
+          : new Blob([payload]);
+
+    const response = await this.fetchFn(this.buildPath(endpoint), {
+      method,
+      headers,
+      body: bodyPayload,
+    });
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('application/json')) {
+      throw new M2ApiClientError(
+        `Unexpected response from server (${response.status})`,
+        response.status,
+        'INTERNAL_ERROR',
+      );
+    }
+
+    const data = (await response.json()) as
+      | ApiSuccessResponse<T>
+      | ApiErrorResponse;
+    if (!response.ok || !data.ok) {
+      const errorPayload = !data.ok ? data : null;
+      throw new M2ApiClientError(
+        errorPayload?.error.message ?? `Upload failed (${response.status})`,
+        response.status,
+        errorPayload?.error.code ?? 'INTERNAL_ERROR',
+        errorPayload?.meta.requestId,
+      );
+    }
+
+    return data;
+  }
+
+  public async downloadBlob(endpoint: string): Promise<{
+    blob: Blob;
+    fileName: string;
+    contentType: string;
+  }> {
+    const headers = new Headers();
+    headers.set('X-API-Version', this.apiVersion);
+
+    if (this.getAccessToken) {
+      const token = await this.getAccessToken();
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+    }
+
+    if (this.getOrganizationId) {
+      const orgId = this.getOrganizationId();
+      if (orgId) {
+        headers.set('X-Organization-Id', orgId);
+      }
+    }
+
+    const response = await this.fetchFn(this.buildPath(endpoint), {
+      method: 'GET',
+      headers,
+    });
+
+    if (!response.ok) {
+      const ct = response.headers.get('content-type') ?? '';
+      if (ct.includes('application/json')) {
+        const err = (await response.json()) as ApiErrorResponse;
+        throw new M2ApiClientError(
+          err.error?.message ?? `Download failed (${response.status})`,
+          response.status,
+          err.error?.code ?? 'INTERNAL_ERROR',
+          err.meta?.requestId,
+        );
+      }
+      throw new M2ApiClientError(
+        `Download failed (${response.status})`,
+        response.status,
+        'INTERNAL_ERROR',
+      );
+    }
+
+    const disposition = response.headers.get('content-disposition') ?? '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const fileName = match?.[1] ?? 'download';
+    const contentType =
+      response.headers.get('content-type') ?? 'application/octet-stream';
+    const blob = await response.blob();
+    return { blob, fileName, contentType };
+  }
 }
+

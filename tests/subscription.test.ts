@@ -493,11 +493,13 @@ describe('Module 003: Subscription & Payment Engine Integration Tests', () => {
     expect(orgRow.seatLimit).toBe(30);
     expect(orgRow.subscriptionStatus).toBe('verified_active');
 
-    // Active subscription grants access through requireActiveSubscription middleware (reaches 501 stub)
-    await expect(adminAClient.get('/validation/ping')).rejects.toMatchObject({
-      status: 501,
-      code: 'MODULE_NOT_IMPLEMENTED',
-    });
+    // Active subscription grants access through requireActiveSubscription middleware (200 operational)
+    const pingRes = await adminAClient.get<{
+      moduleId: string;
+      status: string;
+    }>('/validation/ping');
+    expect(pingRes.data.moduleId).toBe('m2-validation');
+    expect(pingRes.data.status).toBe('operational');
 
     // Payment receipt JSON & txt download
     const receipt = await adminAClient.get<PaymentReceipt>(
@@ -687,10 +689,13 @@ describe('Module 003: Subscription & Payment Engine Integration Tests', () => {
       ),
     ).rejects.toMatchObject({ status: 409 });
 
-    // Custom 14-day plan only includes validation & collect, NOT analysis -> analysis returns 403
-    await expect(adminBClient.get('/validation/check')).rejects.toMatchObject({
-      status: 501,
-    });
+    // Custom 14-day plan only includes validation & collect, NOT analysis -> validation succeeds, analysis returns 403
+    const valCheck = await adminBClient.get<{
+      moduleId: string;
+      status: string;
+    }>('/validation/check');
+    expect(valCheck.data.moduleId).toBe('m2-validation');
+    expect(valCheck.data.status).toBe('operational');
     await expect(adminBClient.get('/analysis/check')).rejects.toMatchObject({
       status: 403,
       code: 'SUBSCRIPTION_REQUIRED',

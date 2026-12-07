@@ -431,16 +431,28 @@ describe('Module 005: Approval & Submission Workflow Integration Tests', () => {
       getOrganizationId: () => orgAId,
     });
 
-    // 1) Source module capability check cleanly reports interface_ready_pending_module without faking active business engines
+    // 1) Source module capability check reports m2-validation and m2-collect active, and future m2-analysis pending
     const capsRes = await userA1Client.get<{
       capabilities: SubmissionSourceCapability[];
       centralServerConfigured: boolean;
     }>('/org/submissions/capabilities');
     expect(capsRes.data.capabilities).toHaveLength(3);
+    const valCap = capsRes.data.capabilities.find(
+      (c) => c.sourceModuleId === 'm2-validation',
+    );
+    const collectCap = capsRes.data.capabilities.find(
+      (c) => c.sourceModuleId === 'm2-collect',
+    );
+    expect(valCap?.integrationState).toBe('active');
+    expect(collectCap?.integrationState).toBe('active');
     expect(
-      capsRes.data.capabilities.every(
-        (c) => c.integrationState === 'interface_ready_pending_module',
-      ),
+      capsRes.data.capabilities
+        .filter(
+          (c) =>
+            c.sourceModuleId !== 'm2-validation' &&
+            c.sourceModuleId !== 'm2-collect',
+        )
+        .every((c) => c.integrationState === 'interface_ready_pending_module'),
     ).toBe(true);
     expect(capsRes.data.centralServerConfigured).toBe(false);
 

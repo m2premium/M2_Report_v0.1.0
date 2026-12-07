@@ -16,7 +16,10 @@ import type {
   ModuleUpdateManifest,
   ModuleUpdateStatusRecord,
 } from '../../shared/types/tenant.ts';
+import { countActiveInFlightCollectSyncOperations } from '../../db/collectRepository.ts';
 import { countActiveInFlightForwardingOperations } from '../../db/submissionRepository.ts';
+import { countActiveInFlightStorageAndExportOperations } from '../../db/storageRepository.ts';
+import { countActiveInFlightValidationJobs } from '../../db/validationRepository.ts';
 import { getServerEnv } from '../config/env.ts';
 import {
   AuthorizationError,
@@ -261,6 +264,25 @@ export async function installVerifiedModuleUpdate(input: {
       'Cannot interrupt active central server forwarding operations during a module update.',
     );
   }
+  const activeStorageOrExports =
+    await countActiveInFlightStorageAndExportOperations();
+  if (activeStorageOrExports > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active file upload or export jobs during a module update.',
+    );
+  }
+  const activeValidationJobs = await countActiveInFlightValidationJobs();
+  if (activeValidationJobs > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Validation jobs during a module update.',
+    );
+  }
+  const activeCollectSyncs = await countActiveInFlightCollectSyncOperations();
+  if (activeCollectSyncs > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Collect sync operations during a module update.',
+    );
+  }
 
   await syncAuthoritativeModulesToState();
 
@@ -393,6 +415,25 @@ export async function rollbackModuleUpdate(input: {
   if (activeForwarding > 0) {
     throw new ConflictError(
       'Cannot interrupt active central server forwarding operations during a module rollback.',
+    );
+  }
+  const activeStorageOrExports =
+    await countActiveInFlightStorageAndExportOperations();
+  if (activeStorageOrExports > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active file upload or export jobs during a module rollback.',
+    );
+  }
+  const activeValidationJobs = await countActiveInFlightValidationJobs();
+  if (activeValidationJobs > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Validation jobs during a module rollback.',
+    );
+  }
+  const activeCollectSyncs = await countActiveInFlightCollectSyncOperations();
+  if (activeCollectSyncs > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Collect sync operations during a module rollback.',
     );
   }
 

@@ -1,8 +1,6 @@
+import { ArrowRight, BarChart3, ClipboardList, ShieldCheck } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import {
-  getAuthoritativeModules,
-  type ModuleDefinition,
-} from './shared/registry/moduleRegistry.ts';
+import { type ModuleDefinition } from './shared/registry/moduleRegistry.ts';
 import { AppShell } from './client/components/AppShell.tsx';
 import { LoginView } from './client/components/LoginView.tsx';
 import { ModuleCard } from './client/components/ModuleCard.tsx';
@@ -57,53 +55,71 @@ const InvitesView = lazy(() => import('./client/views/InvitesView.tsx'));
 const PermissionsView = lazy(
   () => import('./client/views/PermissionsView.tsx'),
 );
+const FilesView = lazy(() => import('./client/views/FilesView.tsx'));
+const ExportsView = lazy(() => import('./client/views/ExportsView.tsx'));
+const ValidationView = lazy(
+  () => import('./client/views/ValidationView.tsx'),
+);
+const CollectView = lazy(() => import('./client/views/CollectView.tsx'));
+
+const LANDING_PILLARS = [
+  {
+    number: '01',
+    title: 'Validation',
+    description: 'Check, correct, and verify records.',
+    icon: ShieldCheck,
+    cardClass:
+      'bg-gradient-to-b from-amber-50/95 via-white to-white border-[5px] border-amber-500 shadow-[0_20px_45px_-8px_rgba(180,83,9,0.42)] hover:border-amber-600 hover:shadow-[0_24px_50px_-6px_rgba(180,83,9,0.52)]',
+    topBarClass: 'bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600',
+    iconBoxClass: 'bg-amber-100 text-amber-700 border-[3px] border-amber-400 shadow-md shadow-amber-900/20',
+    numberClass: 'text-amber-700',
+    titleClass: 'text-amber-950',
+  },
+  {
+    number: '02',
+    title: 'Collect',
+    description: 'Capture and sync field data.',
+    icon: ClipboardList,
+    cardClass:
+      'bg-gradient-to-b from-purple-50/95 via-white to-white border-[5px] border-purple-500 shadow-[0_20px_45px_-8px_rgba(107,33,168,0.42)] hover:border-purple-600 hover:shadow-[0_24px_50px_-6px_rgba(107,33,168,0.52)]',
+    topBarClass: 'bg-gradient-to-r from-purple-500 via-violet-500 to-purple-700',
+    iconBoxClass: 'bg-purple-100 text-purple-700 border-[3px] border-purple-400 shadow-md shadow-purple-900/20',
+    numberClass: 'text-purple-700',
+    titleClass: 'text-purple-950',
+  },
+  {
+    number: '03',
+    title: 'Report',
+    description: 'Review and export structured reports.',
+    icon: BarChart3,
+    cardClass:
+      'bg-gradient-to-b from-blue-50/95 via-white to-white border-[5px] border-blue-500 shadow-[0_20px_45px_-8px_rgba(29,78,216,0.42)] hover:border-blue-600 hover:shadow-[0_24px_50px_-6px_rgba(29,78,216,0.52)]',
+    topBarClass: 'bg-gradient-to-r from-blue-500 via-sky-500 to-blue-700',
+    iconBoxClass: 'bg-blue-100 text-blue-700 border-[3px] border-blue-400 shadow-md shadow-blue-900/20',
+    numberClass: 'text-blue-700',
+    titleClass: 'text-blue-950',
+  },
+] as const;
 
 function UnauthenticatedShell({ onOpenLogin }: { onOpenLogin: () => void }) {
-  const { modules, sessionExpiredMessage } = usePlatform();
-  const displayModules = (
-    modules.length > 0 ? modules : getAuthoritativeModules()
-  ).filter((m) => m.id !== 'm2-core');
+  const { sessionExpiredMessage } = usePlatform();
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      <header className="bg-white border-b border-slate-200 px-6 py-3.5">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-8">
+    <div className="h-dvh overflow-y-auto bg-gradient-to-br from-slate-50 via-white to-blue-50/60 text-slate-900 flex flex-col">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b-[3px] border-blue-500 shadow-[0_6px_20px_-4px_rgba(30,58,138,0.28)] px-4 sm:px-6 py-2.5">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-6">
           <a
             href="#top"
-            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="min-h-[40px] inline-flex items-center px-4 py-1.5 text-base font-extrabold tracking-tight text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
             M2 Report
           </a>
-
-          <nav
-            aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
-          >
-            <a
-              href="#modules"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Modules
-            </a>
-            <a
-              href="#architecture"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Architecture
-            </a>
-            <a
-              href="#security"
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Security
-            </a>
-          </nav>
 
           <div className="shrink-0">
             <button
               type="button"
               onClick={onOpenLogin}
-              className="min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              className="min-h-[40px] px-5 py-1.5 text-sm font-extrabold text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
             >
               Sign In
             </button>
@@ -113,88 +129,69 @@ function UnauthenticatedShell({ onOpenLogin }: { onOpenLogin: () => void }) {
 
       <main
         id="top"
-        className="flex-1 max-w-6xl w-full mx-auto px-6 py-12 sm:py-16 space-y-16"
+        className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-6 flex flex-col justify-center gap-4"
       >
-        <section className="max-w-3xl space-y-5">
-          <p className="text-sm font-medium text-blue-800">
-            Multi-Tenant Data Platform Foundation
-          </p>
-          <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 leading-tight">
-            Unified validation, collection, and analysis for structured
-            operations.
-          </h1>
-          <p className="text-base sm:text-lg text-slate-600 leading-relaxed">
-            M2 Report provides isolated organization workspaces, role-based
-            governance, and modular workflows designed for desktop browsers,
-            tablets, and mobile devices.
-          </p>
-
-          {sessionExpiredMessage ? (
+        <h1 className="sr-only">M2 Report</h1>
+        {sessionExpiredMessage ? (
+          <div className="max-w-2xl">
             <ErrorState
               title="Session expired"
               message={sessionExpiredMessage}
             />
-          ) : null}
-
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={onOpenLogin}
-              className="min-h-[44px] px-6 py-3 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-            >
-              Sign In to Workspace
-            </button>
           </div>
-        </section>
-
-        <section id="modules" className="space-y-5">
-          <div className="border-b border-slate-200 pb-3">
-            <h2 className="text-xl font-semibold text-slate-900">
-              Core Platform Modules
-            </h2>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {displayModules.map((mod) => (
-              <ModuleCard key={mod.id} module={mod} />
-            ))}
-          </div>
-        </section>
+        ) : null}
 
         <section
-          id="architecture"
-          className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-slate-200"
+          aria-label="Core capabilities"
+          className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-6"
         >
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-2">
-            <h3 className="text-base font-semibold text-slate-900">
-              Multi-Tenant Isolation
-            </h3>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Every organization workspace enforces server-verified membership
-              checks, isolated data boundaries, and explicit role permissions for
-              Super Admins, Organization Admins, and Organization Users.
-            </p>
-          </div>
-
-          <div
-            id="security"
-            className="bg-white border border-slate-200 rounded-xl p-6 space-y-2"
-          >
-            <h3 className="text-base font-semibold text-slate-900">
-              Protected Role Access
-            </h3>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Role-scoped navigation, password hashing, lockout protections, and
-              auditable sessions keep administrative and organization workflows
-              strictly separated.
-            </p>
-          </div>
+          {LANDING_PILLARS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.title}
+                type="button"
+                onClick={onOpenLogin}
+                className={`group w-full text-left cursor-pointer rounded-2xl border overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${item.cardClass}`}
+              >
+                <div className={`h-2 w-full ${item.topBarClass}`} />
+                <div className="p-4 sm:p-5 space-y-2.5 sm:space-y-3.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.iconBoxClass}`}
+                    >
+                      <Icon className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <span
+                      className={`text-sm font-mono font-semibold tabular-nums ${item.numberClass}`}
+                    >
+                      {item.number}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className={`text-xl sm:text-2xl font-bold tracking-tight ${item.titleClass}`}>
+                        {item.title}
+                      </h2>
+                      <ArrowRight
+                        className={`w-5 h-5 shrink-0 transition-transform duration-200 group-hover:translate-x-1 ${item.numberClass}`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-snug sm:leading-relaxed">
+                      {item.description}
+                    </p>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white px-6 py-5 text-xs text-slate-500">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+      <footer className="border-t border-slate-200 bg-white px-4 sm:px-6 py-2.5 sm:py-3 text-xs text-slate-500">
+        <div className="max-w-5xl mx-auto">
           <span>M2 Report</span>
-          <span>Multi-Tenant Organization Governance</span>
         </div>
       </footer>
     </div>
@@ -274,10 +271,25 @@ function AuthenticatedWorkspace({
           <ModuleWorkspaceView
             module={selectedModule}
             onBack={() => setSelectedModule(null)}
+            onOpenWorkspace={
+              selectedModule.id === 'm2-validation'
+                ? () => handleNavigate('validation')
+                : selectedModule.id === 'm2-collect'
+                  ? () => handleNavigate('collect')
+                  : undefined
+            }
           />
         ) : requestedView === 'overview' ? (
           <OverviewView
-            onSelectModule={(mod) => setSelectedModule(mod)}
+            onSelectModule={(mod) => {
+              if (mod.id === 'm2-validation') {
+                handleNavigate('validation');
+              } else if (mod.id === 'm2-collect') {
+                handleNavigate('collect');
+              } else {
+                setSelectedModule(mod);
+              }
+            }}
             onNavigate={(v) =>
               handleNavigate(
                 v === 'organizations' && effectiveRole !== 'super_admin'
@@ -306,7 +318,15 @@ function AuthenticatedWorkspace({
                   key={mod.id}
                   module={mod}
                   showTechnicalDetails={isAdmin}
-                  onSelect={(m) => setSelectedModule(m)}
+                  onSelect={(m) => {
+                    if (m.id === 'm2-validation') {
+                      handleNavigate('validation');
+                    } else if (m.id === 'm2-collect') {
+                      handleNavigate('collect');
+                    } else {
+                      setSelectedModule(m);
+                    }
+                  }}
                 />
               ))}
             </div>
@@ -339,6 +359,14 @@ function AuthenticatedWorkspace({
           <MySubmissionsView />
         ) : requestedView === 'submission_history' ? (
           <SubmissionHistoryView />
+        ) : requestedView === 'files' ? (
+          <FilesView />
+        ) : requestedView === 'exports' ? (
+          <ExportsView />
+        ) : requestedView === 'validation' ? (
+          <ValidationView />
+        ) : requestedView === 'collect' ? (
+          <CollectView />
         ) : requestedView === 'users' ? (
           <UsersView />
         ) : requestedView === 'invites' ? (

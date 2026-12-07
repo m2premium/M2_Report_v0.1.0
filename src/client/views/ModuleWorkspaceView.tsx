@@ -5,9 +5,11 @@ import { usePlatform } from '../context/PlatformContext.tsx';
 export function ModuleWorkspaceView({
   module,
   onBack,
+  onOpenWorkspace,
 }: {
   module: ModuleDefinition;
   onBack: () => void;
+  onOpenWorkspace?: () => void;
 }) {
   const { effectiveRole, activeMembership } = usePlatform();
   const isAdmin =
@@ -34,24 +36,35 @@ export function ModuleWorkspaceView({
               {module.description}
             </p>
           </div>
-          <span
-            className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap shrink-0 ${
-              module.status === 'operational'
-                ? 'text-emerald-700'
-                : 'text-slate-700'
-            }`}
-          >
-            {module.status === 'operational' ? (
-              <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-            ) : (
-              <Clock className="w-4 h-4" aria-hidden="true" />
-            )}
-            <span>
-              {module.status === 'operational'
-                ? 'Active'
-                : 'Foundation Ready'}
+          <div className="flex items-center gap-3 shrink-0">
+            <span
+              className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap shrink-0 ${
+                module.status === 'operational'
+                  ? 'text-emerald-700'
+                  : 'text-slate-700'
+              }`}
+            >
+              {module.status === 'operational' ? (
+                <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Clock className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>
+                {module.status === 'operational'
+                  ? 'Active'
+                  : 'Foundation Ready'}
+              </span>
             </span>
-          </span>
+            {onOpenWorkspace && module.status === 'operational' ? (
+              <button
+                type="button"
+                onClick={onOpenWorkspace}
+                className="min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
+              >
+                Open Workspace
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 text-sm">
@@ -113,7 +126,9 @@ export function ModuleWorkspaceView({
           <p className="mt-1 text-sm text-slate-600">
             {module.id === 'm2-core'
               ? 'Core authentication, multi-tenant organization isolation, role-based access control, and structured audit logging are active.'
-              : 'This module is registered in the authoritative platform registry with server-side tenant and permission boundaries established. Full workflow capabilities will be enabled in its dedicated release.'}
+              : module.status === 'operational'
+                ? `${module.displayName} is active and integrated with organization permissions, storage, exports, and approval workflows.`
+                : 'This module is registered in the authoritative platform registry with server-side tenant and permission boundaries established. Full workflow capabilities will be enabled in its dedicated release.'}
           </p>
         </div>
       </section>

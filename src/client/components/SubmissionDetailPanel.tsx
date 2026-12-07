@@ -70,6 +70,28 @@ export function SubmissionDetailPanel({
   const [detail, setDetail] = useState<SubmissionDetailBundle | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const handleDownloadFile = async (fileId: string, fallbackName: string) => {
+    setDownloadError(null);
+    try {
+      const { blob, fileName } = await apiClient.downloadBlob(
+        `/org/files/${fileId}/download`,
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'Unable to download attached file.',
+      );
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -193,14 +215,33 @@ export function SubmissionDetailPanel({
             {JSON.stringify(latestVersion.payloadSnapshot, null, 2)}
           </pre>
           {latestVersion.fileReferences.length > 0 ? (
-            <div className="pt-1 space-y-1">
+            <div className="pt-1 space-y-1.5">
               <p className="text-xs font-medium text-slate-600">
                 Attached File References
               </p>
-              <ul className="text-xs text-slate-700 space-y-1">
+              {downloadError ? (
+                <p className="text-xs text-rose-700">{downloadError}</p>
+              ) : null}
+              <ul className="text-xs text-slate-700 space-y-1.5">
                 {latestVersion.fileReferences.map((file) => (
-                  <li key={file.fileId} className="font-mono">
-                    {file.fileName} ({file.mimeType}, {file.sizeBytes} bytes)
+                  <li
+                    key={file.fileId}
+                    className="flex flex-wrap items-center justify-between gap-2 font-mono"
+                  >
+                    <span>
+                      {file.fileName} ({file.mimeType}, {file.sizeBytes} bytes)
+                    </span>
+                    {file.fileId ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleDownloadFile(file.fileId, file.fileName)
+                        }
+                        className="px-2 py-1 rounded border border-slate-300 bg-white font-sans text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Download
+                      </button>
+                    ) : null}
                   </li>
                 ))}
               </ul>

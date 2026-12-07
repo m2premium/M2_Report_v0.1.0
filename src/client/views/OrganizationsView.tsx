@@ -982,7 +982,7 @@ export default function OrganizationsView() {
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Subscription reference (placeholder)
+                        Subscription reference
                       </label>
                       <input
                         type="text"

@@ -68,8 +68,11 @@ import {
   authorizationService,
 } from '../../services/platformServices.ts';
 import { createBillingRouter } from './billingRoutes.ts';
+import { createCollectRouter } from './collectRoutes.ts';
+import { createStorageAndExportRouter } from './storageRoutes.ts';
 import { createSubmissionWorkflowRouter } from './submissionRoutes.ts';
 import { createUserManagementRouter } from './userManagementRoutes.ts';
+import { createValidationRouter } from './validationRoutes.ts';
 
 const PaginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -1300,38 +1303,14 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
   // --- Module 005: Approval & Submission Workflow ---
   router.use(createSubmissionWorkflowRouter());
 
-  // Reserved versioned namespaces for future modules (strictly gated by active verified subscription + granular permissions)
-  router.use(
-    '/validation',
-    requireAuth,
-    resolveTenantContext({ required: true, requireActive: true }),
-    requirePermission('module:validation:access'),
-    requireModuleAction('validation', 'view'),
-    requireActiveSubscription('validation'),
-    (_req, _res, next) => {
-      next(
-        new NotImplementedIntegrationError(
-          'M2 Validation workflows are scheduled for later roadmap modules.',
-        ),
-      );
-    },
-  );
+  // --- Module 006: File Storage & Export Engine ---
+  router.use(createStorageAndExportRouter());
 
-  router.use(
-    '/collect',
-    requireAuth,
-    resolveTenantContext({ required: true, requireActive: true }),
-    requirePermission('module:collect:access'),
-    requireModuleAction('collect', 'view'),
-    requireActiveSubscription('collect'),
-    (_req, _res, next) => {
-      next(
-        new NotImplementedIntegrationError(
-          'M2 Collect workflows are scheduled for later roadmap modules.',
-        ),
-      );
-    },
-  );
+  // --- Module 007: M2 Validation Engine ---
+  router.use(createValidationRouter());
+
+  // --- Module 008: M2 Collect Engine ---
+  router.use(createCollectRouter());
 
   router.use(
     '/analysis',

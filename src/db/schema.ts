@@ -1,6 +1,8 @@
 import { relations } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -11,8 +13,16 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import type {
+  CollectAttachmentRef,
+  CollectConflictDetails,
+  CollectFormSchema,
+} from '../shared/types/collect.ts';
+import type {
+  NameMatchConfig,
+  PdfFormattingOptions,
   SubmissionFileRef,
   SubscriptionPlanFeatures,
+  ValidationColumnMappingConfig,
 } from '../shared/types/tenant.ts';
 
 export const users = pgTable(
@@ -892,6 +902,258 @@ export const workflowNotifications = pgTable(
   ],
 );
 
+// --- Module 006: File Storage & Export Engine Tables ---
+
+export const storagePolicies = pgTable(
+  'storage_policies',
+  {
+    id: serial('id').primaryKey(),
+    policyScope: text('policy_scope').notNull().default('platform'), // platform | organization
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    maxFileSizeBytes: bigint('max_file_size_bytes', { mode: 'number' })
+      .notNull()
+      .default(26214400),
+    orgStorageQuotaBytes: bigint('org_storage_quota_bytes', { mode: 'number' })
+      .notNull()
+      .default(536870912),
+    allowedExtensions: jsonb('allowed_extensions')
+      .$type<string[]>()
+      .notNull()
+      .default(['xlsx', 'csv', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'txt', 'json', 'docx']),
+    defaultShareTtlHours: integer('default_share_ttl_hours').notNull().default(24),
+    exportRetentionHours: integer('export_retention_hours').notNull().default(72),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('storage_policies_org_unique_idx').on(table.organizationId),
+    index('storage_policies_scope_idx').on(table.policyScope),
+  ],
+);
+
+export const storedFiles = pgTable(
+  'stored_files',
+  {
+    id: serial('id').primaryKey(),
+    fileKey: text('file_key').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    uploadedByUserId: integer('uploaded_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    originalName: text('original_name').notNull(),
+    safeName: text('safe_name').notNull(),
+    extension: text('extension').notNull(),
+    mimeType: text('mime_type').notNull(),
+    detectedMimeType: text('detected_mime_type'),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    checksumSha256: text('checksum_sha256').notNull(),
+    storageProvider: text('storage_provider').notNull().default('local'), // local | cloud_object
+    bucketName: text('bucket_name'),
+    objectKey: text('object_key').notNull(),
+    status: text('status').notNull().default('ACTIVE'), // UPLOADING | ACTIVE | ARCHIVED | DELETED | QUARANTINED
+    scanStatus: text('scan_status').notNull().default('PENDING'), // PENDING | CLEAN | INFECTED | SKIPPED_UNCONFIGURED
+    scanDetails: text('scan_details'),
+    sourceModuleId: text('source_module_id'),
+    linkedSubmissionId: integer('linked_submission_id').references(
+      () => submissions.id,
+      { onDelete: 'set null' },
+    ),
+    retentionProtected: boolean('retention_protected').notNull().default(false),
+    archivedAt: timestamp('archived_at'),
+    deletedAt: timestamp('deleted_at'),
+    deletedByUserId: integer('deleted_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    restoredAt: timestamp('restored_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('stored_files_file_key_idx').on(table.fileKey),
+    uniqueIndex('stored_files_object_key_idx').on(table.objectKey),
+    index('stored_files_org_status_idx').on(table.organizationId, table.status),
+    index('stored_files_org_created_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+    index('stored_files_linked_sub_idx').on(table.linkedSubmissionId),
+  ],
+);
+
+export const fileUploadSessions = pgTable(
+  'file_upload_sessions',
+  {
+    id: serial('id').primaryKey(),
+    sessionToken: text('session_token').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    sourceModuleId: text('source_module_id'),
+    originalName: text('original_name').notNull(),
+    safeName: text('safe_name').notNull(),
+    declaredMimeType: text('declared_mime_type').notNull(),
+    totalBytes: bigint('total_bytes', { mode: 'number' }).notNull(),
+    chunkSizeBytes: integer('chunk_size_bytes').notNull(),
+    totalChunks: integer('total_chunks').notNull(),
+    receivedChunks: integer('received_chunks').notNull().default(0),
+    chunkMap: jsonb('chunk_map').$type<Record<string, number>>().notNull().default({}),
+    tempObjectKey: text('temp_object_key').notNull(),
+    status: text('status').notNull().default('UPLOADING'), // UPLOADING | FINALIZING | COMPLETED | FAILED | EXPIRED
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('file_upload_sessions_token_idx').on(table.sessionToken),
+    index('file_upload_sessions_org_status_idx').on(
+      table.organizationId,
+      table.status,
+    ),
+    index('file_upload_sessions_expires_idx').on(table.status, table.expiresAt),
+  ],
+);
+
+export const organizationStorageUsage = pgTable('organization_storage_usage', {
+  id: serial('id').primaryKey(),
+  organizationId: integer('organization_id')
+    .references(() => organizations.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  activeFileCount: integer('active_file_count').notNull().default(0),
+  archivedFileCount: integer('archived_file_count').notNull().default(0),
+  totalBytesUsed: bigint('total_bytes_used', { mode: 'number' })
+    .notNull()
+    .default(0),
+  exportBytesUsed: bigint('export_bytes_used', { mode: 'number' })
+    .notNull()
+    .default(0),
+  lastCalculatedAt: timestamp('last_calculated_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const fileShareLinks = pgTable(
+  'file_share_links',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    fileId: integer('file_id')
+      .references(() => storedFiles.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull(),
+    permissionScope: text('permission_scope').notNull().default('download'), // download | preview
+    maxDownloads: integer('max_downloads'),
+    downloadCount: integer('download_count').notNull().default(0),
+    expiresAt: timestamp('expires_at').notNull(),
+    revokedAt: timestamp('revoked_at'),
+    revokedByUserId: integer('revoked_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('file_share_links_token_hash_idx').on(table.tokenHash),
+    index('file_share_links_org_file_idx').on(
+      table.organizationId,
+      table.fileId,
+      table.createdAt,
+    ),
+    index('file_share_links_expires_idx').on(table.expiresAt),
+  ],
+);
+
+export const fileAccessLogs = pgTable(
+  'file_access_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    fileId: integer('file_id')
+      .references(() => storedFiles.id, { onDelete: 'cascade' })
+      .notNull(),
+    shareLinkId: integer('share_link_id').references(() => fileShareLinks.id, {
+      onDelete: 'set null',
+    }),
+    actorUserId: integer('actor_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    accessType: text('access_type').notNull(), // UPLOAD | DOWNLOAD | PREVIEW | SHARE_DOWNLOAD | ARCHIVE | DELETE | RESTORE
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    status: text('status').notNull().default('SUCCESS'), // SUCCESS | DENIED | FAILED
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('file_access_logs_org_file_idx').on(
+      table.organizationId,
+      table.fileId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const exportJobs = pgTable(
+  'export_jobs',
+  {
+    id: serial('id').primaryKey(),
+    exportCode: text('export_code').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    requestedByUserId: integer('requested_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    sourceModuleId: text('source_module_id').notNull(),
+    resourceType: text('resource_type').notNull(),
+    format: text('format').notNull(), // xlsx | csv | pdf
+    title: text('title').notNull(),
+    filters: jsonb('filters').$type<Record<string, unknown>>().notNull().default({}),
+    formattingOptions: jsonb('formatting_options')
+      .$type<PdfFormattingOptions>()
+      .notNull()
+      .default({}),
+    status: text('status').notNull().default('QUEUED'), // QUEUED | RUNNING | COMPLETED | FAILED | EXPIRED | CANCELLED
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    rowCount: integer('row_count'),
+    outputFileId: integer('output_file_id').references(() => storedFiles.id, {
+      onDelete: 'set null',
+    }),
+    errorMessage: text('error_message'),
+    lockedAt: timestamp('locked_at'),
+    expiresAt: timestamp('expires_at'),
+    completedAt: timestamp('completed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('export_jobs_code_idx').on(table.exportCode),
+    index('export_jobs_org_status_idx').on(
+      table.organizationId,
+      table.status,
+      table.createdAt,
+    ),
+    index('export_jobs_status_locked_idx').on(table.status, table.lockedAt),
+    index('export_jobs_expires_idx').on(table.status, table.expiresAt),
+  ],
+);
+
 export const organizationsRelations = relations(organizations, ({ one, many }) => ({
   primaryAdmin: one(users, {
     fields: [organizations.primaryAdminUserId],
@@ -1295,3 +1557,791 @@ export const submissionForwardingQueueRelations = relations(
     }),
   }),
 );
+
+export const storedFilesRelations = relations(storedFiles, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [storedFiles.organizationId],
+    references: [organizations.id],
+  }),
+  uploadedBy: one(users, {
+    fields: [storedFiles.uploadedByUserId],
+    references: [users.id],
+  }),
+  linkedSubmission: one(submissions, {
+    fields: [storedFiles.linkedSubmissionId],
+    references: [submissions.id],
+  }),
+  shareLinks: many(fileShareLinks),
+  accessLogs: many(fileAccessLogs),
+}));
+
+export const fileShareLinksRelations = relations(fileShareLinks, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [fileShareLinks.organizationId],
+    references: [organizations.id],
+  }),
+  file: one(storedFiles, {
+    fields: [fileShareLinks.fileId],
+    references: [storedFiles.id],
+  }),
+  createdBy: one(users, {
+    fields: [fileShareLinks.createdByUserId],
+    references: [users.id],
+  }),
+}));
+
+export const fileAccessLogsRelations = relations(fileAccessLogs, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [fileAccessLogs.organizationId],
+    references: [organizations.id],
+  }),
+  file: one(storedFiles, {
+    fields: [fileAccessLogs.fileId],
+    references: [storedFiles.id],
+  }),
+  actor: one(users, {
+    fields: [fileAccessLogs.actorUserId],
+    references: [users.id],
+  }),
+}));
+
+export const exportJobsRelations = relations(exportJobs, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [exportJobs.organizationId],
+    references: [organizations.id],
+  }),
+  requestedBy: one(users, {
+    fields: [exportJobs.requestedByUserId],
+    references: [users.id],
+  }),
+  outputFile: one(storedFiles, {
+    fields: [exportJobs.outputFileId],
+    references: [storedFiles.id],
+  }),
+}));
+
+// --- Module 007: M2 Validation Engine Tables ---
+
+export const validationJobs = pgTable(
+  'validation_jobs',
+  {
+    id: serial('id').primaryKey(),
+    jobCode: text('job_code').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    storedFileId: integer('stored_file_id')
+      .references(() => storedFiles.id, { onDelete: 'restrict' })
+      .notNull(),
+    fileName: text('file_name').notNull(),
+    sheetName: text('sheet_name'),
+    sheetIndex: integer('sheet_index').notNull().default(0),
+    status: text('status').notNull().default('UPLOADED'), // UPLOADED | MAPPED | QUEUED | PARSING | VALIDATING | REVALIDATING | COMPLETED | PARTIAL_FAILURE | FAILED | CANCELLED
+    phase: text('phase').notNull().default('UPLOAD'), // UPLOAD | MAP | PARSE | VALIDATE | REVALIDATE | DONE
+    providerMode: text('provider_mode')
+      .notNull()
+      .default('sandbox_development'),
+    nameMatchConfig: jsonb('name_match_config')
+      .$type<NameMatchConfig>()
+      .notNull()
+      .default({ mode: 'normalized', minSimilarity: 0.85 }),
+    totalRecords: integer('total_records').notNull().default(0),
+    processedRecords: integer('processed_records').notNull().default(0),
+    validCount: integer('valid_count').notNull().default(0),
+    failedCount: integer('failed_count').notNull().default(0),
+    pendingCount: integer('pending_count').notNull().default(0),
+    unavailableCount: integer('unavailable_count').notNull().default(0),
+    duplicateCount: integer('duplicate_count').notNull().default(0),
+    lastProcessedRecordId: integer('last_processed_record_id')
+      .notNull()
+      .default(0),
+    cancellationRequested: boolean('cancellation_requested')
+      .notNull()
+      .default(false),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(3),
+    errorMessage: text('error_message'),
+    lockedAt: timestamp('locked_at'),
+    linkedSubmissionId: integer('linked_submission_id').references(
+      () => submissions.id,
+      { onDelete: 'set null' },
+    ),
+    startedAt: timestamp('started_at'),
+    completedAt: timestamp('completed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('validation_jobs_code_idx').on(table.jobCode),
+    index('validation_jobs_org_created_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+    index('validation_jobs_status_locked_idx').on(table.status, table.lockedAt),
+    index('validation_jobs_stored_file_idx').on(table.storedFileId),
+  ],
+);
+
+export const validationColumnMappings = pgTable(
+  'validation_column_mappings',
+  {
+    id: serial('id').primaryKey(),
+    validationJobId: integer('validation_job_id')
+      .references(() => validationJobs.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    detectedHeaders: jsonb('detected_headers').$type<string[]>().notNull(),
+    accountNumberColumn: text('account_number_column').notNull(),
+    accountNameColumn: text('account_name_column').notNull(),
+    bankNameColumn: text('bank_name_column').notNull(),
+    bankCodeColumn: text('bank_code_column'),
+    autoDetectedMap: jsonb('auto_detected_map')
+      .$type<Partial<ValidationColumnMappingConfig>>()
+      .notNull()
+      .default({}),
+    previewRows: jsonb('preview_rows')
+      .$type<Record<string, string>[]>()
+      .notNull()
+      .default([]),
+    confirmedByUserId: integer('confirmed_by_user_id').references(
+      () => users.id,
+      { onDelete: 'set null' },
+    ),
+    confirmedAt: timestamp('confirmed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('val_col_map_job_unique_idx').on(table.validationJobId),
+    index('val_col_map_org_idx').on(table.organizationId),
+  ],
+);
+
+export const validationRecords = pgTable(
+  'validation_records',
+  {
+    id: serial('id').primaryKey(),
+    validationJobId: integer('validation_job_id')
+      .references(() => validationJobs.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    rowNumber: integer('row_number').notNull(),
+    originalRowData: jsonb('original_row_data')
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    originalAccountNumberEncrypted: text('original_account_number_encrypted')
+      .notNull()
+      .default(''),
+    originalAccountNumberMasked: text('original_account_number_masked')
+      .notNull()
+      .default(''),
+    originalAccountName: text('original_account_name').notNull().default(''),
+    originalBankName: text('original_bank_name').notNull().default(''),
+    originalBankCode: text('original_bank_code'),
+    currentAccountNumberEncrypted: text('current_account_number_encrypted')
+      .notNull()
+      .default(''),
+    currentAccountNumberMasked: text('current_account_number_masked')
+      .notNull()
+      .default(''),
+    currentAccountNumberHash: text('current_account_number_hash')
+      .notNull()
+      .default(''),
+    currentAccountName: text('current_account_name').notNull().default(''),
+    currentBankName: text('current_bank_name').notNull().default(''),
+    currentBankCode: text('current_bank_code'),
+    overallStatus: text('overall_status').notNull().default('PENDING'), // VALID | FAILED | PENDING | VERIFICATION_UNAVAILABLE
+    formatStatus: text('format_status').notNull().default('PENDING'), // PENDING | FORMAT_VALID | FORMAT_INVALID
+    verificationStatus: text('verification_status')
+      .notNull()
+      .default('PENDING'), // PENDING | BANK_VERIFIED | NAME_MATCHED | NAME_MISMATCH | NOT_FOUND | VERIFICATION_UNAVAILABLE | SKIPPED
+    bankVerified: boolean('bank_verified').notNull().default(false),
+    verifiedAccountName: text('verified_account_name'),
+    nameMatchScore: integer('name_match_score'),
+    providerName: text('provider_name'),
+    providerReference: text('provider_reference'),
+    isDuplicate: boolean('is_duplicate').notNull().default(false),
+    failureCode: text('failure_code'),
+    failureReason: text('failure_reason'),
+    correctionStatus: text('correction_status').notNull().default('NONE'), // NONE | CORRECTED_PENDING_REVALIDATION | REVALIDATED
+    correctionCount: integer('correction_count').notNull().default(0),
+    requiresRevalidation: boolean('requires_revalidation')
+      .notNull()
+      .default(false),
+    lastValidatedAt: timestamp('last_validated_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('val_records_job_row_idx').on(
+      table.validationJobId,
+      table.rowNumber,
+    ),
+    index('val_records_job_status_idx').on(
+      table.validationJobId,
+      table.overallStatus,
+      table.id,
+    ),
+    index('val_records_job_reval_idx').on(
+      table.validationJobId,
+      table.requiresRevalidation,
+      table.id,
+    ),
+    index('val_records_job_hash_idx').on(
+      table.validationJobId,
+      table.currentAccountNumberHash,
+    ),
+    index('val_records_org_job_idx').on(
+      table.organizationId,
+      table.validationJobId,
+      table.id,
+    ),
+  ],
+);
+
+export const validationRecordCorrections = pgTable(
+  'validation_record_corrections',
+  {
+    id: serial('id').primaryKey(),
+    validationRecordId: integer('validation_record_id')
+      .references(() => validationRecords.id, { onDelete: 'cascade' })
+      .notNull(),
+    validationJobId: integer('validation_job_id')
+      .references(() => validationJobs.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    editedByUserId: integer('edited_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    previousAccountNumberMasked: text('previous_account_number_masked').notNull(),
+    newAccountNumberMasked: text('new_account_number_masked').notNull(),
+    previousAccountName: text('previous_account_name').notNull(),
+    newAccountName: text('new_account_name').notNull(),
+    previousBankName: text('previous_bank_name').notNull(),
+    newBankName: text('new_bank_name').notNull(),
+    previousBankCode: text('previous_bank_code'),
+    newBankCode: text('new_bank_code'),
+    reason: text('reason'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('val_corr_record_idx').on(
+      table.validationRecordId,
+      table.createdAt,
+    ),
+    index('val_corr_org_job_idx').on(
+      table.organizationId,
+      table.validationJobId,
+    ),
+  ],
+);
+
+export const validationRecordHistory = pgTable(
+  'validation_record_history',
+  {
+    id: serial('id').primaryKey(),
+    validationRecordId: integer('validation_record_id')
+      .references(() => validationRecords.id, { onDelete: 'cascade' })
+      .notNull(),
+    validationJobId: integer('validation_job_id')
+      .references(() => validationJobs.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    attemptNumber: integer('attempt_number').notNull(),
+    triggerType: text('trigger_type').notNull(), // INITIAL | SINGLE_REVALIDATION | BULK_REVALIDATION
+    accountNumberMasked: text('account_number_masked').notNull(),
+    accountName: text('account_name').notNull(),
+    bankName: text('bank_name').notNull(),
+    bankCode: text('bank_code'),
+    overallStatus: text('overall_status').notNull(),
+    formatStatus: text('format_status').notNull(),
+    verificationStatus: text('verification_status').notNull(),
+    verifiedAccountName: text('verified_account_name'),
+    nameMatchScore: integer('name_match_score'),
+    failureReason: text('failure_reason'),
+    providerReference: text('provider_reference'),
+    triggeredByUserId: integer('triggered_by_user_id').references(
+      () => users.id,
+      { onDelete: 'set null' },
+    ),
+    validatedAt: timestamp('validated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('val_hist_record_idx').on(
+      table.validationRecordId,
+      table.validatedAt,
+    ),
+    index('val_hist_org_job_idx').on(
+      table.organizationId,
+      table.validationJobId,
+    ),
+  ],
+);
+
+export const bankVerificationCache = pgTable(
+  'bank_verification_cache',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    bankCode: text('bank_code').notNull(),
+    accountNumberHash: text('account_number_hash').notNull(),
+    providerName: text('provider_name').notNull(),
+    providerMode: text('provider_mode').notNull(),
+    accountExists: boolean('account_exists').notNull(),
+    verifiedAccountName: text('verified_account_name'),
+    providerReference: text('provider_reference'),
+    rawSummary: jsonb('raw_summary')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('bank_verif_cache_key_idx').on(
+      table.organizationId,
+      table.bankCode,
+      table.accountNumberHash,
+      table.providerMode,
+    ),
+    index('bank_verif_cache_expires_idx').on(table.expiresAt),
+  ],
+);
+
+export const validationExportRefs = pgTable(
+  'validation_export_refs',
+  {
+    id: serial('id').primaryKey(),
+    validationJobId: integer('validation_job_id')
+      .references(() => validationJobs.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    exportJobId: integer('export_job_id')
+      .references(() => exportJobs.id, { onDelete: 'cascade' })
+      .notNull(),
+    format: text('format').notNull(),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('val_export_refs_export_idx').on(table.exportJobId),
+    index('val_export_refs_job_idx').on(
+      table.organizationId,
+      table.validationJobId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const validationJobsRelations = relations(
+  validationJobs,
+  ({ one, many }) => ({
+    organization: one(organizations, {
+      fields: [validationJobs.organizationId],
+      references: [organizations.id],
+    }),
+    storedFile: one(storedFiles, {
+      fields: [validationJobs.storedFileId],
+      references: [storedFiles.id],
+    }),
+    mapping: one(validationColumnMappings, {
+      fields: [validationJobs.id],
+      references: [validationColumnMappings.validationJobId],
+    }),
+    records: many(validationRecords),
+    exportRefs: many(validationExportRefs),
+  }),
+);
+
+// --- Module 008: M2 Collect Engine Tables ---
+
+export const collectFormSources = pgTable(
+  'collect_form_sources',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    name: text('name').notNull(),
+    sourceType: text('source_type').notNull(), // internal | odk | kobo | google_forms
+    baseUrl: text('base_url'),
+    projectIdentifier: text('project_identifier'),
+    authType: text('auth_type').notNull().default('none'), // none | bearer_token | basic | google_oauth
+    encryptedCredentials: text('encrypted_credentials'),
+    credentialHint: text('credential_hint'),
+    status: text('status').notNull().default('UNVERIFIED'), // CONNECTED | UNVERIFIED | ERROR | DISABLED
+    lastTestedAt: timestamp('last_tested_at'),
+    lastSyncedAt: timestamp('last_synced_at'),
+    lastError: text('last_error'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('collect_sources_org_type_idx').on(
+      table.organizationId,
+      table.sourceType,
+    ),
+    index('collect_sources_org_status_idx').on(
+      table.organizationId,
+      table.status,
+    ),
+  ],
+);
+
+export const collectForms = pgTable(
+  'collect_forms',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    formCode: text('form_code').notNull(),
+    title: text('title').notNull(),
+    description: text('description'),
+    sourceType: text('source_type').notNull().default('internal'), // internal | odk | kobo | google_forms
+    sourceId: integer('source_id').references(() => collectFormSources.id, {
+      onDelete: 'set null',
+    }),
+    externalFormId: text('external_form_id'),
+    externalUrl: text('external_url'),
+    status: text('status').notNull().default('ACTIVE'), // ACTIVE | DISABLED | ARCHIVED
+    currentVersionNumber: integer('current_version_number').notNull().default(1),
+    latestVersionId: integer('latest_version_id'),
+    allowAnonymousGps: boolean('allow_anonymous_gps').notNull().default(true),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('collect_forms_org_code_idx').on(
+      table.organizationId,
+      table.formCode,
+    ),
+    index('collect_forms_org_status_idx').on(table.organizationId, table.status),
+    index('collect_forms_source_ext_idx').on(
+      table.organizationId,
+      table.sourceType,
+      table.externalFormId,
+    ),
+  ],
+);
+
+export const collectFormVersions = pgTable(
+  'collect_form_versions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    formId: integer('form_id')
+      .references(() => collectForms.id, { onDelete: 'cascade' })
+      .notNull(),
+    versionNumber: integer('version_number').notNull(),
+    versionLabel: text('version_label').notNull(),
+    sourceVersionHash: text('source_version_hash').notNull(),
+    schemaJson: jsonb('schema_json').$type<CollectFormSchema>().notNull(),
+    fieldCount: integer('field_count').notNull().default(0),
+    hasRepeatGroups: boolean('has_repeat_groups').notNull().default(false),
+    isPublished: boolean('is_published').notNull().default(true),
+    changelog: text('changelog'),
+    publishedByUserId: integer('published_by_user_id').references(
+      () => users.id,
+      { onDelete: 'set null' },
+    ),
+    publishedAt: timestamp('published_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('collect_form_versions_form_ver_idx').on(
+      table.formId,
+      table.versionNumber,
+    ),
+    index('collect_form_versions_org_form_idx').on(
+      table.organizationId,
+      table.formId,
+      table.versionNumber,
+    ),
+  ],
+);
+
+export const collectFormAssignments = pgTable(
+  'collect_form_assignments',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    formId: integer('form_id')
+      .references(() => collectForms.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id').references(() => users.id, {
+      onDelete: 'cascade',
+    }),
+    assignmentScope: text('assignment_scope').notNull().default('user'), // user | all_org_users
+    canCollect: boolean('can_collect').notNull().default(true),
+    canViewAllRecords: boolean('can_view_all_records').notNull().default(false),
+    assignedByUserId: integer('assigned_by_user_id').references(
+      () => users.id,
+      { onDelete: 'set null' },
+    ),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('collect_assignments_org_form_idx').on(
+      table.organizationId,
+      table.formId,
+    ),
+    index('collect_assignments_org_user_idx').on(
+      table.organizationId,
+      table.userId,
+    ),
+  ],
+);
+
+export const collectRecords = pgTable(
+  'collect_records',
+  {
+    id: serial('id').primaryKey(),
+    recordCode: text('record_code').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    formId: integer('form_id')
+      .references(() => collectForms.id, { onDelete: 'restrict' })
+      .notNull(),
+    formVersionId: integer('form_version_id')
+      .references(() => collectFormVersions.id, { onDelete: 'restrict' })
+      .notNull(),
+    formVersionNumber: integer('form_version_number').notNull(),
+    collectorUserId: integer('collector_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    clientSubmissionId: text('client_submission_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    title: text('title').notNull(),
+    status: text('status').notNull().default('SYNCED'), // SYNCED | CONFLICT | DELETED
+    syncState: text('sync_state').notNull().default('SYNCED'),
+    gpsLatitude: doublePrecision('gps_latitude'),
+    gpsLongitude: doublePrecision('gps_longitude'),
+    gpsAccuracyMeters: doublePrecision('gps_accuracy_meters'),
+    gpsStatus: text('gps_status').notNull().default('none'), // captured | denied | unavailable | manual | none
+    rootAnswers: jsonb('root_answers')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    attachmentRefs: jsonb('attachment_refs')
+      .$type<CollectAttachmentRef[]>()
+      .notNull()
+      .default([]),
+    repeatEntryCount: integer('repeat_entry_count').notNull().default(0),
+    linkedSubmissionId: integer('linked_submission_id').references(
+      () => submissions.id,
+      { onDelete: 'set null' },
+    ),
+    approvalStatusSnapshot: text('approval_status_snapshot')
+      .notNull()
+      .default('NOT_SUBMITTED'),
+    conflictDetails: jsonb('conflict_details').$type<CollectConflictDetails | null>(),
+    clientCreatedAt: timestamp('client_created_at').defaultNow().notNull(),
+    clientUpdatedAt: timestamp('client_updated_at').defaultNow().notNull(),
+    syncedAt: timestamp('synced_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('collect_records_code_idx').on(table.recordCode),
+    uniqueIndex('collect_records_org_client_sub_idx').on(
+      table.organizationId,
+      table.clientSubmissionId,
+    ),
+    uniqueIndex('collect_records_org_idemp_idx').on(
+      table.organizationId,
+      table.idempotencyKey,
+    ),
+    index('collect_records_org_form_idx').on(
+      table.organizationId,
+      table.formId,
+      table.createdAt,
+    ),
+    index('collect_records_org_collector_idx').on(
+      table.organizationId,
+      table.collectorUserId,
+      table.createdAt,
+    ),
+    index('collect_records_linked_sub_idx').on(table.linkedSubmissionId),
+  ],
+);
+
+export const collectRepeatEntries = pgTable(
+  'collect_repeat_entries',
+  {
+    id: serial('id').primaryKey(),
+    recordId: integer('record_id')
+      .references(() => collectRecords.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    entryKey: text('entry_key').notNull(),
+    parentEntryKey: text('parent_entry_key'),
+    groupPath: text('group_path').notNull(),
+    groupLabel: text('group_label').notNull(),
+    repeatIndex: integer('repeat_index').notNull(),
+    depth: integer('depth').notNull().default(1),
+    answers: jsonb('answers')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('collect_repeat_entries_record_key_idx').on(
+      table.recordId,
+      table.entryKey,
+    ),
+    index('collect_repeat_entries_record_path_idx').on(
+      table.recordId,
+      table.groupPath,
+      table.repeatIndex,
+    ),
+    index('collect_repeat_entries_org_record_idx').on(
+      table.organizationId,
+      table.recordId,
+    ),
+  ],
+);
+
+export const collectSyncLogs = pgTable(
+  'collect_sync_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    collectorUserId: integer('collector_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    formId: integer('form_id')
+      .references(() => collectForms.id, { onDelete: 'cascade' })
+      .notNull(),
+    formVersionId: integer('form_version_id')
+      .references(() => collectFormVersions.id, { onDelete: 'cascade' })
+      .notNull(),
+    recordId: integer('record_id').references(() => collectRecords.id, {
+      onDelete: 'set null',
+    }),
+    clientSubmissionId: text('client_submission_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    attemptNumber: integer('attempt_number').notNull().default(1),
+    outcome: text('outcome').notNull(), // SYNCED | DEDUPLICATED | CONFLICT | VALIDATION_FAILED | ATTACHMENT_PENDING | FAILED
+    conflictReason: text('conflict_reason'),
+    errorMessage: text('error_message'),
+    clientOfflineCreatedAt: timestamp('client_offline_created_at'),
+    durationMs: integer('duration_ms'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('collect_sync_logs_org_created_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+    index('collect_sync_logs_collector_idx').on(
+      table.organizationId,
+      table.collectorUserId,
+      table.createdAt,
+    ),
+    index('collect_sync_logs_client_sub_idx').on(
+      table.organizationId,
+      table.clientSubmissionId,
+    ),
+  ],
+);
+
+export const collectFormsRelations = relations(collectForms, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [collectForms.organizationId],
+    references: [organizations.id],
+  }),
+  source: one(collectFormSources, {
+    fields: [collectForms.sourceId],
+    references: [collectFormSources.id],
+  }),
+  versions: many(collectFormVersions),
+  assignments: many(collectFormAssignments),
+  records: many(collectRecords),
+}));
+
+export const collectFormVersionsRelations = relations(
+  collectFormVersions,
+  ({ one }) => ({
+    form: one(collectForms, {
+      fields: [collectFormVersions.formId],
+      references: [collectForms.id],
+    }),
+  }),
+);
+
+export const collectRecordsRelations = relations(
+  collectRecords,
+  ({ one, many }) => ({
+    organization: one(organizations, {
+      fields: [collectRecords.organizationId],
+      references: [organizations.id],
+    }),
+    form: one(collectForms, {
+      fields: [collectRecords.formId],
+      references: [collectForms.id],
+    }),
+    formVersion: one(collectFormVersions, {
+      fields: [collectRecords.formVersionId],
+      references: [collectFormVersions.id],
+    }),
+    collector: one(users, {
+      fields: [collectRecords.collectorUserId],
+      references: [users.id],
+    }),
+    linkedSubmission: one(submissions, {
+      fields: [collectRecords.linkedSubmissionId],
+      references: [submissions.id],
+    }),
+    repeatEntries: many(collectRepeatEntries),
+  }),
+);
+
+export const collectRepeatEntriesRelations = relations(
+  collectRepeatEntries,
+  ({ one }) => ({
+    record: one(collectRecords, {
+      fields: [collectRepeatEntries.recordId],
+      references: [collectRecords.id],
+    }),
+  }),
+);
+
+
+

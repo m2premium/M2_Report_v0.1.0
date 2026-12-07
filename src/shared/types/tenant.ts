@@ -30,6 +30,7 @@ export type PermissionKey =
   | 'platform:audit:read_all'
   | 'platform:plans:manage'
   | 'platform:subscriptions:manage'
+  | 'platform:storage:manage'
   | 'org:read'
   | 'org:manage'
   | 'org:settings:manage'
@@ -44,6 +45,12 @@ export type PermissionKey =
   | 'org:reports:read'
   | 'org:activity:read_own'
   | 'org:submissions:submit'
+  | 'org:files:read'
+  | 'org:files:upload'
+  | 'org:files:delete'
+  | 'org:files:share'
+  | 'org:exports:create'
+  | 'org:exports:read'
   | 'module:validation:access'
   | 'module:collect:access'
   | 'module:analysis:access';
@@ -57,6 +64,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'platform:audit:read_all',
     'platform:plans:manage',
     'platform:subscriptions:manage',
+    'platform:storage:manage',
     'org:read',
     'org:manage',
     'org:settings:manage',
@@ -71,6 +79,12 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'org:submissions:submit',
     'org:reports:read',
     'org:activity:read_own',
+    'org:files:read',
+    'org:files:upload',
+    'org:files:delete',
+    'org:files:share',
+    'org:exports:create',
+    'org:exports:read',
     'module:validation:access',
     'module:collect:access',
     'module:analysis:access',
@@ -90,6 +104,12 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'org:submissions:submit',
     'org:reports:read',
     'org:activity:read_own',
+    'org:files:read',
+    'org:files:upload',
+    'org:files:delete',
+    'org:files:share',
+    'org:exports:create',
+    'org:exports:read',
     'module:validation:access',
     'module:collect:access',
     'module:analysis:access',
@@ -98,6 +118,10 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'org:read',
     'org:activity:read_own',
     'org:submissions:submit',
+    'org:files:read',
+    'org:files:upload',
+    'org:exports:create',
+    'org:exports:read',
     'module:validation:access',
     'module:collect:access',
     'module:analysis:access',
@@ -799,5 +823,372 @@ export interface SubmissionQueueSummary {
   readonly forwardedCount: number;
   readonly failedForwardCount: number;
   readonly rejectedCount: number;
+}
+
+// Module 006: File Storage & Export Engine contracts
+
+export type StoredFileStatus =
+  | 'UPLOADING'
+  | 'ACTIVE'
+  | 'ARCHIVED'
+  | 'DELETED'
+  | 'QUARANTINED';
+
+export type FileScanStatus =
+  | 'PENDING'
+  | 'CLEAN'
+  | 'INFECTED'
+  | 'SKIPPED_UNCONFIGURED';
+
+export type StorageProviderKind = 'local' | 'cloud_object';
+
+export type ExportJobStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'CANCELLED';
+
+export type ExportSourceModuleId =
+  | 'm2-approval'
+  | 'm2-storage'
+  | 'm2-validation'
+  | 'm2-collect'
+  | 'm2-analysis';
+
+export type ExportResourceType =
+  | 'approved_submissions'
+  | 'organization_reports'
+  | 'validation_datasets'
+  | 'validation_job_records'
+  | 'collect_records'
+  | 'collect_form_records'
+  | 'analysis_summaries';
+
+export interface StoragePolicyRecord {
+  readonly id: string;
+  readonly organizationId: string | null;
+  readonly maxFileSizeBytes: number;
+  readonly orgStorageQuotaBytes: number;
+  readonly allowedExtensions: readonly string[];
+  readonly defaultShareTtlHours: number;
+  readonly exportRetentionHours: number;
+  readonly storageProviderMode: StorageProviderKind;
+  readonly isMalwareScannerConfigured: boolean;
+  readonly updatedAt: string;
+}
+
+export interface OrganizationStorageUsageRecord {
+  readonly organizationId: string;
+  readonly activeFileCount: number;
+  readonly archivedFileCount: number;
+  readonly totalBytesUsed: number;
+  readonly exportBytesUsed: number;
+  readonly quotaBytes: number;
+  readonly maxFileSizeBytes: number;
+  readonly utilizationPercent: number;
+  readonly lastCalculatedAt: string;
+}
+
+export interface StoredFileRecord {
+  readonly id: string;
+  readonly fileKey: string;
+  readonly organizationId: string;
+  readonly uploadedByUserId: string;
+  readonly uploadedByEmail?: string | null;
+  readonly uploadedByName?: string | null;
+  readonly originalName: string;
+  readonly safeName: string;
+  readonly extension: string;
+  readonly mimeType: string;
+  readonly detectedMimeType: string | null;
+  readonly sizeBytes: number;
+  readonly checksumSha256: string;
+  readonly status: StoredFileStatus;
+  readonly scanStatus: FileScanStatus;
+  readonly scanMessage: string | null;
+  readonly sourceModuleId: string | null;
+  readonly linkedSubmissionId: string | null;
+  readonly retentionProtected: boolean;
+  readonly archivedAt: string | null;
+  readonly deletedAt: string | null;
+  readonly restoredAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface FileShareLinkRecord {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly fileId: string;
+  readonly createdByUserId: string;
+  readonly createdByEmail?: string | null;
+  readonly permissionScope: 'download' | 'preview';
+  readonly maxDownloads: number | null;
+  readonly downloadCount: number;
+  readonly expiresAt: string;
+  readonly revokedAt: string | null;
+  readonly shareUrl?: string;
+  readonly status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'EXHAUSTED';
+  readonly createdAt: string;
+}
+
+export interface FileAccessLogRecord {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly fileId: string;
+  readonly shareLinkId: string | null;
+  readonly actorUserId: string | null;
+  readonly actorEmail?: string | null;
+  readonly accessType:
+    | 'UPLOAD'
+    | 'DOWNLOAD'
+    | 'PREVIEW'
+    | 'SHARE_DOWNLOAD'
+    | 'ARCHIVE'
+    | 'DELETE'
+    | 'RESTORE';
+  readonly status: 'SUCCESS' | 'DENIED' | 'FAILED';
+  readonly createdAt: string;
+}
+
+export interface UploadSessionInitResult {
+  readonly sessionId: string;
+  readonly sessionToken: string;
+  readonly organizationId: string;
+  readonly safeName: string;
+  readonly totalBytes: number;
+  readonly chunkSizeBytes: number;
+  readonly totalChunks: number;
+  readonly expiresAt: string;
+}
+
+export interface PdfFormattingOptions {
+  readonly orientation?: 'portrait' | 'landscape';
+  readonly subtitle?: string;
+  readonly includeSummary?: boolean;
+  readonly includePageNumbers?: boolean;
+}
+
+export interface ExportJobRecord {
+  readonly id: string;
+  readonly exportCode: string;
+  readonly organizationId: string;
+  readonly requestedByUserId: string;
+  readonly requestedByEmail?: string | null;
+  readonly sourceModuleId: ExportSourceModuleId;
+  readonly resourceType: ExportResourceType;
+  readonly format: 'xlsx' | 'csv' | 'pdf';
+  readonly title: string;
+  readonly status: ExportJobStatus;
+  readonly attemptCount: number;
+  readonly maxAttempts: number;
+  readonly rowCount: number | null;
+  readonly outputFileId: string | null;
+  readonly outputFileName?: string | null;
+  readonly outputFileSizeBytes?: number | null;
+  readonly errorMessage: string | null;
+  readonly expiresAt: string | null;
+  readonly completedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+// Module 007: M2 Validation Engine contracts
+
+export type ValidationJobStatus =
+  | 'UPLOADED'
+  | 'MAPPED'
+  | 'QUEUED'
+  | 'PARSING'
+  | 'VALIDATING'
+  | 'REVALIDATING'
+  | 'COMPLETED'
+  | 'PARTIAL_FAILURE'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export type ValidationJobPhase =
+  | 'UPLOAD'
+  | 'MAP'
+  | 'PARSE'
+  | 'VALIDATE'
+  | 'REVALIDATE'
+  | 'DONE';
+
+export type ValidationRecordOverallStatus =
+  | 'VALID'
+  | 'FAILED'
+  | 'PENDING'
+  | 'VERIFICATION_UNAVAILABLE';
+
+export type ValidationFormatStatus =
+  | 'PENDING'
+  | 'FORMAT_VALID'
+  | 'FORMAT_INVALID';
+
+export type ValidationVerificationStatus =
+  | 'PENDING'
+  | 'BANK_VERIFIED'
+  | 'NAME_MATCHED'
+  | 'NAME_MISMATCH'
+  | 'NOT_FOUND'
+  | 'VERIFICATION_UNAVAILABLE'
+  | 'SKIPPED';
+
+export type ValidationCorrectionStatus =
+  | 'NONE'
+  | 'CORRECTED_PENDING_REVALIDATION'
+  | 'REVALIDATED';
+
+export type BankVerificationProviderMode = 'sandbox_development' | 'live';
+
+export type NameMatchMode = 'normalized' | 'fuzzy' | 'exact';
+
+export interface NameMatchConfig {
+  readonly mode: NameMatchMode;
+  readonly minSimilarity: number;
+}
+
+export interface ValidationColumnMappingConfig {
+  readonly accountNumberColumn: string;
+  readonly accountNameColumn: string;
+  readonly bankNameColumn: string;
+  readonly bankCodeColumn?: string | null;
+}
+
+export interface WorksheetSummary {
+  readonly sheetIndex: number;
+  readonly sheetName: string;
+  readonly estimatedRowCount: number;
+  readonly headers: readonly string[];
+}
+
+export interface WorkbookInspectionResult {
+  readonly fileId: string;
+  readonly fileName: string;
+  readonly sheets: readonly WorksheetSummary[];
+  readonly selectedSheetIndex: number;
+  readonly selectedSheetName: string;
+  readonly headers: readonly string[];
+  readonly autoDetectedMapping: Partial<ValidationColumnMappingConfig>;
+  readonly previewRows: readonly Record<string, string>[];
+}
+
+export interface ValidationJobRecord {
+  readonly id: string;
+  readonly jobCode: string;
+  readonly organizationId: string;
+  readonly createdByUserId: string;
+  readonly createdByEmail?: string | null;
+  readonly storedFileId: string;
+  readonly fileName: string;
+  readonly sheetName: string | null;
+  readonly sheetIndex: number;
+  readonly status: ValidationJobStatus;
+  readonly phase: ValidationJobPhase;
+  readonly providerMode: BankVerificationProviderMode;
+  readonly nameMatchConfig: NameMatchConfig;
+  readonly totalRecords: number;
+  readonly processedRecords: number;
+  readonly validCount: number;
+  readonly failedCount: number;
+  readonly pendingCount: number;
+  readonly unavailableCount: number;
+  readonly duplicateCount: number;
+  readonly cancellationRequested: boolean;
+  readonly errorMessage: string | null;
+  readonly linkedSubmissionId: string | null;
+  readonly linkedSubmissionStatus?: SubmissionStatus | null;
+  readonly mapping: (ValidationColumnMappingConfig & {
+    readonly detectedHeaders: readonly string[];
+    readonly previewRows: readonly Record<string, string>[];
+    readonly confirmedAt: string | null;
+  }) | null;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ValidationRecordItem {
+  readonly id: string;
+  readonly validationJobId: string;
+  readonly organizationId: string;
+  readonly rowNumber: number;
+  readonly originalAccountNumberMasked: string;
+  readonly originalAccountName: string;
+  readonly originalBankName: string;
+  readonly originalBankCode: string | null;
+  readonly originalRowData: Record<string, string>;
+  readonly currentAccountNumberMasked: string;
+  readonly currentAccountName: string;
+  readonly currentBankName: string;
+  readonly currentBankCode: string | null;
+  readonly overallStatus: ValidationRecordOverallStatus;
+  readonly formatStatus: ValidationFormatStatus;
+  readonly verificationStatus: ValidationVerificationStatus;
+  readonly bankVerified: boolean;
+  readonly verifiedAccountName: string | null;
+  readonly nameMatchScore: number | null;
+  readonly providerName: string | null;
+  readonly providerReference: string | null;
+  readonly isDuplicate: boolean;
+  readonly failureCode: string | null;
+  readonly failureReason: string | null;
+  readonly correctionStatus: ValidationCorrectionStatus;
+  readonly correctionCount: number;
+  readonly requiresRevalidation: boolean;
+  readonly lastValidatedAt: string | null;
+  readonly updatedAt: string;
+}
+
+export interface ValidationRecordCorrectionItem {
+  readonly id: string;
+  readonly editedByUserId: string;
+  readonly editedByEmail?: string | null;
+  readonly previousAccountNumberMasked: string;
+  readonly newAccountNumberMasked: string;
+  readonly previousAccountName: string;
+  readonly newAccountName: string;
+  readonly previousBankName: string;
+  readonly newBankName: string;
+  readonly previousBankCode: string | null;
+  readonly newBankCode: string | null;
+  readonly reason: string | null;
+  readonly createdAt: string;
+}
+
+export interface ValidationRecordHistoryItem {
+  readonly id: string;
+  readonly attemptNumber: number;
+  readonly triggerType: 'INITIAL' | 'SINGLE_REVALIDATION' | 'BULK_REVALIDATION';
+  readonly accountNumberMasked: string;
+  readonly accountName: string;
+  readonly bankName: string;
+  readonly bankCode: string | null;
+  readonly overallStatus: ValidationRecordOverallStatus;
+  readonly formatStatus: ValidationFormatStatus;
+  readonly verificationStatus: ValidationVerificationStatus;
+  readonly verifiedAccountName: string | null;
+  readonly nameMatchScore: number | null;
+  readonly failureReason: string | null;
+  readonly providerReference: string | null;
+  readonly triggeredByEmail?: string | null;
+  readonly validatedAt: string;
+}
+
+export interface ValidationRecordDetailBundle {
+  readonly record: ValidationRecordItem;
+  readonly corrections: readonly ValidationRecordCorrectionItem[];
+  readonly history: readonly ValidationRecordHistoryItem[];
+}
+
+export interface BankDirectoryEntry {
+  readonly code: string;
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly accountNumberLength: number;
 }
 

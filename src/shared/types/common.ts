@@ -3,6 +3,7 @@ export type ApiVersion = 'v1';
 export type ApiErrorCode =
   | 'BAD_REQUEST'
   | 'VALIDATION_ERROR'
+  | 'VALIDATION_FAILED'
   | 'UNAUTHORIZED'
   | 'SESSION_EXPIRED'
   | 'ACCOUNT_LOCKED'
@@ -40,6 +41,7 @@ export interface ApiErrorResponse {
     code: ApiErrorCode;
     message: string;
     details?: ApiErrorDetail[];
+    data?: unknown;
   };
   meta: ApiMeta;
 }
@@ -235,7 +237,32 @@ export type AuditAction =
   | 'submission.forwarded'
   | 'submission.forwarding_failed'
   | 'submission.forwarding_retried'
+  | 'file.uploaded'
+  | 'file.upload_rejected'
+  | 'file.downloaded'
+  | 'file.archived'
+  | 'file.deleted'
+  | 'file.restored'
+  | 'file.scanned'
+  | 'file.share_created'
+  | 'file.share_revoked'
+  | 'file.share_accessed'
+  | 'storage.policy_updated'
   | 'export.requested'
+  | 'export.completed'
+  | 'export.failed'
+  | 'export.retried'
+  | 'export.expired'
+  | 'validation.workbook_uploaded'
+  | 'validation.mapping_saved'
+  | 'validation.job_started'
+  | 'validation.job_completed'
+  | 'validation.job_failed'
+  | 'validation.job_cancelled'
+  | 'validation.record_corrected'
+  | 'validation.revalidation_requested'
+  | 'validation.exported'
+  | 'validation.submitted'
   | 'job.enqueued';
 
 export type AuditResultStatus = 'success' | 'denied' | 'failure';

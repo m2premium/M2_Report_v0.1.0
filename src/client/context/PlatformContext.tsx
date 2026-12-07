@@ -8,7 +8,13 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { M2ApiClient } from '../../shared/api/client.ts';
 import {
   getAuthoritativeModules,
@@ -20,7 +26,11 @@ import type {
   PermissionKey,
   PlatformRole,
 } from '../../shared/types/tenant.ts';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import {
+  auth,
+  googleAuthProvider,
+  googleFormsAuthProvider,
+} from '../lib/firebase.ts';
 
 interface AuthPayloadResponse {
   token?: string;
@@ -54,6 +64,8 @@ interface PlatformContextValue {
   sessionLoading: boolean;
   sessionError: string | null;
   sessionExpiredMessage: string | null;
+  googleFormsAccessToken: string | null;
+  googleFormsConnectedEmail: string | null;
   apiClient: M2ApiClient;
   setActiveOrganizationId: (orgId: string | null) => void;
   loginWithPassword: (email: string, password: string) => Promise<void>;
@@ -63,6 +75,8 @@ interface PlatformContextValue {
     password: string;
   }) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
+  connectGoogleFormsWorkspace: () => Promise<string | null>;
+  disconnectGoogleFormsWorkspace: () => void;
   signOutUser: () => Promise<void>;
   refreshSession: () => Promise<void>;
   clearSessionAlerts: () => void;
@@ -82,6 +96,13 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     string | null
   >(null);
 
+  const [googleFormsAccessToken, setGoogleFormsAccessToken] = useState<
+    string | null
+  >(null);
+  const [googleFormsConnectedEmail, setGoogleFormsConnectedEmail] = useState<
+    string | null
+  >(null);
+
   const [principal, setPrincipal] = useState<AuthenticatedPrincipal | null>(null);
   const [memberships, setMemberships] = useState<OrganizationMembership[]>([]);
   const [permissions, setPermissions] = useState<readonly PermissionKey[]>([]);
@@ -92,9 +113,11 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     null,
   );
 
-  // Hold auth tokens strictly in JS memory refs (never localStorage/sessionStorage)
+  // Hold auth & Workspace OAuth tokens strictly in JS memory refs (never localStorage/sessionStorage)
   const firebaseUserRef = useRef<User | null>(null);
   const passwordTokenRef = useRef<string | null>(null);
+  const googleFormsTokenRef = useRef<string | null>(null);
+  const isConnectingGoogleFormsRef = useRef(false);
   const orgIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -109,14 +132,21 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     orgIdRef.current = activeOrganizationId;
   }, [activeOrganizationId]);
 
+  const clearGoogleFormsToken = useCallback(() => {
+    googleFormsTokenRef.current = null;
+    setGoogleFormsAccessToken(null);
+    setGoogleFormsConnectedEmail(null);
+  }, []);
+
   const clearAuthState = useCallback(() => {
     passwordTokenRef.current = null;
     setPasswordSessionToken(null);
+    clearGoogleFormsToken();
     setPrincipal(null);
     setMemberships([]);
     setPermissions([]);
     setActiveOrganizationId(null);
-  }, []);
+  }, [clearGoogleFormsToken]);
 
   const handleUnauthorized = useCallback(
     (code: string, message: string) => {
@@ -212,15 +242,24 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
       setAuthLoading(false);
       if (user) {
         setSessionExpiredMessage(null);
-        void refreshSession();
-      } else if (!passwordTokenRef.current) {
-        clearAuthState();
-        setSessionError(null);
+        // Only trigger Firebase backend session refresh when not already using password auth
+        // and not in the middle of granting an auxiliary Workspace OAuth popup token.
+        if (!passwordTokenRef.current && !isConnectingGoogleFormsRef.current) {
+          void refreshSession();
+        }
+      } else {
+        if (!isConnectingGoogleFormsRef.current) {
+          clearGoogleFormsToken();
+        }
+        if (!passwordTokenRef.current) {
+          clearAuthState();
+          setSessionError(null);
+        }
       }
     });
 
     return () => unsubscribe();
-  }, [clearAuthState, refreshSession]);
+  }, [clearAuthState, clearGoogleFormsToken, refreshSession]);
 
   const loginWithPassword = useCallback(
     async (email: string, password: string) => {
@@ -280,6 +319,32 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const connectGoogleFormsWorkspace = useCallback(async (): Promise<
+    string | null
+  > => {
+    isConnectingGoogleFormsRef.current = true;
+    try {
+      const result = await signInWithPopup(auth, googleFormsAuthProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      const token = credential?.accessToken ?? null;
+      if (!token) {
+        throw new Error(
+          'Google Sign-In did not return a Google Forms OAuth access token.',
+        );
+      }
+      googleFormsTokenRef.current = token;
+      setGoogleFormsAccessToken(token);
+      setGoogleFormsConnectedEmail(result.user.email ?? null);
+      return token;
+    } finally {
+      isConnectingGoogleFormsRef.current = false;
+    }
+  }, []);
+
+  const disconnectGoogleFormsWorkspace = useCallback(() => {
+    clearGoogleFormsToken();
+  }, [clearGoogleFormsToken]);
+
   const signOutUser = useCallback(async () => {
     setSessionError(null);
     setSessionExpiredMessage(null);
@@ -335,11 +400,15 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     sessionLoading,
     sessionError,
     sessionExpiredMessage,
+    googleFormsAccessToken,
+    googleFormsConnectedEmail,
     apiClient,
     setActiveOrganizationId,
     loginWithPassword,
     claimInitialAdmin,
     signInWithGoogle,
+    connectGoogleFormsWorkspace,
+    disconnectGoogleFormsWorkspace,
     signOutUser,
     refreshSession,
     clearSessionAlerts,
