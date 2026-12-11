@@ -15,6 +15,7 @@ export type ApiErrorCode =
   | 'RATE_LIMITED'
   | 'MODULE_NOT_IMPLEMENTED'
   | 'INTEGRATION_NOT_CONFIGURED'
+  | 'PASSWORD_CHANGE_REQUIRED'
   | 'DATABASE_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
@@ -218,6 +219,7 @@ export type AuditAction =
   | 'user.status_changed'
   | 'user.password_reset_triggered'
   | 'invite.created'
+  | 'invite.resent'
   | 'invite.accepted'
   | 'invite.revoked'
   | 'invite.expired'
@@ -263,7 +265,30 @@ export type AuditAction =
   | 'validation.revalidation_requested'
   | 'validation.exported'
   | 'validation.submitted'
-  | 'job.enqueued';
+  | 'security.verification_captured'
+  | 'security.verification_deleted'
+  | 'analysis.dataset_accessed'
+  | 'analysis.executed'
+  | 'analysis.created'
+  | 'analysis.updated'
+  | 'analysis.duplicated'
+  | 'analysis.deleted'
+  | 'analysis.approved'
+  | 'analysis.exported'
+  | 'report.generated'
+  | 'report.saved'
+  | 'report.deleted'
+  | 'report.exported'
+  | 'job.enqueued'
+  | 'job.started'
+  | 'job.completed'
+  | 'job.failed'
+  | 'job.cancelled'
+  | 'job.retried'
+  | 'job.recovered'
+  | 'sync.batch_processed'
+  | 'sync.operation_retried'
+  | 'sync.operation_requires_review';
 
 export type AuditResultStatus = 'success' | 'denied' | 'failure';
 

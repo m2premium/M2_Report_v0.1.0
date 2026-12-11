@@ -4,7 +4,15 @@ export type PlatformRole = 'super_admin' | 'org_admin' | 'org_user';
 
 export type OrganizationMemberRole = 'org_admin' | 'org_user';
 
-export type AccountStatus = 'active' | 'locked' | 'suspended' | 'disabled';
+export type LoginAccessScope = 'super_admin' | 'team_admin' | 'user';
+
+export type AccountStatus =
+  | 'active'
+  | 'invited'
+  | 'pending_activation'
+  | 'locked'
+  | 'suspended'
+  | 'disabled';
 
 export type OrganizationStatus =
   | 'PENDING'
@@ -53,7 +61,9 @@ export type PermissionKey =
   | 'org:exports:read'
   | 'module:validation:access'
   | 'module:collect:access'
-  | 'module:analysis:access';
+  | 'module:analysis:access'
+  | 'module:reporting:access'
+  | 'module:sync_jobs:access';
 
 export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly PermissionKey[]>> = {
   super_admin: [
@@ -88,6 +98,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:validation:access',
     'module:collect:access',
     'module:analysis:access',
+    'module:reporting:access',
+    'module:sync_jobs:access',
   ],
   org_admin: [
     'org:read',
@@ -113,6 +125,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:validation:access',
     'module:collect:access',
     'module:analysis:access',
+    'module:reporting:access',
+    'module:sync_jobs:access',
   ],
   org_user: [
     'org:read',
@@ -125,16 +139,21 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:validation:access',
     'module:collect:access',
     'module:analysis:access',
+    'module:reporting:access',
+    'module:sync_jobs:access',
   ],
 };
 
 export interface AuthenticatedPrincipal {
   userId: string;
   uid: string;
+  loginId?: string | null;
+  assignedUid?: string | null;
   email: string;
   displayName: string | null;
   platformRole: PlatformRole;
   accountStatus: AccountStatus;
+  mustChangePassword?: boolean;
   sessionId?: string;
 }
 
@@ -156,6 +175,8 @@ export interface RoleDefinitionSummary {
 
 export interface UserSummaryRecord {
   id: string;
+  loginId?: string | null;
+  assignedUid?: string | null;
   email: string;
   displayName: string | null;
   platformRole: PlatformRole;
@@ -398,6 +419,8 @@ export interface OrganizationSubscription {
 
 export interface OrganizationAdminSummary {
   userId: string;
+  loginId?: string | null;
+  assignedUid?: string | null;
   email: string;
   displayName: string | null;
   role: OrganizationMemberRole;
@@ -407,6 +430,8 @@ export interface OrganizationAdminSummary {
 export interface Organization {
   id: string;
   code: string;
+  orgPrefix?: string | null;
+  orgUid?: string | null;
   slug: string;
   name: string;
   contactEmail: string | null;
@@ -440,12 +465,15 @@ export interface OrganizationMemberRecord {
   membershipId: string;
   organizationId: string;
   userId: string;
+  loginId?: string | null;
+  assignedUid?: string | null;
   email: string;
   displayName: string | null;
   memberRole: OrganizationMemberRole;
   membershipStatus: 'active' | 'invited' | 'suspended' | 'deactivated' | 'revoked';
   accountStatus: AccountStatus;
   isPrimaryAdmin: boolean;
+  mustChangePassword?: boolean;
   lastLoginAt?: string | null;
   lastActivityAt?: string | null;
   grantedPermissions?: readonly GranularPermissionCode[];
@@ -559,6 +587,7 @@ export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'REVOKED';
 export interface UserInvitationRecord {
   id: string;
   organizationId: string;
+  assignedUid?: string | null;
   email: string;
   displayName: string | null;
   invitedRole: OrganizationMemberRole;
@@ -569,6 +598,8 @@ export interface UserInvitationRecord {
   expiresAt: string;
   acceptedAt: string | null;
   revokedAt: string | null;
+  lastSentAt?: string | null;
+  resendCount?: number;
   createdAt: string;
 }
 
@@ -591,6 +622,7 @@ export interface OrgUsersDashboardSummary {
   pendingInvites: number;
   availableSeats: number;
   seatPolicy: OrganizationSeatPolicy;
+  subscriptionFeatures?: SubscriptionPlanFeatures | null;
 }
 
 export interface PlatformUserStatistics {
@@ -855,7 +887,8 @@ export type ExportSourceModuleId =
   | 'm2-storage'
   | 'm2-validation'
   | 'm2-collect'
-  | 'm2-analysis';
+  | 'm2-analysis'
+  | 'm2-reporting';
 
 export type ExportResourceType =
   | 'approved_submissions'
@@ -864,7 +897,9 @@ export type ExportResourceType =
   | 'validation_job_records'
   | 'collect_records'
   | 'collect_form_records'
-  | 'analysis_summaries';
+  | 'analysis_summaries'
+  | 'analysis_pivot_report'
+  | 'unified_report';
 
 export interface StoragePolicyRecord {
   readonly id: string;
@@ -1192,3 +1227,135 @@ export interface BankDirectoryEntry {
   readonly accountNumberLength: number;
 }
 
+export type RegistrationNotificationStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'SENT'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'COMPLETED';
+
+export type RegistrationNotificationEventType =
+  | 'org.registered'
+  | 'company_admin.created'
+  | 'user.created'
+  | 'account.activated'
+  | 'login.first_succeeded'
+  | 'password.changed_after_initial'
+  | 'password.reset_requested'
+  | 'activation.failed_or_expired';
+
+export interface RegistrationNotificationRecord {
+  readonly id: string;
+  readonly organizationId: string | null;
+  readonly organizationName?: string | null;
+  readonly userId: string | null;
+  readonly invitationId: string | null;
+  readonly eventType: RegistrationNotificationEventType;
+  readonly recipientEmail: string;
+  readonly subject: string;
+  readonly assignedUid: string | null;
+  readonly status: RegistrationNotificationStatus;
+  readonly providerCode: string | null;
+  readonly providerMessageId: string | null;
+  readonly errorMessage: string | null;
+  readonly attemptCount: number;
+  readonly requiresConfiguration: boolean;
+  readonly metadata: Record<string, unknown>;
+  readonly processedAt: string | null;
+  readonly completedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type FaceCaptureStatus = 'NOT_CAPTURED' | 'FACE_CAPTURE_ONLY';
+export type VerificationOverallStatus = 'NOT_VERIFIED';
+
+export interface UserVerificationRecordSummary {
+  readonly id: string;
+  readonly userId: string;
+  readonly userEmail?: string | null;
+  readonly userDisplayName?: string | null;
+  readonly userAssignedUid?: string | null;
+  readonly organizationId: string;
+  readonly faceCaptureReference: string | null;
+  readonly faceCaptureStatus: FaceCaptureStatus;
+  readonly hasFaceCapture: boolean;
+  readonly gpsLatitude: number | null;
+  readonly gpsLongitude: number | null;
+  readonly gpsAccuracyMeters: number | null;
+  readonly gpsCaptureTimestamp: string | null;
+  readonly consentGranted: boolean;
+  readonly consentTimestamp: string | null;
+  readonly verificationStatus: VerificationOverallStatus;
+  readonly verificationNote: string;
+  readonly retentionExpiresAt: string | null;
+  readonly deletedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PersonnelProfileCompletion {
+  readonly completedFields: number;
+  readonly totalFields: number;
+  readonly percentage: number;
+  readonly missingFields: readonly string[];
+}
+
+export interface PersonnelFinancialSummary {
+  readonly hasBankDetails: boolean;
+  readonly bankName: string | null;
+  readonly bankCode: string | null;
+  readonly bankAccountName: string | null;
+  readonly maskedAccountNumber: string | null;
+  readonly bankAccountLast4: string | null;
+  readonly updatedAt: string | null;
+}
+
+export interface PersonnelProfileBundle {
+  readonly userId: string;
+  readonly organizationId: string | null;
+  readonly organizationName: string | null;
+  readonly organizationUid: string | null;
+  readonly assignedUid: string | null;
+  readonly loginId: string | null;
+  readonly email: string;
+  readonly displayName: string | null;
+  readonly role: PlatformRole;
+  readonly roleLabel: string;
+  readonly accountStatus: AccountStatus;
+  readonly membershipStatus: string | null;
+  readonly registrationDate: string;
+  readonly lastLoginAt: string | null;
+  readonly primaryPhone: string | null;
+  readonly departmentTeam: string | null;
+  readonly address: string | null;
+  readonly dateOfBirth: string | null;
+  readonly gender: string | null;
+  readonly qualifications: string | null;
+  readonly emergencyContactName: string | null;
+  readonly emergencyContactPhone: string | null;
+  readonly bio: string | null;
+  readonly avatarDataUrl: string | null;
+  readonly completion: PersonnelProfileCompletion;
+  readonly financial: PersonnelFinancialSummary;
+  readonly canEditProfile: boolean;
+  readonly canManageFinancial: boolean;
+  readonly canRevealFinancial: boolean;
+  readonly updatedAt: string | null;
+}
+
+export interface PersonnelDirectoryEntry {
+  readonly userId: string;
+  readonly organizationId: string | null;
+  readonly organizationName: string | null;
+  readonly assignedUid: string | null;
+  readonly loginId: string | null;
+  readonly email: string;
+  readonly displayName: string | null;
+  readonly role: PlatformRole;
+  readonly accountStatus: AccountStatus;
+  readonly departmentTeam: string | null;
+  readonly hasBankDetails: boolean;
+  readonly completionPercentage: number;
+}

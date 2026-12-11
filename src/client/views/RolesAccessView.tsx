@@ -159,9 +159,12 @@ export default function RolesAccessView() {
                           <tr key={u.id} className="hover:bg-slate-50">
                             <td className="py-3 px-4">
                               <p className="font-medium text-slate-900">
-                                {u.displayName || u.email}
+                                {u.displayName || u.loginId || u.email}
                               </p>
-                              <p className="text-xs text-slate-500">{u.email}</p>
+                              <p className="text-xs text-slate-500">
+                                {u.loginId ? `ID: ${u.loginId} · ` : ''}
+                                {u.email}
+                              </p>
                             </td>
                             <td className="py-3 px-4 capitalize text-slate-700">
                               {u.accountStatus}
@@ -186,10 +189,10 @@ export default function RolesAccessView() {
                               >
                                 <option value="super_admin">Super Admin</option>
                                 <option value="org_admin">
-                                  Organization Admin
+                                  Team Admin
                                 </option>
                                 <option value="org_user">
-                                  Organization User
+                                  User
                                 </option>
                               </select>
                             </td>

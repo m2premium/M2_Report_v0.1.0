@@ -765,6 +765,9 @@ export async function syncCollectedRecordFromClient(input: {
   formVersionId: number;
   clientSubmissionId: string;
   idempotencyKey: string;
+  operationId?: string | null;
+  operationType?: string | null;
+  payloadRef?: string | null;
   title: string;
   rootAnswers: Record<string, unknown>;
   repeatEntries: readonly CollectRepeatEntryInput[];
@@ -830,6 +833,9 @@ export async function syncCollectedRecordFromClient(input: {
       formVersionId: input.formVersionId,
       clientSubmissionId: input.clientSubmissionId,
       idempotencyKey: input.idempotencyKey,
+      operationId: input.operationId ?? null,
+      operationType: input.operationType ?? null,
+      payloadRef: input.payloadRef ?? null,
       title: input.title,
       rootAnswers: input.rootAnswers,
       repeatEntries: input.repeatEntries,

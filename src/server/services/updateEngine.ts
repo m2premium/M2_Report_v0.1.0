@@ -16,7 +16,10 @@ import type {
   ModuleUpdateManifest,
   ModuleUpdateStatusRecord,
 } from '../../shared/types/tenant.ts';
+import { countActiveInFlightAnalysisRuns } from '../../db/analysisRepository.ts';
+import { countActiveInFlightBackgroundJobs } from '../../db/backgroundJobRepository.ts';
 import { countActiveInFlightCollectSyncOperations } from '../../db/collectRepository.ts';
+import { countActiveInFlightReportRuns } from '../../db/reportingRepository.ts';
 import { countActiveInFlightForwardingOperations } from '../../db/submissionRepository.ts';
 import { countActiveInFlightStorageAndExportOperations } from '../../db/storageRepository.ts';
 import { countActiveInFlightValidationJobs } from '../../db/validationRepository.ts';
@@ -283,6 +286,24 @@ export async function installVerifiedModuleUpdate(input: {
       'Cannot interrupt active M2 Collect sync operations during a module update.',
     );
   }
+  const activeAnalysisRuns = await countActiveInFlightAnalysisRuns();
+  if (activeAnalysisRuns > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Analysis operations during a module update.',
+    );
+  }
+  const activeReportRuns = await countActiveInFlightReportRuns();
+  if (activeReportRuns > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Reporting background runs during a module update.',
+    );
+  }
+  const activeBackgroundJobs = await countActiveInFlightBackgroundJobs();
+  if (activeBackgroundJobs > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 persistent background jobs during a module update.',
+    );
+  }
 
   await syncAuthoritativeModulesToState();
 
@@ -434,6 +455,24 @@ export async function rollbackModuleUpdate(input: {
   if (activeCollectSyncs > 0) {
     throw new ConflictError(
       'Cannot interrupt active M2 Collect sync operations during a module rollback.',
+    );
+  }
+  const activeAnalysisRuns = await countActiveInFlightAnalysisRuns();
+  if (activeAnalysisRuns > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Analysis operations during a module rollback.',
+    );
+  }
+  const activeReportRuns = await countActiveInFlightReportRuns();
+  if (activeReportRuns > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 Reporting background runs during a module rollback.',
+    );
+  }
+  const activeBackgroundJobs = await countActiveInFlightBackgroundJobs();
+  if (activeBackgroundJobs > 0) {
+    throw new ConflictError(
+      'Cannot interrupt active M2 persistent background jobs during a module rollback.',
     );
   }
 

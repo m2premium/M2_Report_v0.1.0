@@ -4,13 +4,19 @@ import type {
   CollectLocalDraft,
   CollectSyncLogRecord,
 } from '../../../shared/types/collect.ts';
+import type {
+  OfflineSyncOperation,
+  OfflineSyncProgressSnapshot,
+} from '../../../shared/types/syncJobs.ts';
 import { EmptyState } from '../StateViews.tsx';
 
 export function SyncQueuePanel({
   queueDrafts,
+  syncOperations,
   syncLogs,
   isOnline,
   syncingAll,
+  syncProgress,
   onSyncAll,
   onRetrySingle,
   onEditDraft,
@@ -18,9 +24,11 @@ export function SyncQueuePanel({
   onDiscardDraft,
 }: {
   queueDrafts: readonly CollectLocalDraft[];
+  syncOperations?: readonly OfflineSyncOperation[];
   syncLogs: readonly CollectSyncLogRecord[];
   isOnline: boolean;
   syncingAll: boolean;
+  syncProgress?: OfflineSyncProgressSnapshot | null;
   onSyncAll: () => Promise<void>;
   onRetrySingle: (localId: string) => Promise<void>;
   onEditDraft: (draft: CollectLocalDraft) => void;
@@ -39,8 +47,16 @@ export function SyncQueuePanel({
       d.syncState === 'PENDING' ||
       d.syncState === 'SYNCING' ||
       d.syncState === 'FAILED' ||
+      d.syncState === 'REQUIRES_REVIEW' ||
       d.syncState === 'CONFLICT',
   );
+
+  const opBySubmissionRef = new Map<string, OfflineSyncOperation>();
+  if (syncOperations) {
+    for (const op of syncOperations) {
+      opBySubmissionRef.set(op.submissionRef, op);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -63,6 +79,22 @@ export function SyncQueuePanel({
           <UploadCloud className="w-4 h-4" />
           <span>{syncingAll ? 'Syncing Queue...' : 'Sync All Queued'}</span>
         </button>
+        {syncingAll && syncProgress && syncProgress.total > 0 ? (
+          <div className="w-full sm:w-56 space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-600">
+              <span>
+                {syncProgress.completed}/{syncProgress.total} processed
+              </span>
+              <span>{syncProgress.percent}%</span>
+            </div>
+            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-blue-700 transition-all duration-200"
+                style={{ width: `${syncProgress.percent}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
       </section>
 
       {/* Local Queue Items */}
@@ -82,89 +114,128 @@ export function SyncQueuePanel({
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {queueDrafts.map((item) => (
-              <div
-                key={item.localId}
-                className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-              >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-900">
-                      {item.title}
-                    </span>
-                    <span
-                      className={`text-xs font-mono font-semibold ${
-                        item.syncState === 'SYNCED'
-                          ? 'text-emerald-700'
-                          : item.syncState === 'CONFLICT'
-                            ? 'text-amber-700'
-                            : item.syncState === 'FAILED'
-                              ? 'text-rose-700'
-                              : 'text-blue-700'
-                      }`}
-                    >
-                      {item.syncState}
-                    </span>
+            {queueDrafts.map((item) => {
+              const matchingOp = opBySubmissionRef.get(item.clientSubmissionId);
+              const valErrors = matchingOp?.validationErrors ?? [];
+              return (
+                <div
+                  key={item.localId}
+                  className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">
+                        {item.title}
+                      </span>
+                      <span
+                        className={`text-xs font-mono font-semibold ${
+                          item.syncState === 'SYNCED'
+                            ? 'text-emerald-700'
+                            : item.syncState === 'CONFLICT' ||
+                                item.syncState === 'REQUIRES_REVIEW'
+                              ? 'text-amber-700'
+                              : item.syncState === 'FAILED'
+                                ? 'text-rose-700'
+                                : 'text-blue-700'
+                        }`}
+                      >
+                        {item.syncState}
+                      </span>
+                    </div>
+                    <p className="text-xs font-mono text-slate-500">
+                      {matchingOp ? `${matchingOp.operationId} · ` : ''}
+                      {item.formCode} v{item.formVersionNumber} ·{' '}
+                      {item.attachments.length} attachment(s) · Retries:{' '}
+                      {item.retryCount}
+                      {item.nextRetryAt
+                        ? ` · Next Retry: ${new Date(item.nextRetryAt).toLocaleTimeString()}`
+                        : ''}
+                    </p>
+                    {item.lastError ? (
+                      <p
+                        className={`text-xs ${
+                          item.syncState === 'REQUIRES_REVIEW'
+                            ? 'text-amber-800'
+                            : 'text-rose-700'
+                        }`}
+                      >
+                        {item.lastError}
+                      </p>
+                    ) : null}
+                    {item.syncState === 'REQUIRES_REVIEW' &&
+                    valErrors.length > 0 ? (
+                      <ul className="mt-1 space-y-0.5 text-xs text-amber-900 list-disc pl-4">
+                        {valErrors.slice(0, 4).map((ve, idx) => (
+                          <li key={`${ve.path}-${idx}`}>
+                            <span className="font-semibold">
+                              {ve.label || ve.fieldName}:
+                            </span>{' '}
+                            {ve.message}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                   </div>
-                  <p className="text-xs font-mono text-slate-500">
-                    {item.formCode} v{item.formVersionNumber} ·{' '}
-                    {item.attachments.length} attachment(s) · Retries:{' '}
-                    {item.retryCount}
-                    {item.nextRetryAt
-                      ? ` · Next Retry: ${new Date(item.nextRetryAt).toLocaleTimeString()}`
-                      : ''}
-                  </p>
-                  {item.lastError ? (
-                    <p className="text-xs text-rose-700">{item.lastError}</p>
-                  ) : null}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {item.syncState === 'CONFLICT' ? (
-                    <button
-                      type="button"
-                      onClick={() => setConflictModalDraft(item)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700"
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>Resolve Conflict</span>
-                    </button>
-                  ) : null}
-
-                  {item.syncState === 'FAILED' || item.syncState === 'PENDING' ? (
-                    <>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {item.syncState === 'CONFLICT' ? (
                       <button
                         type="button"
-                        disabled={!isOnline}
-                        onClick={() => void onRetrySingle(item.localId)}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50"
+                        onClick={() => setConflictModalDraft(item)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700"
                       >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Retry Sync</span>
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>Resolve Conflict</span>
                       </button>
+                    ) : null}
+
+                    {item.syncState === 'REQUIRES_REVIEW' ? (
                       <button
                         type="button"
                         onClick={() => onEditDraft(item)}
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700"
                       >
-                        Edit
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>Edit & Fix</span>
                       </button>
-                    </>
-                  ) : null}
+                    ) : null}
 
-                  {item.syncState !== 'SYNCING' ? (
-                    <button
-                      type="button"
-                      onClick={() => void onDiscardDraft(item.localId)}
-                      className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-                      title="Remove from local list"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  ) : null}
+                    {item.syncState === 'FAILED' ||
+                    item.syncState === 'PENDING' ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!isOnline}
+                          onClick={() => void onRetrySingle(item.localId)}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Retry Sync</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEditDraft(item)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          Edit
+                        </button>
+                      </>
+                    ) : null}
+
+                    {item.syncState !== 'SYNCING' ? (
+                      <button
+                        type="button"
+                        onClick={() => void onDiscardDraft(item.localId)}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                        title="Remove from local list"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

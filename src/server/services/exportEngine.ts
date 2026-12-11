@@ -17,16 +17,28 @@ import {
   validationRecords,
 } from '../../db/schema.ts';
 import type {
+  AnalysisChartConfig,
+  AnalysisExecutionResult,
+  AnalysisFilterConfig,
+  AnalysisPivotConfig,
+  AnalysisSourceType,
+} from '../../shared/types/analysis.ts';
+import type { ReportFilterInput } from '../../shared/types/reporting.ts';
+import type {
   ExportResourceType,
   ExportSourceModuleId,
   PdfFormattingOptions,
+  PlatformRole,
 } from '../../shared/types/tenant.ts';
 import { NotFoundError, ValidationError } from '../errors/AppError.ts';
+import { loadAnalysisDataset } from './analysisDataSourceService.ts';
+import { executeAnalysisEngine } from './analysisPivotEngine.ts';
 import {
   generateConfigurablePdfBuffer,
   type PdfColumnDefinition,
   type PdfSummaryItem,
 } from './pdfGenerator.ts';
+import { generateFullDatasetForExport } from './reportingService.ts';
 import type { StorageProvider, StoredObjectResult } from './storageProvider.ts';
 
 export interface ExportColumnSpec {
@@ -703,6 +715,28 @@ export const EXPORT_DATASET_ADAPTERS: readonly ExportDatasetAdapter[] = [
     streamRows: (organizationId, filters) =>
       streamModuleSubmissionRows(organizationId, 'm2-analysis', filters),
   },
+  {
+    sourceModuleId: 'm2-analysis',
+    resourceType: 'analysis_pivot_report',
+    columns: FUTURE_MODULE_DATASET_COLUMNS,
+    async getSummary() {
+      return [{ label: 'Source Module', value: 'M2 Analysis Engine' }];
+    },
+    async *streamRows() {
+      // Handled dynamically by analysis_pivot_report execution builder
+    },
+  },
+  {
+    sourceModuleId: 'm2-reporting',
+    resourceType: 'unified_report',
+    columns: FUTURE_MODULE_DATASET_COLUMNS,
+    async getSummary() {
+      return [{ label: 'Source Module', value: 'M2 Reporting Engine' }];
+    },
+    async *streamRows() {
+      // Handled dynamically by unified_report execution builder
+    },
+  },
 ];
 
 export function resolveExportAdapter(
@@ -770,6 +804,521 @@ export async function generateStreamingExportObject(input: {
   }
 
   const safeBase = input.exportCode.toLowerCase();
+
+  if (input.resourceType === 'analysis_pivot_report') {
+    const f = input.filters ?? {};
+    const sourceType = f.sourceType as AnalysisSourceType;
+    const sourceId = String(f.sourceId ?? '');
+    const pivotConfig = f.pivotConfig as AnalysisPivotConfig;
+    const filterConfig = (f.filterConfig ?? { rules: [] }) as AnalysisFilterConfig;
+    const chartConfig = (f.chartConfig ?? {
+      chartType: 'bar',
+      title: input.title,
+      showLegend: true,
+      showDataLabels: false,
+    }) as AnalysisChartConfig;
+    const actorUserId = Number(f.actorUserId ?? 0);
+    const actorRole = String(f.actorRole ?? 'org_admin');
+
+    const dataset = await loadAnalysisDataset({
+      organizationId: input.organizationId,
+      actorUserId,
+      actorRole,
+      sourceType,
+      sourceId,
+      approvedOnly: filterConfig.approvedOnly,
+    });
+
+    const executed: Omit<AnalysisExecutionResult, 'cached' | 'executionMs'> =
+      executeAnalysisEngine({
+        source: dataset.source,
+        fields: dataset.fields,
+        rows: dataset.rows,
+        pivotConfig,
+        filterConfig,
+        chartConfig,
+        page: 1,
+        pageSize: 5000,
+      });
+
+    const dynamicCols: ExportColumnSpec[] = [];
+    for (const rf of executed.pivot.rowFields) {
+      dynamicCols.push({
+        key: `row__${rf.key}`,
+        header: rf.label,
+        type: 'string',
+        widthWeight: 1.8,
+        excelWidth: 24,
+        align: 'left',
+      });
+    }
+
+    const showColSplit =
+      executed.pivot.columnKeys.length > 1 ||
+      (executed.pivot.columnKeys.length === 1 &&
+        executed.pivot.columnKeys[0] !== 'All');
+
+    if (showColSplit) {
+      for (const colKey of executed.pivot.columnKeys.slice(0, 18)) {
+        for (const vh of executed.pivot.valueHeaders) {
+          dynamicCols.push({
+            key: `cell__${colKey}__${vh.id}`,
+            header: `${colKey} · ${vh.label}`,
+            type: 'number',
+            widthWeight: 1.2,
+            excelWidth: 18,
+            align: 'right',
+          });
+        }
+      }
+    }
+
+    for (const vh of executed.pivot.valueHeaders) {
+      dynamicCols.push({
+        key: `total__${vh.id}`,
+        header: showColSplit ? `Total · ${vh.label}` : vh.label,
+        type: 'number',
+        widthWeight: 1.3,
+        excelWidth: 18,
+        align: 'right',
+      });
+    }
+
+    const exportRows: Record<string, unknown>[] = executed.pivot.rows.map(
+      (pr) => {
+        const obj: Record<string, unknown> = {};
+        for (const rf of executed.pivot.rowFields) {
+          obj[`row__${rf.key}`] = pr.rowValues[rf.key] ?? '—';
+        }
+        if (showColSplit) {
+          for (const colKey of executed.pivot.columnKeys.slice(0, 18)) {
+            for (const vh of executed.pivot.valueHeaders) {
+              obj[`cell__${colKey}__${vh.id}`] =
+                pr.cells[colKey]?.[vh.id] ?? '';
+            }
+          }
+        }
+        for (const vh of executed.pivot.valueHeaders) {
+          obj[`total__${vh.id}`] = pr.rowTotals[vh.id] ?? '';
+        }
+        return obj;
+      },
+    );
+
+    const grandRow: Record<string, unknown> = {};
+    executed.pivot.rowFields.forEach((rf, idx) => {
+      grandRow[`row__${rf.key}`] = idx === 0 ? 'GRAND TOTAL' : '';
+    });
+    if (showColSplit) {
+      for (const colKey of executed.pivot.columnKeys.slice(0, 18)) {
+        for (const vh of executed.pivot.valueHeaders) {
+          grandRow[`cell__${colKey}__${vh.id}`] =
+            executed.pivot.columnTotals[colKey]?.[vh.id] ?? '';
+        }
+      }
+    }
+    for (const vh of executed.pivot.valueHeaders) {
+      grandRow[`total__${vh.id}`] = executed.pivot.grandTotals[vh.id] ?? '';
+    }
+    exportRows.push(grandRow);
+
+    if (input.format === 'csv') {
+      const pass = new PassThrough();
+      const uploadPromise = input.storageProvider.putObjectFromStream(
+        input.targetObjectKey,
+        pass,
+        'text/csv',
+      );
+      pass.write(
+        dynamicCols.map((c) => escapeCsvField(c.header)).join(',') + '\n',
+      );
+      for (const r of exportRows) {
+        pass.write(
+          dynamicCols.map((c) => escapeCsvField(r[c.key])).join(',') + '\n',
+        );
+      }
+      pass.end();
+      const stored = await uploadPromise;
+      return {
+        stored,
+        rowCount: executed.pivot.rows.length,
+        mimeType: 'text/csv',
+        extension: 'csv',
+        safeFileName: `${safeBase}.csv`,
+      };
+    }
+
+    if (input.format === 'xlsx') {
+      const pass = new PassThrough();
+      const mimeType =
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      const uploadPromise = input.storageProvider.putObjectFromStream(
+        input.targetObjectKey,
+        pass,
+        mimeType,
+      );
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+        stream: pass,
+        useStyles: true,
+        useSharedStrings: false,
+      });
+      workbook.creator = 'M2 Report';
+      workbook.created = new Date();
+
+      try {
+        const infoSheet = workbook.addWorksheet('Report_Info');
+        infoSheet.columns = [
+          { header: 'Property', key: 'prop', width: 28 },
+          { header: 'Value', key: 'val', width: 64 },
+        ];
+        infoSheet.getRow(1).font = { bold: true };
+        infoSheet.getRow(1).commit();
+        const infoRows = [
+          ['Report Title', input.title],
+          ['Organization', `${org.name} (${org.code})`],
+          ['Dataset Name', executed.source.datasetName],
+          ['Data Source', executed.source.formOrSourceName],
+          ['Dataset Version', executed.source.dataVersion],
+          ['Generated At (UTC)', new Date().toISOString()],
+          [
+            'Applied Filters',
+            executed.appliedFiltersSummary.length > 0
+              ? executed.appliedFiltersSummary.join(' | ')
+              : 'None (All Records)',
+          ],
+          ['Total Source Records', executed.summary.totalSourceRows],
+          ['Filtered Records', executed.summary.filteredRows],
+          ['Unique Records', executed.summary.uniqueRecords],
+        ];
+        for (const [prop, val] of infoRows) {
+          infoSheet.addRow({ prop, val }).commit();
+        }
+        for (const ns of executed.summary.numericStats) {
+          infoSheet
+            .addRow({
+              prop: `Numeric Summary · ${ns.label}`,
+              val: `Sum: ${ns.sum} | Avg: ${ns.average} | Min: ${ns.min} | Max: ${ns.max} (n=${ns.count})`,
+            })
+            .commit();
+        }
+        await infoSheet.commit();
+
+        const pivotSheet = workbook.addWorksheet('Pivot_Table');
+        pivotSheet.columns = dynamicCols.map((c) => ({
+          header: c.header,
+          key: c.key,
+          width: c.excelWidth,
+        }));
+        pivotSheet.getRow(1).font = { bold: true };
+        pivotSheet.getRow(1).commit();
+        for (const r of exportRows) {
+          pivotSheet.addRow(r).commit();
+        }
+        await pivotSheet.commit();
+
+        if (executed.chart.categories.length > 0) {
+          const chartSheet = workbook.addWorksheet('Chart_Summary');
+          chartSheet.columns = [
+            { header: 'Category', key: 'category', width: 32 },
+            ...executed.chart.series.map((s) => ({
+              header: s.name,
+              key: s.id,
+              width: 20,
+            })),
+          ];
+          chartSheet.getRow(1).font = { bold: true };
+          chartSheet.getRow(1).commit();
+          executed.chart.categories.forEach((cat, idx) => {
+            const cRow: Record<string, unknown> = { category: cat };
+            for (const s of executed.chart.series) {
+              cRow[s.id] = s.data[idx] ?? 0;
+            }
+            chartSheet.addRow(cRow).commit();
+          });
+          await chartSheet.commit();
+        }
+
+        await workbook.commit();
+        const stored = await uploadPromise;
+        return {
+          stored,
+          rowCount: executed.pivot.rows.length,
+          mimeType,
+          extension: 'xlsx',
+          safeFileName: `${safeBase}.xlsx`,
+        };
+      } catch (err) {
+        pass.destroy(err instanceof Error ? err : new Error(String(err)));
+        await uploadPromise.catch(() => undefined);
+        throw err;
+      }
+    }
+
+    // PDF for analysis_pivot_report
+    const summaryItems: PdfSummaryItem[] = [
+      { label: 'Source Rows', value: String(executed.summary.totalSourceRows) },
+      { label: 'Filtered Rows', value: String(executed.summary.filteredRows) },
+      { label: 'Unique Records', value: String(executed.summary.uniqueRecords) },
+      {
+        label: 'Pivot Groups',
+        value: String(executed.pivot.totalPivotRows),
+      },
+    ];
+    const filtersLabel =
+      executed.appliedFiltersSummary.length > 0
+        ? `Filters: ${executed.appliedFiltersSummary.join(' • ')}`
+        : 'Filters: None';
+    const pdfCols: PdfColumnDefinition[] = dynamicCols
+      .slice(0, 10)
+      .map((c) => ({
+        key: c.key,
+        header: c.header,
+        widthWeight: c.widthWeight,
+        align: c.align,
+      }));
+    const pdfResult = await generateConfigurablePdfBuffer({
+      organizationName: org.name,
+      organizationCode: org.code,
+      title: input.title,
+      subtitle: `${executed.source.datasetName} (${executed.source.formOrSourceName}) | ${filtersLabel}`,
+      generatedAt: new Date(),
+      generatedByEmail: input.requestedByEmail,
+      columns: pdfCols,
+      rows: exportRows,
+      summaryItems,
+      formatting: {
+        ...input.formattingOptions,
+        orientation: input.formattingOptions.orientation ?? 'landscape',
+      },
+    });
+    const buffer = await pdfResult.done;
+    const stored = await input.storageProvider.putObjectFromBuffer(
+      input.targetObjectKey,
+      buffer,
+      'application/pdf',
+    );
+    return {
+      stored,
+      rowCount: executed.pivot.rows.length,
+      mimeType: 'application/pdf',
+      extension: 'pdf',
+      safeFileName: `${safeBase}.pdf`,
+    };
+  }
+
+  if (input.resourceType === 'unified_report') {
+    const f = input.filters ?? {};
+    const reportFilters = (f.reportFilters ?? {
+      category: 'validation_activities',
+      preset: 'last_30_days',
+    }) as ReportFilterInput;
+    const actorUserId = Number(f.actorUserId ?? 0);
+    const actorRole = String(f.actorRole ?? 'org_admin') as PlatformRole;
+    const reportOrgId =
+      f.reportOrganizationId === null || f.reportOrganizationId === undefined
+        ? null
+        : Number(f.reportOrganizationId);
+
+    const dataset = await generateFullDatasetForExport({
+      actorRole,
+      actorUserId,
+      organizationId: reportOrgId,
+      filters: reportFilters,
+    });
+
+    if (f.failOnEmpty === true && dataset.rows.length === 0) {
+      throw new NotFoundError('No matching report records found for export.');
+    }
+
+    if (input.format === 'csv') {
+      const pass = new PassThrough();
+      const uploadPromise = input.storageProvider.putObjectFromStream(
+        input.targetObjectKey,
+        pass,
+        'text/csv',
+      );
+      pass.write(
+        dataset.columns.map((c) => escapeCsvField(c.header)).join(',') + '\n',
+      );
+      for (const row of dataset.rows) {
+        const line =
+          dataset.columns.map((c) => escapeCsvField(row[c.key])).join(',') + '\n';
+        if (!pass.write(line)) {
+          await new Promise<void>((resolve) => pass.once('drain', resolve));
+        }
+      }
+      pass.end();
+      const stored = await uploadPromise;
+      return {
+        stored,
+        rowCount: dataset.rows.length,
+        mimeType: 'text/csv',
+        extension: 'csv',
+        safeFileName: `${safeBase}.csv`,
+      };
+    }
+
+    if (input.format === 'xlsx') {
+      const pass = new PassThrough();
+      const mimeType =
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      const uploadPromise = input.storageProvider.putObjectFromStream(
+        input.targetObjectKey,
+        pass,
+        mimeType,
+      );
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+        stream: pass,
+        useStyles: true,
+        useSharedStrings: false,
+      });
+      workbook.creator = 'M2 Report';
+      workbook.created = new Date();
+
+      try {
+        const summarySheet = workbook.addWorksheet('Report_Summary');
+        summarySheet.columns = [
+          { header: 'Field', key: 'field', width: 28 },
+          { header: 'Value', key: 'value', width: 64 },
+        ];
+        summarySheet.getRow(1).font = { bold: true };
+        summarySheet.getRow(1).commit();
+        const metaEntries: Array<[string, string]> = [
+          ['Report Title', input.title],
+          ['Report Category', dataset.categoryLabel],
+          ['Organization / Scope', `${org.name} (${org.code}) · ${dataset.scopeLabel}`],
+          ['Date Range', `${dataset.dateRangeLabel} (${dataset.timezone})`],
+          ['Generated At (UTC)', new Date().toISOString()],
+          [
+            'Applied Filters',
+            dataset.appliedFiltersSummary.length > 0
+              ? dataset.appliedFiltersSummary.join(' | ')
+              : 'None',
+          ],
+          ['Total Rows', String(dataset.rows.length)],
+          ...dataset.summary.map((s): [string, string] => [
+            `KPI · ${s.label}`,
+            s.value,
+          ]),
+        ];
+        for (const [field, value] of metaEntries) {
+          summarySheet.addRow({ field, value }).commit();
+        }
+        await summarySheet.commit();
+
+        const dataSheet = workbook.addWorksheet('Report_Data');
+        dataSheet.columns =
+          dataset.columns.length > 0
+            ? dataset.columns.map((c) => ({
+                header: c.header,
+                key: c.key,
+                width: c.excelWidth,
+              }))
+            : [{ header: 'Status', key: 'status', width: 32 }];
+        dataSheet.getRow(1).font = { bold: true };
+        dataSheet.getRow(1).commit();
+        for (const r of dataset.rows) {
+          const formatted: Record<string, unknown> = {};
+          for (const col of dataset.columns) {
+            const raw = r[col.key];
+            if (col.type === 'number' && raw !== null && raw !== undefined) {
+              formatted[col.key] = Number(raw);
+            } else if (col.type === 'date' && raw) {
+              formatted[col.key] = raw instanceof Date ? raw : new Date(String(raw));
+            } else {
+              formatted[col.key] = raw ?? '';
+            }
+          }
+          dataSheet.addRow(formatted).commit();
+        }
+        await dataSheet.commit();
+
+        if (dataset.chart.categories.length > 0 && dataset.chart.series.length > 0) {
+          const chartSheet = workbook.addWorksheet('Chart_Summary');
+          chartSheet.columns = [
+            { header: 'Category', key: 'category', width: 32 },
+            ...dataset.chart.series.map((s) => ({
+              header: s.name,
+              key: s.id,
+              width: 20,
+            })),
+          ];
+          chartSheet.getRow(1).font = { bold: true };
+          chartSheet.getRow(1).commit();
+          dataset.chart.categories.forEach((cat, idx) => {
+            const cRow: Record<string, unknown> = { category: cat };
+            for (const s of dataset.chart.series) {
+              cRow[s.id] = s.data[idx] ?? 0;
+            }
+            chartSheet.addRow(cRow).commit();
+          });
+          await chartSheet.commit();
+        }
+
+        await workbook.commit();
+        const stored = await uploadPromise;
+        return {
+          stored,
+          rowCount: dataset.rows.length,
+          mimeType,
+          extension: 'xlsx',
+          safeFileName: `${safeBase}.xlsx`,
+        };
+      } catch (err) {
+        pass.destroy(err instanceof Error ? err : new Error(String(err)));
+        await uploadPromise.catch(() => undefined);
+        throw err;
+      }
+    }
+
+    // PDF for unified_report
+    const pdfCols: PdfColumnDefinition[] = dataset.columns
+      .slice(0, 10)
+      .map((c) => ({
+        key: c.key,
+        header: c.header,
+        widthWeight: c.widthWeight,
+        align: c.align,
+      }));
+    const pdfSummary: PdfSummaryItem[] = [
+      ...dataset.summary.map((s) => ({ label: s.label, value: s.value })),
+      { label: 'Exported Rows', value: String(dataset.rows.length) },
+    ];
+    const pdfResult = await generateConfigurablePdfBuffer({
+      organizationName: org.name,
+      organizationCode: org.code,
+      title: input.title,
+      subtitle: `${dataset.categoryLabel} | ${dataset.dateRangeLabel} (${dataset.timezone})`,
+      generatedAt: new Date(),
+      generatedByEmail: input.requestedByEmail,
+      columns:
+        pdfCols.length > 0
+          ? pdfCols
+          : [{ key: 'notice', header: 'Notice', widthWeight: 1 }],
+      rows:
+        pdfCols.length > 0
+          ? dataset.rows
+          : [{ notice: 'No columns matched the selected filter.' }],
+      summaryItems: pdfSummary,
+      formatting: {
+        ...input.formattingOptions,
+        orientation: input.formattingOptions.orientation ?? 'landscape',
+      },
+    });
+    const buffer = await pdfResult.done;
+    const stored = await input.storageProvider.putObjectFromBuffer(
+      input.targetObjectKey,
+      buffer,
+      'application/pdf',
+    );
+    return {
+      stored,
+      rowCount: dataset.rows.length,
+      mimeType: 'application/pdf',
+      extension: 'pdf',
+      safeFileName: `${safeBase}.pdf`,
+    };
+  }
 
   if (input.format === 'csv') {
     const pass = new PassThrough();

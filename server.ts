@@ -15,6 +15,7 @@ import { startSubscriptionLifecycleScheduler } from './src/server/services/subsc
 import { startForwardingQueueScheduler } from './src/server/services/submissionWorkflowService.ts';
 import { startStorageAndExportScheduler } from './src/server/services/storageService.ts';
 import { startValidationScheduler } from './src/server/services/validationService.ts';
+import { startBackgroundJobScheduler } from './src/server/services/backgroundJobService.ts';
 import { validateModuleRegistry } from './src/shared/registry/moduleRegistry.ts';
 
 dotenv.config();
@@ -88,6 +89,7 @@ if (isEntrypoint) {
       startForwardingQueueScheduler();
       startStorageAndExportScheduler();
       startValidationScheduler();
+      startBackgroundJobScheduler();
       app.listen(env.port, '0.0.0.0', () => {
         logger.info('M2 Report server started', {
           port: env.port,

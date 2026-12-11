@@ -1,4 +1,4 @@
-import { Menu, WifiOff, X } from 'lucide-react';
+import { Menu, RefreshCw, Wifi, WifiOff, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   getNavigationForRole,
@@ -6,7 +6,6 @@ import {
   type NavViewId,
 } from '../config/navigation.ts';
 import { usePlatform } from '../context/PlatformContext.tsx';
-import { useOnlineStatus } from '../lib/useOnlineStatus.ts';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 export function AppShell({
@@ -25,10 +24,15 @@ export function AppShell({
     setActiveOrganizationId,
     effectiveRole,
     signOutUser,
+    isOnline,
+    pendingOfflineCount,
+    requiresReviewOfflineCount,
+    isSyncingOfflineQueue,
+    offlineSyncNotice,
+    clearOfflineSyncNotice,
   } = usePlatform();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const isOnline = useOnlineStatus();
 
   const navItems = getNavigationForRole(effectiveRole);
   const currentNavItem =
@@ -53,7 +57,10 @@ export function AppShell({
   };
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-white border-r border-slate-200 overflow-y-auto">
+    <div
+      data-role-sidebar=""
+      className="flex flex-col h-full bg-white border-r border-slate-200 overflow-y-auto"
+    >
       <div className="h-14 px-5 flex items-center border-b border-slate-200">
         <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
           M2 Report
@@ -63,7 +70,15 @@ export function AppShell({
       <div className="px-4 py-4 border-b border-slate-100 space-y-3">
         <div>
           <p className="text-xs font-medium text-slate-500">Signed in role</p>
-          <p className="mt-0.5 text-sm font-semibold text-slate-900">
+          <p
+            className={`mt-0.5 text-sm font-bold ${
+              effectiveRole === 'super_admin'
+                ? 'text-blue-800'
+                : effectiveRole === 'org_admin'
+                  ? 'text-purple-800'
+                  : 'text-amber-800'
+            }`}
+          >
             {getRoleDisplayLabel(effectiveRole)}
           </p>
         </div>
@@ -98,7 +113,7 @@ export function AppShell({
         )}
       </div>
 
-      <nav aria-label="Workspace navigation" className="flex-1 p-3 space-y-1">
+      <nav aria-label="Workspace navigation" className="flex-1 p-3 space-y-2">
         {navItems.map((item) => {
           const isActive = item.id === activeView;
           return (
@@ -107,10 +122,11 @@ export function AppShell({
               type="button"
               onClick={() => handleSelectView(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`w-full text-left px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors flex items-center justify-between whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${
+              data-role-nav-active={isActive ? 'true' : undefined}
+              className={`w-full text-left px-3.5 py-2.5 min-h-[44px] rounded-lg text-sm transition-colors flex items-center justify-between whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${
                 isActive
                   ? 'bg-blue-50 text-blue-800 font-semibold'
-                  : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900 font-medium'
+                  : 'bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 font-medium'
               }`}
             >
               <span className="truncate">{item.label}</span>
@@ -121,17 +137,25 @@ export function AppShell({
 
       <div className="p-4 border-t border-slate-200">
         <p className="text-xs font-medium text-slate-900 truncate">
-          {principal?.displayName || principal?.email}
+          {principal?.displayName || principal?.loginId || principal?.email}
         </p>
         <p className="text-xs text-slate-500 truncate mt-0.5">
-          {principal?.email}
+          {principal?.assignedUid ? (
+            <span className="font-mono font-semibold text-slate-700 mr-1.5">
+              {principal.assignedUid}
+            </span>
+          ) : null}
+          {principal?.loginId || principal?.email}
         </p>
       </div>
     </div>
   );
 
   return (
-    <div className="h-dvh overflow-hidden bg-slate-50 text-slate-900 flex">
+    <div
+      data-role-theme={effectiveRole}
+      className="h-dvh overflow-hidden bg-slate-50 text-slate-900 flex"
+    >
       {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-64 shrink-0 h-full">
         {sidebarContent}
@@ -165,7 +189,10 @@ export function AppShell({
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <header className="shrink-0 z-30 h-14 bg-white border-b-2 border-slate-300 shadow-xs px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header
+          data-role-header=""
+          className="shrink-0 z-30 h-14 bg-white border-b-2 border-slate-300 shadow-xs px-4 sm:px-6 flex items-center justify-between gap-4"
+        >
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -189,6 +216,43 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSelectView('sync_jobs')}
+              title={
+                isOnline
+                  ? 'Connected — Open Offline Sync & Background Jobs'
+                  : 'Offline — Open Offline Sync Queue'
+              }
+              className={`min-h-[38px] hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                !isOnline
+                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                  : isSyncingOfflineQueue
+                    ? 'bg-blue-50 text-blue-800 border-blue-300'
+                    : requiresReviewOfflineCount > 0 || pendingOfflineCount > 0
+                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {isSyncingOfflineQueue ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : isOnline ? (
+                <Wifi className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+              )}
+              <span>
+                {!isOnline
+                  ? pendingOfflineCount > 0
+                    ? `Offline (${pendingOfflineCount})`
+                    : 'Offline'
+                  : isSyncingOfflineQueue
+                    ? 'Syncing...'
+                    : pendingOfflineCount + requiresReviewOfflineCount > 0
+                      ? `Sync (${pendingOfflineCount + requiresReviewOfflineCount})`
+                      : 'Online'}
+              </span>
+            </button>
             <PWAInstallButton />
             <button
               type="button"
@@ -203,12 +267,38 @@ export function AppShell({
         {!isOnline ? (
           <div
             role="status"
-            className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 text-xs font-medium text-amber-900 flex items-center gap-2"
+            className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2 text-xs font-medium text-amber-900 flex items-center justify-between gap-3"
           >
-            <WifiOff className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
-            <span>
-              Offline Mode — Cached forms and local drafts remain available and will queue for sync when reconnected.
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <WifiOff className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+              <span>
+                Offline Mode — Cached forms and local drafts remain protected locally and will queue for sync when reconnected.
+              </span>
+            </div>
+            {pendingOfflineCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => handleSelectView('sync_jobs')}
+                className="px-2.5 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 font-semibold whitespace-nowrap shrink-0"
+              >
+                Queue ({pendingOfflineCount})
+              </button>
+            ) : null}
+          </div>
+        ) : offlineSyncNotice ? (
+          <div
+            role="status"
+            className="shrink-0 bg-emerald-50 border-b border-emerald-200 px-4 sm:px-6 py-2 text-xs font-medium text-emerald-900 flex items-center justify-between gap-3"
+          >
+            <span>{offlineSyncNotice}</span>
+            <button
+              type="button"
+              onClick={clearOfflineSyncNotice}
+              aria-label="Dismiss sync notification"
+              className="p-1 text-emerald-800 hover:text-emerald-950"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
           </div>
         ) : null}
 

@@ -60,15 +60,19 @@ export function ModuleCard({
 
       {onSelect ? (
         <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
-          <span className="text-xs text-slate-500">
-            {module.supportedPlatforms.length} supported platforms
-          </span>
+          {showTechnicalDetails ? (
+            <span className="text-xs text-slate-500">
+              {module.supportedPlatforms.length} supported platforms
+            </span>
+          ) : (
+            <span className="text-xs text-slate-500">Ready</span>
+          )}
           <button
             type="button"
             onClick={() => onSelect(module)}
             className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-blue-800 hover:text-blue-900 hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
-            <span>Open Module</span>
+            <span>Open</span>
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>

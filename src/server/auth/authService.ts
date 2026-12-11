@@ -5,18 +5,23 @@ import {
   createAuthSession,
   createPasswordResetTokenRecord,
   findSessionWithUserByTokenHash,
-  findUserWithCredentialsByEmail,
+  findUserWithCredentialsById,
+  findUserWithCredentialsByIdentifier,
   hasSuperAdminCredential,
   recordFailedLoginAttempt,
   resetFailedLoginAttempts,
   revokeAuthSessionByTokenHash,
   touchAuthSessionActivity,
+  updateUserPasswordClearTempFlag,
 } from '../../db/authRepository.ts';
 import {
   getUserMemberships,
   upsertAuthenticatedUser,
 } from '../../db/repositories.ts';
-import type { AuthenticatedPrincipal } from '../../shared/types/tenant.ts';
+import type {
+  AuthenticatedPrincipal,
+  LoginAccessScope,
+} from '../../shared/types/tenant.ts';
 import { getServerEnv } from '../config/env.ts';
 import {
   AccountLockedError,
@@ -27,6 +32,7 @@ import {
   ValidationError,
 } from '../errors/AppError.ts';
 import { auditLogger, authorizationService } from '../services/platformServices.ts';
+import { recordRegistrationLifecycleNotification } from '../services/registrationNotificationService.ts';
 import { adminAuth } from './firebaseAdmin.ts';
 import {
   generateOpaqueToken,
@@ -44,6 +50,7 @@ export async function getBootstrapStatus() {
 
 export async function claimInitialSuperAdmin(input: {
   email: string;
+  loginId?: string | null;
   displayName?: string | null;
   password: string;
   ipAddress: string | null;
@@ -64,6 +71,7 @@ export async function claimInitialSuperAdmin(input: {
   try {
     user = await bootstrapSuperAdminAccount({
       email: input.email,
+      loginId: input.loginId ?? null,
       displayName: input.displayName ?? null,
       passwordHash,
     });
@@ -110,6 +118,7 @@ export async function claimInitialSuperAdmin(input: {
   const principal: AuthenticatedPrincipal = {
     userId: String(user.id),
     uid: user.uid,
+    loginId: user.loginId ?? null,
     email: user.email,
     displayName: user.displayName,
     platformRole: user.platformRole,
@@ -128,15 +137,19 @@ export async function claimInitialSuperAdmin(input: {
 }
 
 export async function loginWithPassword(input: {
-  email: string;
+  identifier?: string;
+  loginId?: string;
+  email?: string;
   password: string;
+  accessScope?: LoginAccessScope;
   ipAddress: string | null;
   userAgent: string | null;
   requestId?: string;
 }) {
   const env = getServerEnv();
-  const normalizedEmail = input.email.trim().toLowerCase();
-  const found = await findUserWithCredentialsByEmail(normalizedEmail);
+  const rawIdentifier = input.identifier ?? input.loginId ?? input.email ?? '';
+  const normalizedIdentifier = rawIdentifier.trim().toLowerCase();
+  const found = await findUserWithCredentialsByIdentifier(normalizedIdentifier);
 
   if (!found || !found.credential) {
     await verifyDummyPassword(input.password);
@@ -151,7 +164,7 @@ export async function loginWithPassword(input: {
         requestId: input.requestId,
       })
       .catch(() => undefined);
-    throw new AuthenticationError('Invalid email or password.');
+    throw new AuthenticationError('Invalid Login ID or password.');
   }
 
   const { user, credential } = found;
@@ -175,6 +188,44 @@ export async function loginWithPassword(input: {
   }
 
   const now = new Date();
+  if (
+    credential.mustChangePassword &&
+    credential.tempPasswordExpiresAt &&
+    credential.tempPasswordExpiresAt <= now
+  ) {
+    await auditLogger
+      .record({
+        organizationId: null,
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'user',
+        resourceId: String(user.id),
+        metadata: { reason: 'temporary_credential_expired' },
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+
+    const expiredMemberships = await getUserMemberships(user.id).catch(() => []);
+    await recordRegistrationLifecycleNotification({
+      organizationId: expiredMemberships[0]
+        ? Number(expiredMemberships[0].organizationId)
+        : null,
+      userId: user.id,
+      eventType: 'activation.failed_or_expired',
+      recipientEmail: user.email,
+      subject: 'Temporary Credential Expired Before Activation',
+      assignedUid: user.assignedUid ?? null,
+      status: 'EXPIRED',
+      errorMessage:
+        'Temporary onboarding password expired prior to login completion.',
+    }).catch(() => undefined);
+
+    throw new SessionExpiredError(
+      'Your temporary password has expired. Please ask your administrator to issue a new password or activation invite.',
+    );
+  }
+
   if (credential.lockedUntil && credential.lockedUntil > now) {
     await auditLogger
       .record({
@@ -235,13 +286,116 @@ export async function loginWithPassword(input: {
       throw new AccountLockedError();
     }
 
-    throw new AuthenticationError('Invalid email or password.');
+    throw new AuthenticationError('Invalid Login ID or password.');
   }
 
-  await resetFailedLoginAttempts(user.id);
   const memberships = await getUserMemberships(user.id);
-  const defaultOrgId = memberships[0]
-    ? Number(memberships[0].organizationId)
+  const activeMemberships = memberships.filter((m) => m.status === 'active');
+
+  if (input.accessScope) {
+    if (input.accessScope === 'super_admin') {
+      if (user.platformRole !== 'super_admin') {
+        await auditLogger
+          .record({
+            organizationId: null,
+            actorUserId: String(user.id),
+            actorRole: user.platformRole,
+            action: 'authorization.denied',
+            resourceType: 'auth_portal',
+            resourceId: 'super_admin',
+            metadata: { reason: 'role_portal_mismatch' },
+            requestId: input.requestId,
+          })
+          .catch(() => undefined);
+        throw new AuthorizationError(
+          'Super Admin credentials are required for this portal.',
+        );
+      }
+    } else if (input.accessScope === 'team_admin') {
+      if (user.platformRole === 'super_admin') {
+        throw new AuthorizationError(
+          'Super Admin accounts must sign in using the M2 Report Super Admin portal.',
+        );
+      }
+      const hasAdminMembership = activeMemberships.some(
+        (m) => m.role === 'org_admin',
+      );
+      if (!hasAdminMembership) {
+        await auditLogger
+          .record({
+            organizationId: null,
+            actorUserId: String(user.id),
+            actorRole: user.platformRole,
+            action: 'authorization.denied',
+            resourceType: 'auth_portal',
+            resourceId: 'team_admin',
+            metadata: { reason: 'team_admin_required' },
+            requestId: input.requestId,
+          })
+          .catch(() => undefined);
+        throw new AuthorizationError(
+          'Active Team Admin access is required. Select User sign-in for standard accounts.',
+        );
+      }
+    } else if (input.accessScope === 'user') {
+      if (user.platformRole === 'super_admin') {
+        throw new AuthorizationError(
+          'Super Admin accounts must sign in using the M2 Report Super Admin portal.',
+        );
+      }
+      const hasUserMembership = activeMemberships.some(
+        (m) => m.role === 'org_user',
+      );
+      if (!hasUserMembership) {
+        const isTeamAdminAccount =
+          user.platformRole === 'org_admin' ||
+          activeMemberships.some((m) => m.role === 'org_admin');
+        await auditLogger
+          .record({
+            organizationId: null,
+            actorUserId: String(user.id),
+            actorRole: user.platformRole,
+            action: 'authorization.denied',
+            resourceType: 'auth_portal',
+            resourceId: 'user',
+            metadata: {
+              reason: isTeamAdminAccount
+                ? 'user_scope_mismatch'
+                : 'membership_inactive',
+            },
+            requestId: input.requestId,
+          })
+          .catch(() => undefined);
+        throw new AuthorizationError(
+          isTeamAdminAccount
+            ? 'This is a Team Admin account. Select Team Admin to sign in.'
+            : 'Your organization account is currently inactive or suspended. Contact your Team Admin.',
+        );
+      }
+    }
+  }
+
+  const isFirstLogin = user.lastLoginAt === null;
+  await resetFailedLoginAttempts(user.id);
+
+  let scopedMemberships = memberships;
+  if (input.accessScope === 'team_admin') {
+    const adminOrgs = memberships.filter((m) => m.role === 'org_admin');
+    if (adminOrgs.length > 0) {
+      scopedMemberships = [
+        ...adminOrgs,
+        ...memberships.filter((m) => m.role !== 'org_admin'),
+      ];
+    }
+  } else if (input.accessScope === 'user') {
+    const userOrgs = memberships.filter((m) => m.role === 'org_user');
+    if (userOrgs.length > 0) {
+      scopedMemberships = userOrgs;
+    }
+  }
+
+  const defaultOrgId = scopedMemberships[0]
+    ? Number(scopedMemberships[0].organizationId)
     : null;
 
   const rawToken = generateOpaqueToken(32);
@@ -269,17 +423,46 @@ export async function loginWithPassword(input: {
       action: 'auth.login.succeeded',
       resourceType: 'session',
       resourceId: sessionId,
+      metadata: {
+        ...(input.accessScope ? { accessScope: input.accessScope } : {}),
+        isFirstLogin,
+        mustChangePassword: Boolean(credential.mustChangePassword),
+      },
       requestId: input.requestId,
     })
     .catch(() => undefined);
 
+  if (isFirstLogin) {
+    await recordRegistrationLifecycleNotification({
+      organizationId: defaultOrgId,
+      userId: user.id,
+      eventType: 'login.first_succeeded',
+      recipientEmail: user.email,
+      subject: 'First Successful Login Recorded',
+      assignedUid: user.assignedUid ?? null,
+      status: 'COMPLETED',
+      metadata: {
+        loginId: user.loginId ?? null,
+        mustChangePassword: Boolean(credential.mustChangePassword),
+      },
+    }).catch(() => undefined);
+  }
+
+  const effectivePortalRole =
+    input.accessScope === 'user' && user.platformRole === 'org_admin'
+      ? 'org_user'
+      : user.platformRole;
+
   const principal: AuthenticatedPrincipal = {
     userId: String(user.id),
     uid: user.uid,
+    loginId: user.loginId ?? null,
+    assignedUid: user.assignedUid ?? null,
     email: user.email,
     displayName: user.displayName,
-    platformRole: user.platformRole,
+    platformRole: effectivePortalRole,
     accountStatus: user.accountStatus,
+    mustChangePassword: Boolean(credential.mustChangePassword),
     sessionId,
   };
 
@@ -288,8 +471,8 @@ export async function loginWithPassword(input: {
     sessionId,
     expiresAt: expiresAt.toISOString(),
     principal,
-    memberships,
-    permissions: authorizationService.getPermissionsForRole(user.platformRole),
+    memberships: scopedMemberships,
+    permissions: authorizationService.getPermissionsForRole(effectivePortalRole),
   };
 }
 
@@ -340,10 +523,13 @@ export async function verifyBearerTokenToPrincipal(input: {
     return {
       userId: String(user.id),
       uid: user.uid,
+      loginId: user.loginId ?? null,
+      assignedUid: user.assignedUid ?? null,
       email: user.email,
       displayName: user.displayName,
       platformRole: user.platformRole,
       accountStatus: user.accountStatus,
+      mustChangePassword: Boolean(user.mustChangePassword),
       sessionId: session.sessionId,
     };
   }
@@ -412,12 +598,15 @@ export async function logoutCurrentSession(input: {
 }
 
 export async function requestPasswordReset(input: {
-  email: string;
+  identifier?: string;
+  email?: string;
   ipAddress: string | null;
   requestId?: string;
 }): Promise<{ accepted: true; message: string }> {
-  const normalizedEmail = input.email.trim().toLowerCase();
-  const found = await findUserWithCredentialsByEmail(normalizedEmail);
+  const normalizedIdentifier = (input.identifier ?? input.email ?? '')
+    .trim()
+    .toLowerCase();
+  const found = await findUserWithCredentialsByIdentifier(normalizedIdentifier);
 
   if (found && found.user.accountStatus === 'active') {
     const rawResetToken = generateOpaqueToken(32);
@@ -443,11 +632,11 @@ export async function requestPasswordReset(input: {
       .catch(() => undefined);
   }
 
-  // Non-enumerating response: never confirm whether email exists or expose tokens
+  // Non-enumerating response: never confirm whether account exists or expose tokens
   return {
     accepted: true,
     message:
-      'If an active account matches that email address, a password reset request has been recorded.',
+      'If an active account matches that Login ID, a password reset request has been recorded.',
   };
 }
 
@@ -490,3 +679,84 @@ export async function confirmPasswordReset(input: {
 
   return { reset: true };
 }
+
+export async function changePasswordForAuthenticatedUser(input: {
+  principal: AuthenticatedPrincipal;
+  currentPassword: string;
+  newPassword: string;
+  requestId?: string;
+}): Promise<{ changed: true; revokedOtherSessions: number }> {
+  const userIdNum = Number(input.principal.userId);
+  const found = await findUserWithCredentialsById(userIdNum);
+
+  if (!found || !found.credential) {
+    throw new AuthenticationError('Password credentials not found for account.');
+  }
+
+  const validCurrent = await verifyPassword(
+    input.currentPassword,
+    found.credential.passwordHash,
+  );
+  if (!validCurrent) {
+    throw new AuthenticationError('Current password is incorrect.');
+  }
+
+  if (input.currentPassword === input.newPassword) {
+    throw new ValidationError(
+      'New password must be different from your current or temporary password.',
+    );
+  }
+
+  const strength = validatePasswordStrength(input.newPassword);
+  if (!strength.valid) {
+    throw new ValidationError(
+      'New password does not meet security requirements.',
+      strength.errors.map((message) => ({ field: 'newPassword', message })),
+    );
+  }
+
+  const wasInitialTempChange = Boolean(found.credential.mustChangePassword);
+  const newPasswordHash = await hashPassword(input.newPassword);
+  const { revokedOtherSessions } = await updateUserPasswordClearTempFlag({
+    userId: userIdNum,
+    newPasswordHash,
+    preserveSessionId: input.principal.sessionId,
+  });
+
+  const memberships = await getUserMemberships(userIdNum).catch(() => []);
+  const primaryOrgId = memberships[0]
+    ? Number(memberships[0].organizationId)
+    : null;
+
+  await auditLogger
+    .record({
+      organizationId: primaryOrgId ? String(primaryOrgId) : null,
+      actorUserId: String(userIdNum),
+      actorRole: input.principal.platformRole,
+      action: 'auth.password_reset.completed',
+      resourceType: 'user',
+      resourceId: String(userIdNum),
+      metadata: {
+        mode: wasInitialTempChange ? 'initial_login_change' : 'self_service_change',
+        revokedOtherSessions,
+      },
+      requestId: input.requestId,
+    })
+    .catch(() => undefined);
+
+  if (wasInitialTempChange) {
+    await recordRegistrationLifecycleNotification({
+      organizationId: primaryOrgId,
+      userId: userIdNum,
+      eventType: 'password.changed_after_initial',
+      recipientEmail: found.user.email,
+      subject: 'Password Changed After Initial Login',
+      assignedUid: found.user.assignedUid ?? null,
+      status: 'COMPLETED',
+      metadata: { revokedOtherSessions },
+    }).catch(() => undefined);
+  }
+
+  return { changed: true, revokedOtherSessions };
+}
+

@@ -1,8 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type {
   CollectCachedFormVersion,
+  CollectGpsCoordinate,
   CollectLocalDraft,
+  CollectRepeatEntryInput,
 } from '../../shared/types/collect.ts';
+import type { OfflineSyncOperation } from '../../shared/types/syncJobs.ts';
 
 export interface CollectStagedAttachment {
   readonly attachmentKey: string;
@@ -21,6 +24,22 @@ export interface CollectSyncMetaEntry {
   readonly updatedAt: string;
 }
 
+interface EncryptedDraftEnvelope {
+  readonly alg: 'AES-GCM-256';
+  readonly ivBase64: string;
+  readonly cipherBase64: string;
+}
+
+type StoredDraftRecord = CollectLocalDraft & {
+  readonly encryptedPayload?: EncryptedDraftEnvelope;
+};
+
+interface DeviceKeyEntry {
+  readonly id: string;
+  readonly key: CryptoKey;
+  readonly createdAt: string;
+}
+
 interface M2CollectIDBSchema extends DBSchema {
   cachedForms: {
     key: string;
@@ -29,8 +48,17 @@ interface M2CollectIDBSchema extends DBSchema {
   };
   drafts: {
     key: string;
-    value: CollectLocalDraft;
+    value: StoredDraftRecord;
     indexes: { 'by-org': string; 'by-form': [string, string] };
+  };
+  syncQueue: {
+    key: string;
+    value: OfflineSyncOperation;
+    indexes: {
+      'by-org': string;
+      'by-org-status': [string, string];
+      'by-sub': string;
+    };
   };
   stagedAttachments: {
     key: string;
@@ -40,6 +68,10 @@ interface M2CollectIDBSchema extends DBSchema {
   syncMeta: {
     key: string;
     value: CollectSyncMetaEntry;
+  };
+  deviceKeys: {
+    key: string;
+    value: DeviceKeyEntry;
   };
 }
 
@@ -67,6 +99,18 @@ export interface CollectOfflineStorageBackend {
   putDraft(draft: CollectLocalDraft): Promise<void>;
   deleteDraft(localId: string): Promise<void>;
 
+  putSyncOperation(op: OfflineSyncOperation): Promise<void>;
+  getSyncOperation(operationId: string): Promise<OfflineSyncOperation | null>;
+  getSyncOperationBySubmissionRef(
+    organizationId: string,
+    submissionRef: string,
+  ): Promise<OfflineSyncOperation | null>;
+  listSyncOperationsForOrg(
+    organizationId: string,
+    userId?: string,
+  ): Promise<OfflineSyncOperation[]>;
+  deleteSyncOperation(operationId: string): Promise<void>;
+
   putStagedAttachment(att: CollectStagedAttachment): Promise<void>;
   getStagedAttachment(
     attachmentKey: string,
@@ -81,9 +125,17 @@ export interface CollectOfflineStorageBackend {
 }
 
 const DB_NAME = 'm2-collect-offline';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const DEVICE_KEY_ID = 'collect-local-draft-aes-gcm-v1';
 
 let dbPromise: Promise<IDBPDatabase<M2CollectIDBSchema>> | null = null;
+let cachedCryptoKeyPromise: Promise<CryptoKey | null> | null = null;
+
+function notifyOfflineQueueChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('m2-offline-queue-updated'));
+  }
+}
 
 function getCollectDb(): Promise<IDBPDatabase<M2CollectIDBSchema>> {
   if (!dbPromise) {
@@ -103,6 +155,14 @@ function getCollectDb(): Promise<IDBPDatabase<M2CollectIDBSchema>> {
           draftsStore.createIndex('by-org', 'organizationId');
           draftsStore.createIndex('by-form', ['organizationId', 'formId']);
         }
+        if (!db.objectStoreNames.contains('syncQueue')) {
+          const queueStore = db.createObjectStore('syncQueue', {
+            keyPath: 'operationId',
+          });
+          queueStore.createIndex('by-org', 'organizationId');
+          queueStore.createIndex('by-org-status', ['organizationId', 'status']);
+          queueStore.createIndex('by-sub', 'submissionRef');
+        }
         if (!db.objectStoreNames.contains('stagedAttachments')) {
           const attStore = db.createObjectStore('stagedAttachments', {
             keyPath: 'attachmentKey',
@@ -112,10 +172,162 @@ function getCollectDb(): Promise<IDBPDatabase<M2CollectIDBSchema>> {
         if (!db.objectStoreNames.contains('syncMeta')) {
           db.createObjectStore('syncMeta', { keyPath: 'key' });
         }
+        if (!db.objectStoreNames.contains('deviceKeys')) {
+          db.createObjectStore('deviceKeys', { keyPath: 'id' });
+        }
       },
     });
   }
   return dbPromise;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+async function getOrCreateDeviceDraftKey(
+  db: IDBPDatabase<M2CollectIDBSchema>,
+): Promise<CryptoKey | null> {
+  if (
+    typeof crypto === 'undefined' ||
+    !crypto.subtle ||
+    typeof btoa !== 'function' ||
+    typeof atob !== 'function'
+  ) {
+    return null;
+  }
+
+  if (!cachedCryptoKeyPromise) {
+    cachedCryptoKeyPromise = (async () => {
+      try {
+        const existing = await db.get('deviceKeys', DEVICE_KEY_ID);
+        if (existing?.key) {
+          return existing.key;
+        }
+        const generated = await crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt'],
+        );
+        await db.put('deviceKeys', {
+          id: DEVICE_KEY_ID,
+          key: generated,
+          createdAt: new Date().toISOString(),
+        });
+        return generated;
+      } catch {
+        return null;
+      }
+    })();
+  }
+
+  return cachedCryptoKeyPromise;
+}
+
+async function sealDraftForStorage(
+  db: IDBPDatabase<M2CollectIDBSchema>,
+  draft: CollectLocalDraft,
+): Promise<StoredDraftRecord> {
+  const key = await getOrCreateDeviceDraftKey(db);
+  if (!key) {
+    return draft;
+  }
+
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sensitive = JSON.stringify({
+      rootAnswers: draft.rootAnswers,
+      repeatEntries: draft.repeatEntries,
+      gps: draft.gps,
+    });
+    const encoded = new TextEncoder().encode(sensitive);
+    const cipherBuf = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      encoded,
+    );
+
+    return {
+      ...draft,
+      rootAnswers: {},
+      repeatEntries: [],
+      gps: {
+        latitude: null,
+        longitude: null,
+        accuracyMeters: null,
+        status: draft.gps.status,
+        capturedAt: draft.gps.capturedAt ?? null,
+      },
+      encryptedPayload: {
+        alg: 'AES-GCM-256',
+        ivBase64: bytesToBase64(iv),
+        cipherBase64: bytesToBase64(new Uint8Array(cipherBuf)),
+      },
+    };
+  } catch {
+    return draft;
+  }
+}
+
+async function unsealDraftFromStorage(
+  db: IDBPDatabase<M2CollectIDBSchema>,
+  stored: StoredDraftRecord,
+): Promise<CollectLocalDraft> {
+  if (!stored.encryptedPayload) {
+    return stored;
+  }
+
+  const key = await getOrCreateDeviceDraftKey(db);
+  if (!key) {
+    return stored;
+  }
+
+  try {
+    const iv = base64ToBytes(stored.encryptedPayload.ivBase64);
+    const cipherBytes = base64ToBytes(stored.encryptedPayload.cipherBase64);
+    const plainBuf = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: iv as unknown as BufferSource,
+      },
+      key,
+      cipherBytes as unknown as BufferSource,
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as {
+      rootAnswers?: Record<string, unknown>;
+      repeatEntries?: CollectRepeatEntryInput[];
+      gps?: CollectGpsCoordinate;
+    };
+
+    const { encryptedPayload: _ignored, ...rest } = stored;
+    return {
+      ...rest,
+      rootAnswers: parsed.rootAnswers ?? {},
+      repeatEntries: parsed.repeatEntries ?? [],
+      gps: parsed.gps ?? rest.gps,
+    };
+  } catch {
+    const { encryptedPayload: _ignored, ...rest } = stored;
+    return {
+      ...rest,
+      lastError:
+        rest.lastError ??
+        'Unable to decrypt protected local payload on this browser profile.',
+    };
+  }
 }
 
 export function buildCollectFormCacheKey(
@@ -184,14 +396,19 @@ export function createIndexedDbCollectStore(): CollectOfflineStorageBackend {
 
     async getDraft(localId) {
       const db = await getCollectDb();
-      return (await db.get('drafts', localId)) ?? null;
+      const raw = await db.get('drafts', localId);
+      if (!raw) return null;
+      return unsealDraftFromStorage(db, raw);
     },
 
     async listDraftsForOrg(organizationId, userId) {
       const db = await getCollectDb();
       const rows = await db.getAllFromIndex('drafts', 'by-org', organizationId);
       const filtered = userId ? rows.filter((d) => d.userId === userId) : rows;
-      return filtered.sort(
+      const unsealed = await Promise.all(
+        filtered.map((row) => unsealDraftFromStorage(db, row)),
+      );
+      return unsealed.sort(
         (a, b) =>
           new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
       );
@@ -199,13 +416,53 @@ export function createIndexedDbCollectStore(): CollectOfflineStorageBackend {
 
     async putDraft(draft) {
       const db = await getCollectDb();
-      await db.put('drafts', draft);
+      const sealed = await sealDraftForStorage(db, draft);
+      await db.put('drafts', sealed);
+      notifyOfflineQueueChanged();
     },
 
     async deleteDraft(localId) {
       const db = await getCollectDb();
       await db.delete('drafts', localId);
       await this.deleteStagedAttachmentsForDraft(localId);
+      const ops = await db.getAllFromIndex('syncQueue', 'by-sub', localId);
+      for (const op of ops) {
+        await db.delete('syncQueue', op.operationId);
+      }
+      notifyOfflineQueueChanged();
+    },
+
+    async putSyncOperation(op) {
+      const db = await getCollectDb();
+      await db.put('syncQueue', op);
+      notifyOfflineQueueChanged();
+    },
+
+    async getSyncOperation(operationId) {
+      const db = await getCollectDb();
+      return (await db.get('syncQueue', operationId)) ?? null;
+    },
+
+    async getSyncOperationBySubmissionRef(organizationId, submissionRef) {
+      const db = await getCollectDb();
+      const rows = await db.getAllFromIndex('syncQueue', 'by-sub', submissionRef);
+      return rows.find((r) => r.organizationId === organizationId) ?? null;
+    },
+
+    async listSyncOperationsForOrg(organizationId, userId) {
+      const db = await getCollectDb();
+      const rows = await db.getAllFromIndex('syncQueue', 'by-org', organizationId);
+      const filtered = userId ? rows.filter((r) => r.userId === userId) : rows;
+      return filtered.sort(
+        (a, b) =>
+          new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+      );
+    },
+
+    async deleteSyncOperation(operationId) {
+      const db = await getCollectDb();
+      await db.delete('syncQueue', operationId);
+      notifyOfflineQueueChanged();
     },
 
     async putStagedAttachment(att) {
@@ -257,6 +514,7 @@ export function createIndexedDbCollectStore(): CollectOfflineStorageBackend {
 export function createMemoryCollectStore(): CollectOfflineStorageBackend {
   const cachedForms = new Map<string, CollectCachedFormVersion>();
   const drafts = new Map<string, CollectLocalDraft>();
+  const syncQueue = new Map<string, OfflineSyncOperation>();
   const attachments = new Map<string, CollectStagedAttachment>();
   const syncMeta = new Map<string, CollectSyncMetaEntry>();
 
@@ -325,6 +583,46 @@ export function createMemoryCollectStore(): CollectOfflineStorageBackend {
     async deleteDraft(localId) {
       drafts.delete(localId);
       await this.deleteStagedAttachmentsForDraft(localId);
+      for (const [opId, op] of syncQueue.entries()) {
+        if (op.submissionRef === localId) {
+          syncQueue.delete(opId);
+        }
+      }
+    },
+
+    async putSyncOperation(op) {
+      syncQueue.set(op.operationId, op);
+    },
+
+    async getSyncOperation(operationId) {
+      return syncQueue.get(operationId) ?? null;
+    },
+
+    async getSyncOperationBySubmissionRef(organizationId, submissionRef) {
+      return (
+        Array.from(syncQueue.values()).find(
+          (op) =>
+            op.organizationId === organizationId &&
+            op.submissionRef === submissionRef,
+        ) ?? null
+      );
+    },
+
+    async listSyncOperationsForOrg(organizationId, userId) {
+      return Array.from(syncQueue.values())
+        .filter(
+          (op) =>
+            op.organizationId === organizationId &&
+            (!userId || op.userId === userId),
+        )
+        .sort(
+          (a, b) =>
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        );
+    },
+
+    async deleteSyncOperation(operationId) {
+      syncQueue.delete(operationId);
     },
 
     async putStagedAttachment(att) {

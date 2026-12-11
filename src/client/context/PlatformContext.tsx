@@ -22,15 +22,25 @@ import {
 } from '../../shared/registry/moduleRegistry.ts';
 import type {
   AuthenticatedPrincipal,
+  LoginAccessScope,
   OrganizationMembership,
   PermissionKey,
   PlatformRole,
 } from '../../shared/types/tenant.ts';
+import type { OfflineSyncProgressSnapshot } from '../../shared/types/syncJobs.ts';
+import { getDefaultCollectOfflineStore } from '../lib/collectOfflineStore.ts';
+import {
+  processCollectSyncQueue,
+  type SyncQueueBatchResult,
+} from '../lib/collectSyncEngine.ts';
 import {
   auth,
   googleAuthProvider,
   googleFormsAuthProvider,
 } from '../lib/firebase.ts';
+import { useOnlineStatus } from '../lib/useOnlineStatus.ts';
+
+export type ModuleWithAuth = ModuleDefinition & { authorized?: boolean };
 
 interface AuthPayloadResponse {
   token?: string;
@@ -39,7 +49,7 @@ interface AuthPayloadResponse {
   principal: AuthenticatedPrincipal;
   memberships: OrganizationMembership[];
   permissions: PermissionKey[];
-  modules?: ModuleDefinition[];
+  modules?: ModuleWithAuth[];
 }
 
 interface MetaResponse {
@@ -59,17 +69,27 @@ interface PlatformContextValue {
   activeMembership: OrganizationMembership | null;
   effectiveRole: PlatformRole;
   permissions: readonly PermissionKey[];
-  modules: readonly ModuleDefinition[];
+  modules: readonly ModuleWithAuth[];
   authLoading: boolean;
   sessionLoading: boolean;
   sessionError: string | null;
   sessionExpiredMessage: string | null;
   googleFormsAccessToken: string | null;
   googleFormsConnectedEmail: string | null;
+  mustChangePassword: boolean;
   apiClient: M2ApiClient;
   setActiveOrganizationId: (orgId: string | null) => void;
-  loginWithPassword: (email: string, password: string) => Promise<void>;
+  loginWithPassword: (
+    identifier: string,
+    password: string,
+    accessScope?: LoginAccessScope,
+  ) => Promise<void>;
+  changeInitialPassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<void>;
   claimInitialAdmin: (input: {
+    loginId?: string;
     email: string;
     displayName?: string;
     password: string;
@@ -80,6 +100,18 @@ interface PlatformContextValue {
   signOutUser: () => Promise<void>;
   refreshSession: () => Promise<void>;
   clearSessionAlerts: () => void;
+  isOnline: boolean;
+  pendingOfflineCount: number;
+  requiresReviewOfflineCount: number;
+  isSyncingOfflineQueue: boolean;
+  offlineSyncProgress: OfflineSyncProgressSnapshot | null;
+  offlineSyncNotice: string | null;
+  clearOfflineSyncNotice: () => void;
+  refreshOfflineSyncCounts: () => Promise<void>;
+  triggerOfflineSyncNow: (options?: {
+    includeFailed?: boolean;
+    respectBackoff?: boolean;
+  }) => Promise<SyncQueueBatchResult | null>;
 }
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
@@ -106,10 +138,21 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   const [principal, setPrincipal] = useState<AuthenticatedPrincipal | null>(null);
   const [memberships, setMemberships] = useState<OrganizationMembership[]>([]);
   const [permissions, setPermissions] = useState<readonly PermissionKey[]>([]);
-  const [modules, setModules] = useState<readonly ModuleDefinition[]>(() =>
+  const [modules, setModules] = useState<readonly ModuleWithAuth[]>(() =>
     getAuthoritativeModules(),
   );
   const [activeOrganizationId, setActiveOrganizationId] = useState<string | null>(
+    null,
+  );
+
+  const isOnline = useOnlineStatus();
+  const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
+  const [requiresReviewOfflineCount, setRequiresReviewOfflineCount] =
+    useState(0);
+  const [isSyncingOfflineQueue, setIsSyncingOfflineQueue] = useState(false);
+  const [offlineSyncProgress, setOfflineSyncProgress] =
+    useState<OfflineSyncProgressSnapshot | null>(null);
+  const [offlineSyncNotice, setOfflineSyncNotice] = useState<string | null>(
     null,
   );
 
@@ -119,6 +162,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   const googleFormsTokenRef = useRef<string | null>(null);
   const isConnectingGoogleFormsRef = useRef(false);
   const orgIdRef = useRef<string | null>(null);
+  const syncInFlightRef = useRef(false);
 
   useEffect(() => {
     firebaseUserRef.current = firebaseUser;
@@ -235,6 +279,26 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     void loadPublicMeta();
   }, [loadPublicMeta]);
 
+  const isAuthenticated = Boolean(passwordSessionToken || firebaseUser);
+
+  useEffect(() => {
+    if (!isAuthenticated || !principal || principal.mustChangePassword) {
+      return;
+    }
+    let active = true;
+    apiClient
+      .get<{ modules: ModuleWithAuth[] }>('/modules')
+      .then((res) => {
+        if (active && Array.isArray(res.data.modules) && res.data.modules.length > 0) {
+          setModules(res.data.modules);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [apiClient, isAuthenticated, principal, activeOrganizationId]);
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       firebaseUserRef.current = user;
@@ -262,14 +326,19 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   }, [clearAuthState, clearGoogleFormsToken, refreshSession]);
 
   const loginWithPassword = useCallback(
-    async (email: string, password: string) => {
+    async (
+      identifier: string,
+      password: string,
+      accessScope?: LoginAccessScope,
+    ) => {
       setSessionError(null);
       setSessionExpiredMessage(null);
       setSessionLoading(true);
       try {
         const res = await apiClient.post<AuthPayloadResponse>('/auth/login', {
-          email,
+          identifier,
           password,
+          accessScope,
         });
         if (!res.data.token) {
           throw new Error('Server did not return a session token.');
@@ -284,8 +353,25 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     [apiClient, applyAuthenticatedPayload],
   );
 
+  const changeInitialPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      setSessionError(null);
+      await apiClient.post('/auth/change-password', {
+        currentPassword,
+        newPassword,
+      });
+      await refreshSession();
+    },
+    [apiClient, refreshSession],
+  );
+
   const claimInitialAdmin = useCallback(
-    async (input: { email: string; displayName?: string; password: string }) => {
+    async (input: {
+      loginId?: string;
+      email: string;
+      displayName?: string;
+      password: string;
+    }) => {
       setSessionError(null);
       setSessionExpiredMessage(null);
       setSessionLoading(true);
@@ -365,6 +451,158 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     setSessionExpiredMessage(null);
   }, []);
 
+  const clearOfflineSyncNotice = useCallback(() => {
+    setOfflineSyncNotice(null);
+  }, []);
+
+  const refreshOfflineSyncCounts = useCallback(async () => {
+    if (!activeOrganizationId || !principal) {
+      setPendingOfflineCount(0);
+      setRequiresReviewOfflineCount(0);
+      return;
+    }
+    try {
+      const store = getDefaultCollectOfflineStore();
+      const drafts = await store.listDraftsForOrg(
+        activeOrganizationId,
+        principal.userId,
+      );
+      const pending = drafts.filter(
+        (d) =>
+          d.syncState === 'PENDING' ||
+          d.syncState === 'SYNCING' ||
+          d.syncState === 'FAILED',
+      ).length;
+      const reviewOrConflict = drafts.filter(
+        (d) => d.syncState === 'REQUIRES_REVIEW' || d.syncState === 'CONFLICT',
+      ).length;
+      setPendingOfflineCount(pending);
+      setRequiresReviewOfflineCount(reviewOrConflict);
+    } catch {
+      // Ignore IndexedDB unavailability during SSR/private mode checks
+    }
+  }, [activeOrganizationId, principal]);
+
+  const triggerOfflineSyncNow = useCallback(
+    async (options?: {
+      includeFailed?: boolean;
+      respectBackoff?: boolean;
+    }): Promise<SyncQueueBatchResult | null> => {
+      if (
+        !isOnline ||
+        !isAuthenticated ||
+        !principal ||
+        principal.mustChangePassword ||
+        !activeOrganizationId
+      ) {
+        return null;
+      }
+      if (syncInFlightRef.current) {
+        return null;
+      }
+      syncInFlightRef.current = true;
+      setIsSyncingOfflineQueue(true);
+      try {
+        const result = await processCollectSyncQueue({
+          apiClient,
+          organizationId: activeOrganizationId,
+          userId: principal.userId,
+          includeFailed: options?.includeFailed ?? true,
+          respectBackoff: options?.respectBackoff ?? false,
+          chunkSize: 5,
+          onProgress: (snapshot) => setOfflineSyncProgress(snapshot),
+        });
+        if (result.processed > 0 && !result.abortedByAuthExpiry) {
+          const parts = [`Synced ${result.synced} of ${result.processed} item(s)`];
+          if (result.requiresReview > 0) {
+            parts.push(`${result.requiresReview} require review`);
+          }
+          if (result.conflicts > 0) {
+            parts.push(`${result.conflicts} conflict(s)`);
+          }
+          if (result.failed > 0) {
+            parts.push(`${result.failed} retry scheduled`);
+          }
+          setOfflineSyncNotice(parts.join(' · '));
+        }
+        await refreshOfflineSyncCounts();
+        return result;
+      } finally {
+        syncInFlightRef.current = false;
+        setIsSyncingOfflineQueue(false);
+      }
+    },
+    [
+      activeOrganizationId,
+      apiClient,
+      isAuthenticated,
+      isOnline,
+      principal,
+      refreshOfflineSyncCounts,
+    ],
+  );
+
+  useEffect(() => {
+    void refreshOfflineSyncCounts();
+    if (typeof window === 'undefined') return;
+    const onQueueUpdate = () => {
+      void refreshOfflineSyncCounts();
+    };
+    window.addEventListener('m2-offline-queue-updated', onQueueUpdate);
+    return () => {
+      window.removeEventListener('m2-offline-queue-updated', onQueueUpdate);
+    };
+  }, [refreshOfflineSyncCounts]);
+
+  useEffect(() => {
+    if (
+      !isOnline ||
+      !isAuthenticated ||
+      !principal ||
+      principal.mustChangePassword ||
+      !activeOrganizationId
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const store = getDefaultCollectOfflineStore();
+        const drafts = await store.listDraftsForOrg(
+          activeOrganizationId,
+          principal.userId,
+        );
+        if (cancelled) return;
+        const now = Date.now();
+        const hasReady = drafts.some(
+          (d) =>
+            d.syncState === 'PENDING' ||
+            (d.syncState === 'FAILED' &&
+              (!d.nextRetryAt || new Date(d.nextRetryAt).getTime() <= now)),
+        );
+        if (hasReady) {
+          await triggerOfflineSyncNow({
+            includeFailed: true,
+            respectBackoff: true,
+          });
+        }
+      } catch {
+        // Non-blocking background sync check
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeOrganizationId,
+    isAuthenticated,
+    isOnline,
+    principal,
+    triggerOfflineSyncNow,
+  ]);
+
   const activeMembership = useMemo(
     () =>
       memberships.find((m) => m.organizationId === activeOrganizationId) ?? null,
@@ -384,8 +622,6 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     return principal.platformRole;
   }, [principal, activeMembership]);
 
-  const isAuthenticated = Boolean(passwordSessionToken || firebaseUser);
-
   const value: PlatformContextValue = {
     isAuthenticated,
     firebaseUser,
@@ -402,9 +638,11 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     sessionExpiredMessage,
     googleFormsAccessToken,
     googleFormsConnectedEmail,
+    mustChangePassword: Boolean(principal?.mustChangePassword),
     apiClient,
     setActiveOrganizationId,
     loginWithPassword,
+    changeInitialPassword,
     claimInitialAdmin,
     signInWithGoogle,
     connectGoogleFormsWorkspace,
@@ -412,6 +650,15 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     signOutUser,
     refreshSession,
     clearSessionAlerts,
+    isOnline,
+    pendingOfflineCount,
+    requiresReviewOfflineCount,
+    isSyncingOfflineQueue,
+    offlineSyncProgress,
+    offlineSyncNotice,
+    clearOfflineSyncNotice,
+    refreshOfflineSyncCounts,
+    triggerOfflineSyncNow,
   };
 
   return (

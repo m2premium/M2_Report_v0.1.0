@@ -5,10 +5,12 @@ import type {
 } from '../../shared/types/common.ts';
 import type {
   Organization,
+  OrganizationAdminSummary,
   OrganizationMemberRecord,
   OrganizationProfileDetails,
   OrganizationStatus,
   OrganizationType,
+  RegistrationNotificationRecord,
 } from '../../shared/types/tenant.ts';
 import {
   EmptyState,
@@ -56,6 +58,14 @@ function toCode(value: string): string {
     .slice(0, 24);
 }
 
+function toPrefix(value: string): string {
+  return value
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+}
+
 function statusTextClass(status: OrganizationStatus): string {
   switch (status) {
     case 'ACTIVE':
@@ -94,6 +104,8 @@ export default function OrganizationsView() {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [codeEdited, setCodeEdited] = useState(false);
+  const [orgPrefix, setOrgPrefix] = useState('');
+  const [orgPrefixEdited, setOrgPrefixEdited] = useState(false);
   const [slug, setSlug] = useState('');
   const [slugEdited, setSlugEdited] = useState(false);
   const [contactEmail, setContactEmail] = useState('');
@@ -103,11 +115,37 @@ export default function OrganizationsView() {
   const [organizationType, setOrganizationType] =
     useState<OrganizationType>('enterprise');
   const [initialStatus, setInitialStatus] = useState<'ACTIVE' | 'PENDING'>('ACTIVE');
+  const [createInitialAdmin, setCreateInitialAdmin] = useState(true);
   const [initialAdminEmail, setInitialAdminEmail] = useState(
     principal?.email ?? '',
   );
+  const [initialAdminName, setInitialAdminName] = useState('');
+  const [initialAdminLoginId, setInitialAdminLoginId] = useState('');
+  const [adminOnboardingMode, setAdminOnboardingMode] = useState<
+    'activation_invite' | 'temp_password'
+  >('activation_invite');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [provisionedCredentials, setProvisionedCredentials] = useState<{
+    orgName: string;
+    orgUid: string | null;
+    adminEmail: string;
+    adminLoginId: string | null;
+    adminUid: string | null;
+    temporaryPassword: string | null;
+    rawInviteToken: string | null;
+    activationRequired: boolean;
+    notificationStatus: string | null;
+    notificationError: string | null;
+    requiresEmailConfig: boolean;
+  } | null>(null);
+
+  // Registration Notification Engine state
+  const [notifications, setNotifications] = useState<
+    RegistrationNotificationRecord[]
+  >([]);
+  const [emailProviderConfigured, setEmailProviderConfigured] = useState(false);
+  const [resendingId, setResendingId] = useState<string | null>(null);
 
   // Selected organization inspector
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
@@ -124,6 +162,7 @@ export default function OrganizationsView() {
 
   // Edit profile state in inspector
   const [editName, setEditName] = useState('');
+  const [editOrgPrefix, setEditOrgPrefix] = useState('');
   const [editContactEmail, setEditContactEmail] = useState('');
   const [editContactPhone, setEditContactPhone] = useState('');
   const [editCountry, setEditCountry] = useState('');
@@ -159,10 +198,22 @@ export default function OrganizationsView() {
       if (statusFilter !== 'ALL') params.set('status', statusFilter);
       if (typeFilter !== 'ALL') params.set('organizationType', typeFilter);
 
-      const response = await apiClient.get<PaginatedResult<Organization>>(
-        `/organizations?${params.toString()}`,
-      );
+      const [response, notifRes] = await Promise.all([
+        apiClient.get<PaginatedResult<Organization>>(
+          `/organizations?${params.toString()}`,
+        ),
+        apiClient
+          .get<{
+            items: RegistrationNotificationRecord[];
+            isEmailProviderConfigured: boolean;
+          }>('/admin/notifications/registration')
+          .catch(() => null),
+      ]);
       setData(response.data);
+      if (notifRes) {
+        setNotifications(notifRes.data.items);
+        setEmailProviderConfigured(notifRes.data.isEmailProviderConfigured);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to load organizations.',
@@ -175,6 +226,30 @@ export default function OrganizationsView() {
   useEffect(() => {
     void loadOrganizations();
   }, [loadOrganizations]);
+
+  const handleResendNotification = async (notificationId: string) => {
+    setError(null);
+    setSuccessMessage(null);
+    setResendingId(notificationId);
+    try {
+      const res = await apiClient.post<{
+        notification: RegistrationNotificationRecord;
+      }>(`/admin/notifications/registration/${notificationId}/resend`, {});
+      setSuccessMessage(
+        res.data.notification.status === 'SENT'
+          ? 'Notification delivery succeeded.'
+          : res.data.notification.errorMessage ||
+              'Notification re-attempted (email provider unconfigured).',
+      );
+      await loadOrganizations();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to resend notification.',
+      );
+    } finally {
+      setResendingId(null);
+    }
+  };
 
   const loadOrganizationDetails = useCallback(
     async (orgId: string) => {
@@ -198,6 +273,7 @@ export default function OrganizationsView() {
         setSelectedAuditEvents(auditRes.data.items);
 
         setEditName(prof.organization.name);
+        setEditOrgPrefix(prof.organization.orgPrefix ?? '');
         setEditContactEmail(prof.organization.contactEmail ?? '');
         setEditContactPhone(prof.organization.contactPhone ?? '');
         setEditCountry(prof.organization.country ?? '');
@@ -220,16 +296,24 @@ export default function OrganizationsView() {
   const handleNameChange = (value: string) => {
     setName(value);
     if (!slugEdited) setSlug(toSlug(value));
-    if (!codeEdited) setCode(toCode(value));
+    if (!codeEdited) {
+      const derivedCode = toCode(value);
+      setCode(derivedCode);
+      if (!orgPrefixEdited) setOrgPrefix(toPrefix(derivedCode));
+    } else if (!orgPrefixEdited) {
+      setOrgPrefix(toPrefix(value));
+    }
   };
 
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault();
     setFormError(null);
     setSuccessMessage(null);
+    setProvisionedCredentials(null);
 
     const trimmedName = name.trim();
     const normalizedCode = code.trim().toUpperCase();
+    const normalizedPrefix = toPrefix(orgPrefix || normalizedCode);
     const trimmedSlug = slug.trim().toLowerCase();
 
     if (trimmedName.length < 2) {
@@ -242,18 +326,46 @@ export default function OrganizationsView() {
       );
       return;
     }
-    if (!contactEmail.trim()) {
-      setFormError('Contact email is required.');
+    if (normalizedPrefix.length < 2 || normalizedPrefix.length > 8) {
+      setFormError('Organization UID prefix must be 2 to 8 alphanumeric characters.');
       return;
     }
+    if (!contactEmail.trim() || !contactEmail.includes('@')) {
+      setFormError('A valid contact email is required.');
+      return;
+    }
+    if (
+      createInitialAdmin &&
+      adminOnboardingMode === 'activation_invite' &&
+      (!initialAdminEmail.trim() || !initialAdminEmail.includes('@'))
+    ) {
+      setFormError(
+        'A valid Company Admin email address is required to send an activation link.',
+      );
+      return;
+    }
+
+    const useTempPassword =
+      createInitialAdmin && adminOnboardingMode === 'temp_password';
+    const useActivationInvite =
+      createInitialAdmin && adminOnboardingMode === 'activation_invite';
 
     setSubmitting(true);
     try {
       const created = await apiClient.post<{
         organization: Organization;
+        primaryAdmin: OrganizationAdminSummary;
+        temporaryPassword?: string;
+        rawInviteToken?: string;
+        activationRequired?: boolean;
+        notifications?: {
+          organization?: RegistrationNotificationRecord | null;
+          companyAdmin?: RegistrationNotificationRecord | null;
+        };
       }>('/organizations', {
         name: trimmedName,
         code: normalizedCode,
+        orgPrefix: normalizedPrefix,
         slug: trimmedSlug || undefined,
         contactEmail: contactEmail.trim(),
         contactPhone: contactPhone.trim() || null,
@@ -261,21 +373,55 @@ export default function OrganizationsView() {
         address: address.trim() || null,
         organizationType,
         initialStatus,
+        createInitialAdmin,
         initialAdminEmail: initialAdminEmail.trim() || undefined,
+        initialAdminName: createInitialAdmin
+          ? initialAdminName.trim() || undefined
+          : undefined,
+        initialAdminLoginId: createInitialAdmin
+          ? initialAdminLoginId.trim() || undefined
+          : undefined,
+        issueTemporaryPassword: useTempPassword,
+        sendActivationInvite: useActivationInvite,
       });
+
+      const adminNotif = created.data.notifications?.companyAdmin ?? null;
+      if (
+        created.data.temporaryPassword ||
+        created.data.rawInviteToken ||
+        created.data.organization.orgUid
+      ) {
+        setProvisionedCredentials({
+          orgName: created.data.organization.name,
+          orgUid: created.data.organization.orgUid ?? null,
+          adminEmail: created.data.primaryAdmin.email,
+          adminLoginId: created.data.primaryAdmin.loginId ?? null,
+          adminUid: created.data.primaryAdmin.assignedUid ?? null,
+          temporaryPassword: created.data.temporaryPassword ?? null,
+          rawInviteToken: created.data.rawInviteToken ?? null,
+          activationRequired: Boolean(created.data.activationRequired),
+          notificationStatus: adminNotif?.status ?? null,
+          notificationError: adminNotif?.errorMessage ?? null,
+          requiresEmailConfig: Boolean(adminNotif?.requiresConfiguration),
+        });
+      }
 
       setName('');
       setCode('');
       setCodeEdited(false);
+      setOrgPrefix('');
+      setOrgPrefixEdited(false);
       setSlug('');
       setSlugEdited(false);
       setContactEmail('');
       setContactPhone('');
       setCountry('');
       setAddress('');
+      setInitialAdminName('');
+      setInitialAdminLoginId('');
       setShowCreateForm(false);
       setSuccessMessage(
-        `Organization "${created.data.organization.name}" (${created.data.organization.code}) registered.`,
+        `Organization "${created.data.organization.name}" (${created.data.organization.orgUid ?? created.data.organization.code}) registered.`,
       );
       setActiveOrganizationId(created.data.organization.id);
       await refreshSession();
@@ -337,6 +483,7 @@ export default function OrganizationsView() {
     try {
       await apiClient.patch<Organization>(`/organizations/${selectedOrgId}`, {
         name: editName.trim(),
+        orgPrefix: toPrefix(editOrgPrefix) || undefined,
         contactEmail: editContactEmail.trim() || null,
         contactPhone: editContactPhone.trim() || null,
         country: editCountry.trim() || null,
@@ -374,7 +521,7 @@ export default function OrganizationsView() {
       });
       setAssignAdminEmail('');
       setSuccessMessage(
-        `Assigned ${res.data.member.email} as Organization Admin.`,
+        `Assigned ${res.data.member.email} as Team Admin.`,
       );
       await refreshSession();
       await loadOrganizations();
@@ -383,7 +530,7 @@ export default function OrganizationsView() {
       setDetailError(
         err instanceof Error
           ? err.message
-          : 'Unable to assign Organization Admin.',
+          : 'Unable to assign Team Admin.',
       );
     } finally {
       setAssigningAdmin(false);
@@ -398,7 +545,7 @@ export default function OrganizationsView() {
             Organizations Governance
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Register tenant organizations, manage lifecycle statuses, assign Organization Admins, and review organization audit history.
+            Register organizations, manage statuses, assign Team Admins, and review activity history.
           </p>
         </div>
 
@@ -418,13 +565,78 @@ export default function OrganizationsView() {
         />
       ) : null}
 
+      {provisionedCredentials ? (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-semibold text-blue-950 text-sm">
+              Provisioned Organization & Initial Company Admin Identifiers
+            </p>
+            <button
+              type="button"
+              onClick={() => setProvisionedCredentials(null)}
+              className="px-2.5 py-1 text-xs font-medium text-blue-900 bg-white border border-blue-200 rounded-md"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono">
+            <p className="bg-white border border-blue-100 rounded-lg p-2">
+              Org UID: <span className="font-bold">{provisionedCredentials.orgUid ?? 'Assigned'}</span>
+            </p>
+            <p className="bg-white border border-blue-100 rounded-lg p-2">
+              Admin UID: <span className="font-bold">{provisionedCredentials.adminUid ?? 'Assigned'}</span>
+            </p>
+            <p className="bg-white border border-blue-100 rounded-lg p-2">
+              Login ID: <span className="font-bold">{provisionedCredentials.adminLoginId ?? provisionedCredentials.adminEmail}</span>
+            </p>
+          </div>
+          {provisionedCredentials.temporaryPassword ? (
+            <p className="bg-white border border-blue-200 rounded-lg p-2.5 font-mono text-slate-900">
+              One-Time Temporary Password: <span className="font-bold select-all">{provisionedCredentials.temporaryPassword}</span>{' '}
+              <span className="font-sans text-slate-600">(must be changed on first login; never stored or emailed in plaintext)</span>
+            </p>
+          ) : null}
+          {provisionedCredentials.rawInviteToken ? (
+            <div className="bg-white border border-blue-200 rounded-lg p-2.5 space-y-1.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="font-semibold text-blue-950">
+                  Single-Use Activation Link (Pending Activation)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = `${window.location.origin}/activate?token=${encodeURIComponent(provisionedCredentials.rawInviteToken!)}`;
+                    void navigator.clipboard?.writeText(url).catch(() => undefined);
+                    setSuccessMessage('Activation link copied to clipboard.');
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
+                >
+                  Copy Activation URL
+                </button>
+              </div>
+              <p className="font-mono text-[11px] break-all text-slate-800 select-all">
+                {`${window.location.origin}/activate?token=${encodeURIComponent(provisionedCredentials.rawInviteToken)}`}
+              </p>
+            </div>
+          ) : null}
+          {provisionedCredentials.requiresEmailConfig ||
+          provisionedCredentials.notificationStatus === 'FAILED' ? (
+            <p className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-amber-900 font-medium">
+              Email delivery requires SMTP / provider configuration:{' '}
+              {provisionedCredentials.notificationError ??
+                'Activation notification recorded as FAILED until an email provider is configured.'}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       {showCreateForm ? (
         <section className="bg-white border border-slate-200 rounded-xl p-6">
           <h2 className="text-base font-semibold text-slate-900">
             Register New Organization
           </h2>
           <p className="mt-1 text-xs text-slate-500">
-            Assign an active user account as the initial Organization Admin. Duplicate codes or identifiers are rejected automatically.
+            Server automatically generates collision-resistant organization & Company Admin UIDs (e.g. CRC-001-M2, CRC-002-M2).
           </p>
 
           <form
@@ -445,7 +657,7 @@ export default function OrganizationsView() {
                 required
                 value={name}
                 onChange={(e) => handleNameChange(e.target.value)}
-                placeholder="Acme Field Operations"
+                placeholder="Clinical Research Centre"
                 className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
@@ -463,10 +675,33 @@ export default function OrganizationsView() {
                 required
                 value={code}
                 onChange={(e) => {
+                  const next = e.target.value.toUpperCase();
                   setCodeEdited(true);
-                  setCode(e.target.value.toUpperCase());
+                  setCode(next);
+                  if (!orgPrefixEdited) setOrgPrefix(toPrefix(next));
                 }}
-                placeholder="ACME-FIELD"
+                placeholder="CRC"
+                className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-prefix-input"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Approved UID Prefix ({orgPrefix ? `${toPrefix(orgPrefix)}-001-M2` : 'e.g. CRC-001-M2'})
+              </label>
+              <input
+                id="org-prefix-input"
+                type="text"
+                maxLength={8}
+                value={orgPrefix}
+                onChange={(e) => {
+                  setOrgPrefixEdited(true);
+                  setOrgPrefix(toPrefix(e.target.value));
+                }}
+                placeholder="CRC"
                 className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
@@ -486,7 +721,7 @@ export default function OrganizationsView() {
                   setSlugEdited(true);
                   setSlug(e.target.value);
                 }}
-                placeholder="acme-field-operations"
+                placeholder="clinical-research-centre"
                 className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
               />
             </div>
@@ -603,21 +838,115 @@ export default function OrganizationsView() {
               </select>
             </div>
 
-            <div className="sm:col-span-2 lg:col-span-3">
-              <label
-                htmlFor="org-initial-admin"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Initial Organization Admin account email
+            <div className="sm:col-span-2 lg:col-span-3 border-t border-slate-200 pt-4 space-y-3">
+              <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={createInitialAdmin}
+                  onChange={(e) => setCreateInitialAdmin(e.target.checked)}
+                />
+                <span>Provision new initial Company Admin (Team Admin) with auto UID</span>
               </label>
-              <input
-                id="org-initial-admin"
-                type="email"
-                value={initialAdminEmail}
-                onChange={(e) => setInitialAdminEmail(e.target.value)}
-                placeholder="admin@organization.org"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label
+                    htmlFor="org-initial-admin"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Initial Company Admin email
+                  </label>
+                  <input
+                    id="org-initial-admin"
+                    type="email"
+                    value={initialAdminEmail}
+                    onChange={(e) => setInitialAdminEmail(e.target.value)}
+                    placeholder="admin@organization.org"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  />
+                </div>
+                {createInitialAdmin ? (
+                  <>
+                    <div>
+                      <label
+                        htmlFor="org-initial-admin-name"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Admin full name
+                      </label>
+                      <input
+                        id="org-initial-admin-name"
+                        type="text"
+                        value={initialAdminName}
+                        onChange={(e) => setInitialAdminName(e.target.value)}
+                        placeholder="Company Admin"
+                        className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                      />
+                      <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Approved UID Prefix (2-8 chars, locked once members exist)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={8}
+                        value={editOrgPrefix}
+                        onChange={(e) => setEditOrgPrefix(toPrefix(e.target.value))}
+                        placeholder="CRC"
+                        className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                    <div>
+                      <label
+                        htmlFor="org-initial-admin-login"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Login ID (optional — defaults to UID)
+                      </label>
+                      <input
+                        id="org-initial-admin-login"
+                        type="text"
+                        value={initialAdminLoginId}
+                        onChange={(e) => setInitialAdminLoginId(e.target.value)}
+                        placeholder="Auto from UID"
+                        className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                      />
+                    </div>
+                  </>
+                ) : null}
+              </div>
+
+              {createInitialAdmin ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                    <input
+                      type="radio"
+                      name="org-admin-onboarding-mode"
+                      checked={adminOnboardingMode === 'activation_invite'}
+                      onChange={() => setAdminOnboardingMode('activation_invite')}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <strong>Send Activation Link (Recommended)</strong> —
+                      Creates account in Pending Activation state, sends UID &amp;
+                      single-use password setup link; zero plaintext passwords.
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                    <input
+                      type="radio"
+                      name="org-admin-onboarding-mode"
+                      checked={adminOnboardingMode === 'temp_password'}
+                      onChange={() => setAdminOnboardingMode('temp_password')}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <strong>Issue Temporary Password</strong> — Generates
+                      one-time CSPRNG password requiring change on first login.
+                    </span>
+                  </label>
+                </div>
+              ) : null}
             </div>
 
             {formError ? (
@@ -762,6 +1091,7 @@ export default function OrganizationsView() {
                         <td className="py-3 px-4">
                           <p className="font-semibold text-slate-900">{org.name}</p>
                           <p className="text-xs font-mono text-slate-500">
+                            {org.orgUid ? `${org.orgUid} · ` : ''}
                             {org.code} · {org.organizationType}
                             {org.country ? ` · ${org.country}` : ''}
                           </p>
@@ -870,7 +1200,8 @@ export default function OrganizationsView() {
               </h2>
               {selectedProfile ? (
                 <p className="text-xs font-mono text-slate-500 mt-0.5">
-                  Code: {selectedProfile.organization.code} · ID #{selectedProfile.organization.id} · Status:{' '}
+                  {selectedProfile.organization.orgUid ? `UID: ${selectedProfile.organization.orgUid} · ` : ''}
+                  Code: {selectedProfile.organization.code} · Status:{' '}
                   <span className={statusTextClass(selectedProfile.organization.status)}>
                     {selectedProfile.organization.status}
                   </span>
@@ -991,6 +1322,19 @@ export default function OrganizationsView() {
                         className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
                       />
                     </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Approved UID Prefix (2-8 chars, locked once members exist)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={8}
+                        value={editOrgPrefix}
+                        onChange={(e) => setEditOrgPrefix(toPrefix(e.target.value))}
+                        placeholder="CRC"
+                        className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
                   </div>
 
                   <div>
@@ -1071,12 +1415,14 @@ export default function OrganizationsView() {
                     className="border border-slate-200 rounded-xl p-5 space-y-3"
                   >
                     <h3 className="text-sm font-semibold text-slate-900">
-                      Assign Organization Admin
+                      Assign Team Admin
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Current primary admin:{' '}
+                      Current primary Team Admin:{' '}
                       <span className="font-medium text-slate-800">
-                        {selectedProfile.primaryAdmin?.email ?? 'None'}
+                        {selectedProfile.primaryAdmin?.loginId ||
+                          selectedProfile.primaryAdmin?.email ||
+                          'None'}
                       </span>
                     </p>
                     <div className="flex flex-col sm:flex-row gap-2">
@@ -1103,7 +1449,7 @@ export default function OrganizationsView() {
                         onChange={(e) => setMakePrimaryAdmin(e.target.checked)}
                         className="w-4 h-4 rounded border-slate-300"
                       />
-                      <span>Set as primary Organization Admin</span>
+                      <span>Set as primary Team Admin</span>
                     </label>
                   </form>
                 </div>
@@ -1133,14 +1479,14 @@ export default function OrganizationsView() {
                         >
                           <div className="min-w-0">
                             <p className="font-medium text-slate-900 truncate">
-                              {m.email}
+                              {m.loginId || m.email}
                             </p>
                             <p className="text-slate-500 truncate">
-                              {m.displayName || 'No display name'}
+                              {m.displayName || m.email}
                             </p>
                           </div>
-                          <span className="font-mono text-slate-700 shrink-0">
-                            {m.memberRole}
+                          <span className="text-slate-700 font-medium shrink-0">
+                            {m.memberRole === 'org_admin' ? 'Team Admin' : 'User'}
                             {m.isPrimaryAdmin ? ' (primary)' : ''}
                           </span>
                         </li>
@@ -1191,6 +1537,96 @@ export default function OrganizationsView() {
           )}
         </section>
       ) : null}
+
+      {/* Centralized Registration Notification Engine Audit & Delivery Control */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Registration Notification Engine
+            </h2>
+            <p className="text-xs text-slate-600">
+              Audited onboarding, activation, first login, and password change lifecycle events.
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 text-xs font-mono font-semibold rounded border ${
+              emailProviderConfigured
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            {emailProviderConfigured
+              ? 'Email Provider Configured'
+              : 'Email Provider Configuration Required'}
+          </span>
+        </div>
+
+        {notifications.length === 0 ? (
+          <p className="p-5 text-xs text-slate-600">
+            No registration notifications recorded yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 font-medium text-slate-600">
+                  <th className="py-2.5 px-4">Event / Recipient</th>
+                  <th className="py-2.5 px-4">Assigned UID</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4">Diagnostic</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {notifications.slice(0, 20).map((n) => (
+                  <tr key={n.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-4">
+                      <p className="font-semibold text-slate-900">
+                        {n.eventType}
+                      </p>
+                      <p className="text-slate-500">{n.recipientEmail}</p>
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-slate-800">
+                      {n.assignedUid ?? '—'}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono font-semibold">
+                      <span
+                        className={
+                          n.status === 'SENT' || n.status === 'COMPLETED'
+                            ? 'text-emerald-700'
+                            : n.status === 'FAILED' || n.status === 'EXPIRED'
+                              ? 'text-red-700'
+                              : 'text-amber-700'
+                        }
+                      >
+                        {n.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-slate-600 max-w-xs truncate">
+                      {n.errorMessage ?? n.providerMessageId ?? n.providerCode ?? '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-right">
+                      {n.status === 'FAILED' || n.status === 'EXPIRED' ? (
+                        <button
+                          type="button"
+                          disabled={resendingId === n.id}
+                          onClick={() => void handleResendNotification(n.id)}
+                          className="min-h-[32px] px-2.5 py-1 text-xs font-medium text-blue-700 border border-blue-200 rounded-md hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          {resendingId === n.id ? 'Retrying...' : 'Resend'}
+                        </button>
+                      ) : (
+                        <span className="text-slate-400">#{n.attemptCount}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -229,6 +229,7 @@ export type CollectSyncState =
   | 'SYNCING'
   | 'SYNCED'
   | 'FAILED'
+  | 'REQUIRES_REVIEW'
   | 'CONFLICT';
 
 export type CollectRecordApprovalState =
@@ -286,6 +287,9 @@ export interface CollectSyncLogRecord {
   readonly recordId: string | null;
   readonly clientSubmissionId: string;
   readonly idempotencyKey: string;
+  readonly operationId?: string | null;
+  readonly operationType?: string | null;
+  readonly payloadRef?: string | null;
   readonly attemptNumber: number;
   readonly outcome:
     | 'SYNCED'

@@ -20,6 +20,7 @@ import {
   AuthenticationError,
   AuthorizationError,
   NotFoundError,
+  PasswordChangeRequiredError,
   ValidationError,
 } from '../errors/AppError.ts';
 import { createLogger } from '../logging/logger.ts';
@@ -95,6 +96,16 @@ export async function requireAuth(
 
     req.authToken = token;
     req.principal = principal;
+
+    const fullPath = `${req.baseUrl ?? ''}${req.path ?? ''}`;
+    const isAuthLifecycleRoute =
+      fullPath.includes('/auth/') ||
+      fullPath.endsWith('/health') ||
+      fullPath.endsWith('/meta');
+
+    if (principal.mustChangePassword && !isAuthLifecycleRoute) {
+      throw new PasswordChangeRequiredError();
+    }
 
     next();
   } catch (err) {

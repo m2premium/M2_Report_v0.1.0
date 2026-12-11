@@ -13,10 +13,22 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import type {
+  AnalysisChartConfig,
+  AnalysisExecutionResult,
+  AnalysisFilterConfig,
+  AnalysisPivotConfig,
+  AnalysisStatisticalSummary,
+} from '../shared/types/analysis.ts';
+import type {
   CollectAttachmentRef,
   CollectConflictDetails,
   CollectFormSchema,
 } from '../shared/types/collect.ts';
+import type {
+  ReportExecutionResult,
+  ReportFilterInput,
+  ReportSummaryMetric,
+} from '../shared/types/reporting.ts';
 import type {
   NameMatchConfig,
   PdfFormattingOptions,
@@ -30,16 +42,20 @@ export const users = pgTable(
   {
     id: serial('id').primaryKey(),
     uid: text('uid').notNull().unique(),
+    loginId: text('login_id'),
+    assignedUid: text('assigned_uid'),
     email: text('email').notNull(),
     displayName: text('display_name'),
     platformRole: text('platform_role').notNull().default('org_user'), // super_admin | org_admin | org_user
-    accountStatus: text('account_status').notNull().default('active'), // active | locked | suspended | disabled
+    accountStatus: text('account_status').notNull().default('active'), // active | invited | pending_activation | locked | suspended | disabled
     lastLoginAt: timestamp('last_login_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('users_email_unique_idx').on(table.email),
+    uniqueIndex('users_login_id_unique_idx').on(table.loginId),
+    uniqueIndex('users_assigned_uid_unique_idx').on(table.assignedUid),
     index('users_email_idx').on(table.email),
   ],
 );
@@ -49,6 +65,9 @@ export const organizations = pgTable(
   {
     id: serial('id').primaryKey(),
     code: text('code').notNull(),
+    orgPrefix: text('org_prefix'),
+    orgUid: text('org_uid'),
+    uidNextSerial: integer('uid_next_serial').notNull().default(1),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     contactEmail: text('contact_email'),
@@ -71,6 +90,7 @@ export const organizations = pgTable(
   },
   (table) => [
     uniqueIndex('organizations_code_idx').on(table.code),
+    uniqueIndex('organizations_org_uid_idx').on(table.orgUid),
     uniqueIndex('organizations_slug_idx').on(table.slug),
     index('organizations_status_idx').on(table.status),
     index('organizations_country_idx').on(table.country),
@@ -89,6 +109,8 @@ export const userCredentials = pgTable('user_credentials', {
   failedAttempts: integer('failed_attempts').notNull().default(0),
   lockedUntil: timestamp('locked_until'),
   lastFailedAt: timestamp('last_failed_at'),
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
+  tempPasswordExpiresAt: timestamp('temp_password_expires_at'),
   passwordChangedAt: timestamp('password_changed_at').defaultNow().notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -260,13 +282,35 @@ export const backgroundJobs = pgTable(
   'background_jobs',
   {
     id: serial('id').primaryKey(),
+    jobCode: text('job_code'),
     organizationId: integer('organization_id').references(
       () => organizations.id,
       { onDelete: 'cascade' },
     ),
     moduleId: text('module_id').notNull(),
     jobType: text('job_type').notNull(),
-    status: text('status').notNull().default('queued'),
+    status: text('status').notNull().default('QUEUED'),
+    idempotencyKey: text('idempotency_key'),
+    priority: integer('priority').notNull().default(5),
+    progressPercent: integer('progress_percent').notNull().default(0),
+    progressMessage: text('progress_message'),
+    processedItems: integer('processed_items').notNull().default(0),
+    totalItems: integer('total_items').notNull().default(0),
+    retryCount: integer('retry_count').notNull().default(0),
+    maxRetries: integer('max_retries').notNull().default(3),
+    nextAttemptAt: timestamp('next_attempt_at').defaultNow().notNull(),
+    lockedAt: timestamp('locked_at'),
+    startedAt: timestamp('started_at'),
+    completedAt: timestamp('completed_at'),
+    cancelledAt: timestamp('cancelled_at'),
+    cancellationRequested: boolean('cancellation_requested')
+      .notNull()
+      .default(false),
+    errorMessage: text('error_message'),
+    resultRefType: text('result_ref_type'),
+    resultRefId: text('result_ref_id'),
+    outputFileId: integer('output_file_id'),
+    resultSummary: jsonb('result_summary').$type<Record<string, unknown>>(),
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
     createdByUserId: integer('created_by_user_id')
       .references(() => users.id, { onDelete: 'cascade' })
@@ -278,6 +322,17 @@ export const backgroundJobs = pgTable(
     index('background_jobs_org_status_idx').on(
       table.organizationId,
       table.status,
+    ),
+    index('background_jobs_queue_idx').on(
+      table.status,
+      table.nextAttemptAt,
+      table.priority,
+    ),
+    index('background_jobs_code_idx').on(table.jobCode),
+    index('background_jobs_idempotency_idx').on(
+      table.organizationId,
+      table.jobType,
+      table.idempotencyKey,
     ),
   ],
 );
@@ -539,6 +594,7 @@ export const userInvitations = pgTable(
       .notNull()
       .default([]),
     tokenHash: text('token_hash').notNull(),
+    assignedUid: text('assigned_uid'),
     status: text('status').notNull().default('PENDING'), // PENDING | ACCEPTED | EXPIRED | REVOKED
     invitedByUserId: integer('invited_by_user_id').references(() => users.id, {
       onDelete: 'set null',
@@ -549,6 +605,8 @@ export const userInvitations = pgTable(
     expiresAt: timestamp('expires_at').notNull(),
     acceptedAt: timestamp('accepted_at'),
     revokedAt: timestamp('revoked_at'),
+    lastSentAt: timestamp('last_sent_at'),
+    resendCount: integer('resend_count').notNull().default(0),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -2257,6 +2315,9 @@ export const collectSyncLogs = pgTable(
     }),
     clientSubmissionId: text('client_submission_id').notNull(),
     idempotencyKey: text('idempotency_key').notNull(),
+    operationId: text('operation_id'),
+    operationType: text('operation_type'),
+    payloadRef: text('payload_ref'),
     attemptNumber: integer('attempt_number').notNull().default(1),
     outcome: text('outcome').notNull(), // SYNCED | DEDUPLICATED | CONFLICT | VALIDATION_FAILED | ATTACHMENT_PENDING | FAILED
     conflictReason: text('conflict_reason'),
@@ -2339,6 +2400,384 @@ export const collectRepeatEntriesRelations = relations(
     record: one(collectRecords, {
       fields: [collectRepeatEntries.recordId],
       references: [collectRecords.id],
+    }),
+  }),
+);
+
+// --- Registration Notification & Geo-Biometric Security Tables ---
+
+export const registrationNotifications = pgTable(
+  'registration_notifications',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    userId: integer('user_id').references(() => users.id, {
+      onDelete: 'cascade',
+    }),
+    invitationId: integer('invitation_id').references(
+      () => userInvitations.id,
+      { onDelete: 'cascade' },
+    ),
+    eventType: text('event_type').notNull(), // org.registered | company_admin.created | user.created | account.activated | login.first_succeeded | password.changed_after_initial | activation.failed_or_expired
+    recipientEmail: text('recipient_email').notNull(),
+    subject: text('subject').notNull(),
+    assignedUid: text('assigned_uid'),
+    status: text('status').notNull().default('PENDING'), // PENDING | PROCESSING | SENT | FAILED | EXPIRED | COMPLETED
+    providerCode: text('provider_code'),
+    providerMessageId: text('provider_message_id'),
+    errorMessage: text('error_message'),
+    attemptCount: integer('attempt_count').notNull().default(1),
+    metadata: jsonb('metadata')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    processedAt: timestamp('processed_at'),
+    completedAt: timestamp('completed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('reg_notif_org_created_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+    index('reg_notif_status_created_idx').on(table.status, table.createdAt),
+    index('reg_notif_user_idx').on(table.userId),
+    index('reg_notif_invite_idx').on(table.invitationId),
+  ],
+);
+
+export const userVerificationRecords = pgTable(
+  'user_verification_records',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    faceCaptureReference: text('face_capture_reference'),
+    faceCaptureEncryptedPayload: text('face_capture_encrypted_payload'),
+    faceCaptureStatus: text('face_capture_status')
+      .notNull()
+      .default('NOT_CAPTURED'), // NOT_CAPTURED | FACE_CAPTURE_ONLY
+    gpsLatitudeEncrypted: text('gps_latitude_encrypted'),
+    gpsLongitudeEncrypted: text('gps_longitude_encrypted'),
+    gpsAccuracyMeters: doublePrecision('gps_accuracy_meters'),
+    gpsCaptureTimestamp: timestamp('gps_capture_timestamp'),
+    consentGranted: boolean('consent_granted').notNull().default(false),
+    consentTimestamp: timestamp('consent_timestamp'),
+    verificationStatus: text('verification_status')
+      .notNull()
+      .default('NOT_VERIFIED'), // NOT_VERIFIED
+    retentionExpiresAt: timestamp('retention_expires_at'),
+    deletedAt: timestamp('deleted_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('user_verification_org_user_idx').on(
+      table.organizationId,
+      table.userId,
+    ),
+    index('user_verification_user_idx').on(table.userId),
+    index('user_verification_retention_idx').on(table.retentionExpiresAt),
+  ],
+);
+
+// --- Module 009: M2 Analysis Engine Tables ---
+
+export const savedAnalyses = pgTable(
+  'saved_analyses',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    title: text('title').notNull(),
+    description: text('description'),
+    scope: text('scope').notNull().default('private'), // private | organization
+    datasetSourceType: text('dataset_source_type').notNull(), // collect_form | approved_submissions | validation_job | stored_excel | stored_csv | saved_analysis
+    datasetRefId: text('dataset_ref_id').notNull(),
+    datasetName: text('dataset_name').notNull(),
+    datasetVersion: text('dataset_version').notNull(),
+    pivotConfig: jsonb('pivot_config').$type<AnalysisPivotConfig>().notNull(),
+    filterConfig: jsonb('filter_config').$type<AnalysisFilterConfig>().notNull(),
+    chartConfig: jsonb('chart_config').$type<AnalysisChartConfig>().notNull(),
+    lastSummary: jsonb('last_summary').$type<AnalysisStatisticalSummary | null>(),
+    approvalStatus: text('approval_status').notNull().default('DRAFT'), // DRAFT | APPROVED
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedAt: timestamp('approved_at'),
+    lastRunAt: timestamp('last_run_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('saved_analyses_org_updated_idx').on(
+      table.organizationId,
+      table.updatedAt,
+    ),
+    index('saved_analyses_org_creator_idx').on(
+      table.organizationId,
+      table.createdByUserId,
+    ),
+    index('saved_analyses_org_scope_idx').on(table.organizationId, table.scope),
+  ],
+);
+
+export const analysisRuns = pgTable(
+  'analysis_runs',
+  {
+    id: serial('id').primaryKey(),
+    runCode: text('run_code').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    savedAnalysisId: integer('saved_analysis_id').references(
+      () => savedAnalyses.id,
+      { onDelete: 'set null' },
+    ),
+    requestedByUserId: integer('requested_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    datasetSourceType: text('dataset_source_type').notNull(),
+    datasetRefId: text('dataset_ref_id').notNull(),
+    datasetVersion: text('dataset_version').notNull(),
+    cacheKey: text('cache_key').notNull(),
+    status: text('status').notNull().default('COMPLETED'), // QUEUED | RUNNING | COMPLETED | FAILED
+    totalSourceRows: integer('total_source_rows').notNull().default(0),
+    filteredRows: integer('filtered_rows').notNull().default(0),
+    resultRowsCount: integer('result_rows_count').notNull().default(0),
+    executionMs: integer('execution_ms').notNull().default(0),
+    configSnapshot: jsonb('config_snapshot')
+      .$type<{
+        pivotConfig: AnalysisPivotConfig;
+        filterConfig: AnalysisFilterConfig;
+        chartConfig: AnalysisChartConfig;
+      }>()
+      .notNull(),
+    resultSnapshot: jsonb('result_snapshot').$type<AnalysisExecutionResult | null>(),
+    errorMessage: text('error_message'),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    completedAt: timestamp('completed_at'),
+  },
+  (table) => [
+    uniqueIndex('analysis_runs_code_idx').on(table.runCode),
+    index('analysis_runs_org_created_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+    index('analysis_runs_cache_idx').on(
+      table.organizationId,
+      table.cacheKey,
+      table.status,
+      table.expiresAt,
+    ),
+    index('analysis_runs_saved_idx').on(table.savedAnalysisId),
+  ],
+);
+
+export const savedAnalysesRelations = relations(savedAnalyses, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [savedAnalyses.organizationId],
+    references: [organizations.id],
+  }),
+  createdBy: one(users, {
+    fields: [savedAnalyses.createdByUserId],
+    references: [users.id],
+  }),
+  runs: many(analysisRuns),
+}));
+
+export const analysisRunsRelations = relations(analysisRuns, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [analysisRuns.organizationId],
+    references: [organizations.id],
+  }),
+  savedAnalysis: one(savedAnalyses, {
+    fields: [analysisRuns.savedAnalysisId],
+    references: [savedAnalyses.id],
+  }),
+  requestedBy: one(users, {
+    fields: [analysisRuns.requestedByUserId],
+    references: [users.id],
+  }),
+}));
+
+// --- Module 010: Dashboard & Reporting Engine Tables ---
+
+export const savedReports = pgTable(
+  'saved_reports',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    scope: text('scope').notNull().default('private'), // platform | organization | private
+    title: text('title').notNull(),
+    description: text('description'),
+    reportCategory: text('report_category').notNull(),
+    filters: jsonb('filters')
+      .$type<Omit<ReportFilterInput, 'page' | 'pageSize' | 'asyncBackground' | 'savedReportId'>>()
+      .notNull(),
+    lastSummary: jsonb('last_summary')
+      .$type<ReportSummaryMetric[]>()
+      .notNull()
+      .default([]),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('saved_reports_org_updated_idx').on(
+      table.organizationId,
+      table.updatedAt,
+    ),
+    index('saved_reports_creator_idx').on(
+      table.createdByUserId,
+      table.updatedAt,
+    ),
+    index('saved_reports_scope_cat_idx').on(table.scope, table.reportCategory),
+  ],
+);
+
+export const reportRuns = pgTable(
+  'report_runs',
+  {
+    id: serial('id').primaryKey(),
+    runCode: text('run_code').notNull(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    savedReportId: integer('saved_report_id').references(
+      () => savedReports.id,
+      { onDelete: 'set null' },
+    ),
+    requestedByUserId: integer('requested_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    actorScope: text('actor_scope').notNull(), // platform | org_all | user_<id>
+    reportCategory: text('report_category').notNull(),
+    cacheKey: text('cache_key').notNull(),
+    filtersSnapshot: jsonb('filters_snapshot')
+      .$type<ReportFilterInput>()
+      .notNull(),
+    status: text('status').notNull().default('COMPLETED'), // QUEUED | RUNNING | COMPLETED | FAILED
+    rowCount: integer('row_count').notNull().default(0),
+    executionMs: integer('execution_ms').notNull().default(0),
+    resultSnapshot: jsonb('result_snapshot').$type<ReportExecutionResult | null>(),
+    errorMessage: text('error_message'),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    completedAt: timestamp('completed_at'),
+  },
+  (table) => [
+    uniqueIndex('report_runs_code_idx').on(table.runCode),
+    index('report_runs_org_created_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+    index('report_runs_req_created_idx').on(
+      table.requestedByUserId,
+      table.createdAt,
+    ),
+    index('report_runs_cache_idx').on(
+      table.actorScope,
+      table.cacheKey,
+      table.status,
+      table.expiresAt,
+    ),
+  ],
+);
+
+export const savedReportsRelations = relations(savedReports, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [savedReports.organizationId],
+    references: [organizations.id],
+  }),
+  createdBy: one(users, {
+    fields: [savedReports.createdByUserId],
+    references: [users.id],
+  }),
+  runs: many(reportRuns),
+}));
+
+export const reportRunsRelations = relations(reportRuns, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [reportRuns.organizationId],
+    references: [organizations.id],
+  }),
+  savedAnalysis: one(savedReports, {
+    fields: [reportRuns.savedReportId],
+    references: [savedReports.id],
+  }),
+  requestedBy: one(users, {
+    fields: [reportRuns.requestedByUserId],
+    references: [users.id],
+  }),
+}));
+
+// --- Personnel Credentials & Protected Bank Details ---
+
+export const personnelProfiles = pgTable(
+  'personnel_profiles',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    primaryPhone: text('primary_phone'),
+    departmentTeam: text('department_team'),
+    address: text('address'),
+    dateOfBirth: text('date_of_birth'),
+    gender: text('gender'),
+    qualifications: text('qualifications'),
+    emergencyContactName: text('emergency_contact_name'),
+    emergencyContactPhone: text('emergency_contact_phone'),
+    bio: text('bio'),
+    avatarDataUrl: text('avatar_data_url'),
+    bankName: text('bank_name'),
+    bankCode: text('bank_code'),
+    bankAccountName: text('bank_account_name'),
+    bankAccountNumberEncrypted: text('bank_account_number_encrypted'),
+    bankAccountLast4: text('bank_account_last4'),
+    bankUpdatedAt: timestamp('bank_updated_at'),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('personnel_profiles_user_unique_idx').on(table.userId),
+    index('personnel_profiles_dept_idx').on(table.departmentTeam),
+  ],
+);
+
+export const personnelProfilesRelations = relations(
+  personnelProfiles,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [personnelProfiles.userId],
+      references: [users.id],
+    }),
+    updatedBy: one(users, {
+      fields: [personnelProfiles.updatedByUserId],
+      references: [users.id],
     }),
   }),
 );

@@ -92,6 +92,7 @@ const CreateExportSchema = z.object({
     'm2-validation',
     'm2-collect',
     'm2-analysis',
+    'm2-reporting',
   ]),
   resourceType: z.enum([
     'approved_submissions',
@@ -101,6 +102,8 @@ const CreateExportSchema = z.object({
     'collect_records',
     'collect_form_records',
     'analysis_summaries',
+    'analysis_pivot_report',
+    'unified_report',
   ]),
   format: z.enum(['xlsx', 'csv', 'pdf']),
   title: z.string().trim().min(3).max(140),

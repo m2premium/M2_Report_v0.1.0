@@ -19,11 +19,175 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .m2-tilt-surface {
+    transform-style: preserve-3d;
+    transform-origin: center center;
+    will-change: transform;
+    touch-action: manipulation;
+  }
+
+  .m2-tactile-btn {
+    transform-origin: center center;
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .m2-tactile-btn:hover {
+    transform: perspective(600px) rotateX(4deg) scale(1.015);
+  }
+
+  .m2-tactile-btn:active {
+    transform: perspective(600px) rotateX(-6deg) scale(0.97);
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       animation-duration: 0.01ms !important;
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
     }
+
+    .m2-tactile-btn:hover,
+    .m2-tactile-btn:active {
+      transform: none;
+    }
+  }
+}
+
+/* Role-based border & shadow themes for authenticated workspace */
+[data-role-theme="super_admin"] {
+  --role-border: #2563eb;
+  --role-border-strong: #1d4ed8;
+  --role-shadow: 0 8px 22px -6px rgba(29, 78, 216, 0.30), 0 3px 8px -2px rgba(37, 99, 235, 0.18);
+  --role-btn-shadow: 0 6px 16px -4px rgba(29, 78, 216, 0.36), 0 2px 6px -2px rgba(37, 99, 235, 0.22);
+  --role-btn-shadow-hover: 0 10px 22px -4px rgba(29, 78, 216, 0.48), 0 4px 10px -2px rgba(37, 99, 235, 0.28);
+  --role-primary-bg: #1d4ed8;
+  --role-primary-hover: #1e40af;
+  --role-soft-bg: #eff6ff;
+  --role-soft-bg-hover: #dbeafe;
+  --role-soft-text: #1e40af;
+  --role-ring: #1d4ed8;
+}
+
+[data-role-theme="org_admin"] {
+  --role-border: #9333ea;
+  --role-border-strong: #7e22ce;
+  --role-shadow: 0 8px 22px -6px rgba(126, 34, 206, 0.30), 0 3px 8px -2px rgba(147, 51, 234, 0.18);
+  --role-btn-shadow: 0 6px 16px -4px rgba(126, 34, 206, 0.36), 0 2px 6px -2px rgba(147, 51, 234, 0.22);
+  --role-btn-shadow-hover: 0 10px 22px -4px rgba(126, 34, 206, 0.48), 0 4px 10px -2px rgba(147, 51, 234, 0.28);
+  --role-primary-bg: #7e22ce;
+  --role-primary-hover: #6b21a8;
+  --role-soft-bg: #faf5ff;
+  --role-soft-bg-hover: #f3e8ff;
+  --role-soft-text: #6b21a8;
+  --role-ring: #7e22ce;
+}
+
+[data-role-theme="org_user"] {
+  --role-border: #d97706;
+  --role-border-strong: #b45309;
+  --role-shadow: 0 8px 22px -6px rgba(217, 119, 6, 0.34), 0 3px 8px -2px rgba(245, 158, 11, 0.20);
+  --role-btn-shadow: 0 6px 16px -4px rgba(217, 119, 6, 0.38), 0 2px 6px -2px rgba(245, 158, 11, 0.24);
+  --role-btn-shadow-hover: 0 10px 22px -4px rgba(217, 119, 6, 0.50), 0 4px 10px -2px rgba(245, 158, 11, 0.32);
+  --role-primary-bg: #b45309;
+  --role-primary-hover: #92400e;
+  --role-soft-bg: #fffbeb;
+  --role-soft-bg-hover: #fef3c7;
+  --role-soft-text: #92400e;
+  --role-ring: #b45309;
+}
+
+[data-role-theme] [data-role-header] {
+  border-bottom: 3px solid var(--role-border);
+  box-shadow: var(--role-shadow);
+}
+
+[data-role-theme] [data-role-sidebar] {
+  border-right: 3px solid var(--role-border);
+  box-shadow: var(--role-shadow);
+}
+
+[data-role-theme] :is(.bg-white, .bg-slate-50):is(.rounded-xl, .rounded-2xl):is([class*="border"]):not([class*="border-red-"]):not([class*="border-emerald-"]) {
+  border-width: 2px;
+  border-style: solid;
+  border-color: var(--role-border);
+  box-shadow: var(--role-shadow);
+}
+
+[data-role-theme] button:is(
+  [class*="rounded-lg"],
+  [class*="rounded-xl"],
+  [class*="rounded-md"],
+  [class*="rounded-full"],
+  [class~="rounded"],
+  [class*="border"]
+):not([data-role-plain]) {
+  border-width: 2px;
+  border-style: solid;
+  border-color: var(--role-border);
+  box-shadow: var(--role-btn-shadow);
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+[data-role-theme] button:is(
+  [class*="rounded-lg"],
+  [class*="rounded-xl"],
+  [class*="rounded-md"],
+  [class*="rounded-full"],
+  [class~="rounded"],
+  [class*="border"]
+):not([data-role-plain]):not(:disabled):hover {
+  border-color: var(--role-border-strong);
+  box-shadow: var(--role-btn-shadow-hover);
+}
+
+[data-role-theme] button:is(
+  [class*="rounded-lg"],
+  [class*="rounded-xl"],
+  [class*="rounded-md"],
+  [class*="rounded-full"],
+  [class~="rounded"],
+  [class*="border"]
+):not([data-role-plain]):not(:disabled):active {
+  transform: scale(0.985);
+}
+
+[data-role-theme] button:is([class*="bg-blue-700"], [class*="bg-blue-600"]) {
+  background-color: var(--role-primary-bg);
+  border-color: var(--role-border-strong);
+  color: #ffffff;
+}
+
+[data-role-theme] button:is([class*="bg-blue-700"], [class*="bg-blue-600"]):not(:disabled):hover {
+  background-color: var(--role-primary-hover);
+}
+
+[data-role-theme] button[class*="bg-blue-50"],
+[data-role-theme] button[data-role-nav-active="true"] {
+  background-color: var(--role-soft-bg);
+  color: var(--role-soft-text);
+  border-color: var(--role-border);
+}
+
+[data-role-theme] button:is([class*="text-blue-700"], [class*="text-blue-800"]):not([class*="bg-blue-700"]):not([class*="bg-blue-600"]) {
+  color: var(--role-soft-text);
+}
+
+[data-role-theme] button:is([class*="text-blue-700"], [class*="text-blue-800"]):not([class*="bg-blue-700"]):not([class*="bg-blue-600"]):not(:disabled):hover {
+  background-color: var(--role-soft-bg-hover);
+  color: var(--role-soft-text);
+}
+
+[data-role-theme] :is(button, a, input, select, textarea):focus-visible {
+  outline-color: var(--role-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-role-theme] button:not(:disabled):active {
+    transform: none;
   }
 }

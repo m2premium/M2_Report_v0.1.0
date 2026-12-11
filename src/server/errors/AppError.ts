@@ -82,6 +82,14 @@ export class SubscriptionRequiredError extends AppError {
   }
 }
 
+export class PasswordChangeRequiredError extends AppError {
+  constructor(
+    message = 'You must change your temporary password before accessing workspace features.',
+  ) {
+    super(message, 403, 'PASSWORD_CHANGE_REQUIRED');
+  }
+}
+
 export class PaymentVerificationError extends AppError {
   constructor(message = 'Payment verification failed.') {
     super(message, 400, 'PAYMENT_VERIFICATION_FAILED');

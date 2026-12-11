@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNull, ne, or } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   auditEvents,
@@ -41,6 +41,14 @@ function normalizeStatus(value: string): AccountStatus {
   return 'active';
 }
 
+export function normalizeLoginId(value?: string | null): string | null {
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export async function hasSuperAdminCredential(): Promise<boolean> {
   try {
     const rows = await db
@@ -58,11 +66,13 @@ export async function hasSuperAdminCredential(): Promise<boolean> {
 
 export async function bootstrapSuperAdminAccount(input: {
   email: string;
+  loginId?: string | null;
   displayName: string | null;
   passwordHash: string;
 }) {
   try {
     const normalizedEmail = input.email.trim().toLowerCase();
+    const normalizedLoginId = normalizeLoginId(input.loginId);
 
     return await db.transaction(async (tx) => {
       const existingAdmins = await tx
@@ -87,6 +97,7 @@ export async function bootstrapSuperAdminAccount(input: {
         const updated = await tx
           .update(users)
           .set({
+            loginId: normalizedLoginId ?? userRow.loginId,
             displayName: input.displayName ?? userRow.displayName,
             platformRole: 'super_admin',
             accountStatus: 'active',
@@ -100,6 +111,7 @@ export async function bootstrapSuperAdminAccount(input: {
           .insert(users)
           .values({
             uid: `local_${crypto.randomUUID()}`,
+            loginId: normalizedLoginId,
             email: normalizedEmail,
             displayName: input.displayName,
             platformRole: 'super_admin',
@@ -131,6 +143,7 @@ export async function bootstrapSuperAdminAccount(input: {
       return {
         id: userRow.id,
         uid: userRow.uid,
+        loginId: userRow.loginId,
         email: userRow.email,
         displayName: userRow.displayName,
         platformRole: normalizeRole(userRow.platformRole),
@@ -149,17 +162,20 @@ export async function bootstrapSuperAdminAccount(input: {
 
 export async function createLocalUserWithCredentials(input: {
   email: string;
+  loginId?: string | null;
   displayName: string | null;
   platformRole: PlatformRole;
   passwordHash: string;
 }) {
   try {
     const normalizedEmail = input.email.trim().toLowerCase();
+    const normalizedLoginId = normalizeLoginId(input.loginId);
     return await db.transaction(async (tx) => {
       const inserted = await tx
         .insert(users)
         .values({
           uid: `local_${crypto.randomUUID()}`,
+          loginId: normalizedLoginId,
           email: normalizedEmail,
           displayName: input.displayName,
           platformRole: input.platformRole,
@@ -178,6 +194,7 @@ export async function createLocalUserWithCredentials(input: {
       return {
         id: userRow.id,
         uid: userRow.uid,
+        loginId: userRow.loginId,
         email: userRow.email,
         displayName: userRow.displayName,
         platformRole: normalizeRole(userRow.platformRole),
@@ -189,9 +206,14 @@ export async function createLocalUserWithCredentials(input: {
   }
 }
 
-export async function findUserWithCredentialsByEmail(email: string) {
+export async function findUserWithCredentialsByIdentifier(identifier: string) {
   try {
-    const normalizedEmail = email.trim().toLowerCase();
+    const trimmed = identifier.trim();
+    const normalizedLower = trimmed.toLowerCase();
+    const normalizedUpper = trimmed.toUpperCase();
+    if (!normalizedLower) {
+      return null;
+    }
     const rows = await db
       .select({
         user: users,
@@ -199,7 +221,13 @@ export async function findUserWithCredentialsByEmail(email: string) {
       })
       .from(users)
       .leftJoin(userCredentials, eq(userCredentials.userId, users.id))
-      .where(eq(users.email, normalizedEmail))
+      .where(
+        or(
+          eq(users.loginId, normalizedLower),
+          eq(users.email, normalizedLower),
+          eq(users.assignedUid, normalizedUpper),
+        ),
+      )
       .limit(1);
 
     if (rows.length === 0) {
@@ -211,10 +239,13 @@ export async function findUserWithCredentialsByEmail(email: string) {
       user: {
         id: user.id,
         uid: user.uid,
+        loginId: user.loginId,
+        assignedUid: user.assignedUid ?? null,
         email: user.email,
         displayName: user.displayName,
         platformRole: normalizeRole(user.platformRole),
         accountStatus: normalizeStatus(user.accountStatus),
+        lastLoginAt: user.lastLoginAt,
       },
       credential: credential
         ? {
@@ -222,12 +253,63 @@ export async function findUserWithCredentialsByEmail(email: string) {
             passwordHash: credential.passwordHash,
             failedAttempts: credential.failedAttempts,
             lockedUntil: credential.lockedUntil,
+            mustChangePassword: credential.mustChangePassword,
+            tempPasswordExpiresAt: credential.tempPasswordExpiresAt,
           }
         : null,
     };
   } catch (error) {
     throw new Error('Failed to look up user credentials.', { cause: error });
   }
+}
+
+export async function findUserWithCredentialsById(userId: number) {
+  try {
+    const rows = await db
+      .select({
+        user: users,
+        credential: userCredentials,
+      })
+      .from(users)
+      .leftJoin(userCredentials, eq(userCredentials.userId, users.id))
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (rows.length === 0) {
+      return null;
+    }
+
+    const { user, credential } = rows[0];
+    return {
+      user: {
+        id: user.id,
+        uid: user.uid,
+        loginId: user.loginId,
+        assignedUid: user.assignedUid ?? null,
+        email: user.email,
+        displayName: user.displayName,
+        platformRole: normalizeRole(user.platformRole),
+        accountStatus: normalizeStatus(user.accountStatus),
+        lastLoginAt: user.lastLoginAt,
+      },
+      credential: credential
+        ? {
+            id: credential.id,
+            passwordHash: credential.passwordHash,
+            failedAttempts: credential.failedAttempts,
+            lockedUntil: credential.lockedUntil,
+            mustChangePassword: credential.mustChangePassword,
+            tempPasswordExpiresAt: credential.tempPasswordExpiresAt,
+          }
+        : null,
+    };
+  } catch (error) {
+    throw new Error('Failed to look up user credentials.', { cause: error });
+  }
+}
+
+export async function findUserWithCredentialsByEmail(email: string) {
+  return findUserWithCredentialsByIdentifier(email);
 }
 
 export async function recordFailedLoginAttempt(input: {
@@ -343,9 +425,11 @@ export async function findSessionWithUserByTokenHash(tokenHash: string) {
       .select({
         session: authSessions,
         user: users,
+        credentialMustChange: userCredentials.mustChangePassword,
       })
       .from(authSessions)
       .innerJoin(users, eq(authSessions.userId, users.id))
+      .leftJoin(userCredentials, eq(userCredentials.userId, users.id))
       .where(eq(authSessions.tokenHash, tokenHash))
       .limit(1);
 
@@ -353,16 +437,19 @@ export async function findSessionWithUserByTokenHash(tokenHash: string) {
       return null;
     }
 
-    const { session, user } = rows[0];
+    const { session, user, credentialMustChange } = rows[0];
     return {
       session,
       user: {
         id: user.id,
         uid: user.uid,
+        loginId: user.loginId,
+        assignedUid: user.assignedUid ?? null,
         email: user.email,
         displayName: user.displayName,
         platformRole: normalizeRole(user.platformRole),
         accountStatus: normalizeStatus(user.accountStatus),
+        mustChangePassword: Boolean(credentialMustChange),
       },
     };
   } catch (error) {
@@ -538,6 +625,8 @@ export async function consumePasswordResetTokenRecord(input: {
           algorithm: 'scrypt',
           failedAttempts: 0,
           lockedUntil: null,
+          mustChangePassword: false,
+          tempPasswordExpiresAt: null,
           passwordChangedAt: now,
         })
         .onConflictDoUpdate({
@@ -546,6 +635,8 @@ export async function consumePasswordResetTokenRecord(input: {
             passwordHash: input.newPasswordHash,
             failedAttempts: 0,
             lockedUntil: null,
+            mustChangePassword: false,
+            tempPasswordExpiresAt: null,
             passwordChangedAt: now,
             updatedAt: now,
           },
@@ -569,6 +660,66 @@ export async function consumePasswordResetTokenRecord(input: {
     });
   } catch (error) {
     throw new Error('Failed to complete password reset.', { cause: error });
+  }
+}
+
+export async function updateUserPasswordClearTempFlag(input: {
+  userId: number;
+  newPasswordHash: string;
+  preserveSessionId?: string;
+}): Promise<{ revokedOtherSessions: number }> {
+  try {
+    const now = new Date();
+    return await db.transaction(async (tx) => {
+      await tx
+        .insert(userCredentials)
+        .values({
+          userId: input.userId,
+          passwordHash: input.newPasswordHash,
+          algorithm: 'scrypt',
+          failedAttempts: 0,
+          lockedUntil: null,
+          mustChangePassword: false,
+          tempPasswordExpiresAt: null,
+          passwordChangedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: userCredentials.userId,
+          set: {
+            passwordHash: input.newPasswordHash,
+            failedAttempts: 0,
+            lockedUntil: null,
+            mustChangePassword: false,
+            tempPasswordExpiresAt: null,
+            passwordChangedAt: now,
+            updatedAt: now,
+          },
+        });
+
+      const sessionCond = input.preserveSessionId
+        ? and(
+            eq(authSessions.userId, input.userId),
+            isNull(authSessions.revokedAt),
+            ne(authSessions.sessionId, input.preserveSessionId),
+          )
+        : and(
+            eq(authSessions.userId, input.userId),
+            isNull(authSessions.revokedAt),
+          );
+
+      const revoked = await tx
+        .update(authSessions)
+        .set({
+          revokedAt: now,
+          revokedReason: 'password_changed',
+        })
+        .where(sessionCond)
+        .returning({ sessionId: authSessions.sessionId });
+
+      return { revokedOtherSessions: revoked.length };
+    });
+  } catch (error) {
+    throw new Error('Failed to update user password.', { cause: error });
   }
 }
 
@@ -674,6 +825,8 @@ export async function listUsersPaginatedForAdmin(input: {
     return {
       items: rows.map((u) => ({
         id: String(u.id),
+        loginId: u.loginId,
+        assignedUid: u.assignedUid ?? null,
         email: u.email,
         displayName: u.displayName,
         platformRole: normalizeRole(u.platformRole),
@@ -731,6 +884,8 @@ export async function assignUserPlatformRole(input: {
       const u = updated[0];
       return {
         id: String(u.id),
+        loginId: u.loginId,
+        assignedUid: u.assignedUid ?? null,
         email: u.email,
         displayName: u.displayName,
         platformRole: normalizeRole(u.platformRole),

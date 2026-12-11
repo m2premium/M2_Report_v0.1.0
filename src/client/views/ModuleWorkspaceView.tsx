@@ -12,8 +12,7 @@ export function ModuleWorkspaceView({
   onOpenWorkspace?: () => void;
 }) {
   const { effectiveRole, activeMembership } = usePlatform();
-  const isAdmin =
-    effectiveRole === 'super_admin' || effectiveRole === 'org_admin';
+  const isSuperAdmin = effectiveRole === 'super_admin';
 
   return (
     <div className="space-y-6">
@@ -69,30 +68,28 @@ export function ModuleWorkspaceView({
 
         <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 text-sm">
           <div>
-            <dt className="text-slate-500 font-medium">Organization Scope</dt>
+            <dt className="text-slate-500 font-medium">Organization</dt>
             <dd className="mt-1 font-semibold text-slate-900">
               {activeMembership
                 ? activeMembership.organizationName
-                : 'Platform Foundation'}
+                : 'Platform'}
             </dd>
           </div>
 
-          <div>
-            <dt className="text-slate-500 font-medium">Supported Platforms</dt>
-            <dd className="mt-1 text-slate-900 capitalize">
-              {module.supportedPlatforms.join(' · ')}
-            </dd>
-          </div>
-
-          <div>
-            <dt className="text-slate-500 font-medium">Version</dt>
-            <dd className="mt-1 font-mono tabular-nums text-slate-900">
-              v{module.version}
-            </dd>
-          </div>
-
-          {isAdmin ? (
+          {isSuperAdmin ? (
             <>
+              <div>
+                <dt className="text-slate-500 font-medium">Supported Platforms</dt>
+                <dd className="mt-1 text-slate-900 capitalize">
+                  {module.supportedPlatforms.join(' · ')}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 font-medium">Version</dt>
+                <dd className="mt-1 font-mono tabular-nums text-slate-900">
+                  v{module.version}
+                </dd>
+              </div>
               <div>
                 <dt className="text-slate-500 font-medium">API Namespace</dt>
                 <dd className="mt-1 font-mono text-slate-900">

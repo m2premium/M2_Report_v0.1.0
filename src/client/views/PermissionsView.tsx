@@ -3,8 +3,11 @@ import type { PaginatedResult } from '../../shared/types/common.ts';
 import {
   MODULE_PERMISSION_DOMAINS,
   type GranularPermissionCode,
+  type ModulePermissionDomain,
+  type OrgUsersDashboardSummary,
   type OrganizationMemberRecord,
   type OrganizationMemberRole,
+  type SubscriptionPlanFeatures,
 } from '../../shared/types/tenant.ts';
 import {
   EmptyState,
@@ -23,10 +26,25 @@ interface MemberPermissionsResponse {
   grantedPermissions: GranularPermissionCode[];
 }
 
+function isDomainEnabledByPlan(
+  domain: ModulePermissionDomain,
+  features: SubscriptionPlanFeatures | null,
+): boolean {
+  if (!features) return true;
+  if (domain === 'validation') return features.validation;
+  if (domain === 'collect') return features.collect;
+  if (domain === 'analysis') return features.analysis;
+  return true;
+}
+
 export default function PermissionsView() {
-  const { apiClient, activeOrganizationId, principal } = usePlatform();
+  const { apiClient, activeOrganizationId, principal, effectiveRole } =
+    usePlatform();
+  const isSuperAdmin = effectiveRole === 'super_admin';
 
   const [members, setMembers] = useState<readonly OrganizationMemberRecord[]>([]);
+  const [subscriptionFeatures, setSubscriptionFeatures] =
+    useState<SubscriptionPlanFeatures | null>(null);
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [memberPerms, setMemberPerms] =
     useState<MemberPermissionsResponse | null>(null);
@@ -42,24 +60,34 @@ export default function PermissionsView() {
   const loadMembers = useCallback(async () => {
     if (!activeOrganizationId) {
       setMembers([]);
+      setSubscriptionFeatures(null);
       setLoading(false);
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.get<PaginatedResult<OrganizationMemberRecord>>(
-        '/org/users?limit=50',
-      );
-      setMembers(res.data.items);
+      const [usersRes, summaryRes] = await Promise.all([
+        apiClient.get<PaginatedResult<OrganizationMemberRecord>>(
+          '/org/users?limit=50',
+        ),
+        apiClient
+          .get<OrgUsersDashboardSummary>('/org/users/summary')
+          .catch(() => null),
+      ]);
+      const eligibleMembers = isSuperAdmin
+        ? usersRes.data.items
+        : usersRes.data.items.filter((m) => m.memberRole === 'org_user');
+      setMembers(eligibleMembers);
+      setSubscriptionFeatures(summaryRes?.data.subscriptionFeatures ?? null);
       setSelectedUserId((prev) => {
-        if (prev && res.data.items.some((m) => m.userId === prev)) {
+        if (prev && eligibleMembers.some((m) => m.userId === prev)) {
           return prev;
         }
-        const nonSelf = res.data.items.find(
+        const nonSelf = eligibleMembers.find(
           (m) => m.userId !== principal?.userId,
         );
-        return nonSelf?.userId ?? res.data.items[0]?.userId ?? '';
+        return nonSelf?.userId ?? eligibleMembers[0]?.userId ?? '';
       });
     } catch (err) {
       setError(
@@ -68,7 +96,7 @@ export default function PermissionsView() {
     } finally {
       setLoading(false);
     }
-  }, [apiClient, activeOrganizationId, principal?.userId]);
+  }, [apiClient, activeOrganizationId, principal?.userId, isSuperAdmin]);
 
   useEffect(() => {
     void loadMembers();
@@ -161,8 +189,8 @@ export default function PermissionsView() {
 
       {members.length === 0 ? (
         <EmptyState
-          title="No members available"
-          description="Add or invite organization members first."
+          title="No User accounts available"
+          description="Create a User account first before assigning permissions."
         />
       ) : (
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
@@ -183,12 +211,15 @@ export default function PermissionsView() {
                 }}
                 className="w-full min-h-[42px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
               >
-                {members.map((m) => (
-                  <option key={m.userId} value={m.userId}>
-                    {m.displayName ? `${m.displayName} (${m.email})` : m.email}{' '}
-                    — {m.memberRole === 'org_admin' ? 'Admin' : 'User'}
-                  </option>
-                ))}
+                {members.map((m) => {
+                  const idLabel = m.loginId || m.email;
+                  return (
+                    <option key={m.userId} value={m.userId}>
+                      {m.displayName ? `${m.displayName} (${idLabel})` : idLabel}{' '}
+                      — {m.memberRole === 'org_admin' ? 'Team Admin' : 'User'}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
@@ -210,42 +241,56 @@ export default function PermissionsView() {
 
           {memberPerms ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {MODULE_PERMISSION_DOMAINS.map((domain) => (
-                <div
-                  key={domain.domain}
-                  className="border border-slate-200 rounded-xl p-4 space-y-3"
-                >
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    {domain.label}
-                  </h2>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    {domain.actions.map((action) => {
-                      const code =
-                        `${domain.domain}:${action}` as GranularPermissionCode;
-                      const permittedByRole = ceilingSet.has(code);
-                      const checked = draftPermissions.includes(code);
-                      return (
-                        <label
-                          key={code}
-                          className={`flex items-center gap-2 py-1 ${
-                            permittedByRole && !isSelf
-                              ? 'cursor-pointer text-slate-800'
-                              : 'opacity-45 cursor-not-allowed text-slate-400'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            disabled={!permittedByRole || isSelf}
-                            checked={checked}
-                            onChange={() => handleToggle(code)}
-                          />
-                          <span className="capitalize">{action}</span>
-                        </label>
-                      );
-                    })}
+              {MODULE_PERMISSION_DOMAINS.map((domain) => {
+                const enabledByPlan = isDomainEnabledByPlan(
+                  domain.domain,
+                  subscriptionFeatures,
+                );
+                return (
+                  <div
+                    key={domain.domain}
+                    className="border border-slate-200 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        {domain.label}
+                      </h2>
+                      {!enabledByPlan ? (
+                        <span className="text-xs text-amber-700">
+                          Not in plan
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      {domain.actions.map((action) => {
+                        const code =
+                          `${domain.domain}:${action}` as GranularPermissionCode;
+                        const permittedByRole =
+                          ceilingSet.has(code) && enabledByPlan;
+                        const checked = draftPermissions.includes(code);
+                        return (
+                          <label
+                            key={code}
+                            className={`flex items-center gap-2 py-1 ${
+                              permittedByRole && !isSelf
+                                ? 'cursor-pointer text-slate-800'
+                                : 'opacity-45 cursor-not-allowed text-slate-400'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!permittedByRole || isSelf}
+                              checked={checked}
+                              onChange={() => handleToggle(code)}
+                            />
+                            <span className="capitalize">{action}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : null}
         </section>

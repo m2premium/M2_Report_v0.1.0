@@ -5,6 +5,7 @@ import {
   UserDomainError,
   acceptUserInvitation,
   addUserDirectlyToOrganization,
+  adminResetUserPasswordDirect,
   createUserInvitation,
   getAllowedPermissionsForMemberRole,
   getDefaultPermissionsForMemberRole,
@@ -14,6 +15,8 @@ import {
   getPlatformUserStatistics,
   listOrganizationInvitations,
   listOrganizationMembersAdvanced,
+  provisionTeamAdminAccount,
+  resendUserInvitation,
   revokeUserInvitation,
   setMemberPermissions,
   setPlatformUserAccountStatus,
@@ -24,6 +27,7 @@ import { APP_CONFIG } from '../../../shared/config/appConfig.ts';
 import {
   ALL_GRANULAR_PERMISSIONS,
   MODULE_PERMISSION_DOMAINS,
+  type RegistrationNotificationStatus,
 } from '../../../shared/types/tenant.ts';
 import { requestPasswordReset } from '../../auth/authService.ts';
 import { SlidingWindowRateLimiter } from '../../auth/rateLimiter.ts';
@@ -41,6 +45,10 @@ import {
   requirePermission,
   resolveTenantContext,
 } from '../../middleware/auth.ts';
+import {
+  listRegistrationNotifications,
+  retryRegistrationNotificationDelivery,
+} from '../../services/registrationNotificationService.ts';
 import {
   getCentralUpdateCompatibilityStatus,
   installVerifiedModuleUpdate,
@@ -72,19 +80,75 @@ const ListUsersQuerySchema = z.object({
   status: MemberStatusFilterEnum.optional(),
 });
 
-const DirectCreateUserSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.'),
-  displayName: z.string().trim().min(2).max(80).optional().nullable(),
-  password: z
-    .string()
-    .min(10, 'Password must be at least 10 characters.')
-    .max(128),
-  memberRole: MemberRoleEnum.default('org_user'),
-  initialPermissions: z.array(z.string().trim().min(3)).optional(),
-});
+const DirectCreateUserSchema = z
+  .object({
+    loginId: z
+      .string()
+      .trim()
+      .min(3, 'Login ID must be at least 3 characters.')
+      .max(64)
+      .regex(
+        /^[a-zA-Z0-9._@-]+$/,
+        'Login ID may contain letters, numbers, dots, underscores, @, or hyphens.',
+      )
+      .optional()
+      .nullable(),
+    email: z
+      .string()
+      .trim()
+      .email('Please enter a valid email address.')
+      .optional()
+      .nullable(),
+    displayName: z.string().trim().min(2).max(80).optional().nullable(),
+    password: z.string().max(128).optional().nullable(),
+    issueTemporaryPassword: z.boolean().default(false),
+    sendActivationInvite: z.boolean().default(false),
+    memberRole: MemberRoleEnum.default('org_user'),
+    initialPermissions: z.array(z.string().trim().min(3)).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.sendActivationInvite && !val.email) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'A valid email address is required for activation link onboarding.',
+        path: ['email'],
+      });
+    } else if (!val.email && !val.loginId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Provide a Login ID or email address.',
+        path: ['email'],
+      });
+    }
+    const pwd = val.password ?? '';
+    if (pwd.length > 0 && pwd.length < 10) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Password must be at least 10 characters.',
+        path: ['password'],
+      });
+    } else if (!pwd && !val.issueTemporaryPassword && !val.sendActivationInvite) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Password must be at least 10 characters.',
+        path: ['password'],
+      });
+    }
+  });
 
 const UpdateOrgMemberSchema = z
   .object({
+    loginId: z
+      .string()
+      .trim()
+      .min(3, 'Login ID must be at least 3 characters.')
+      .max(64)
+      .regex(
+        /^[a-zA-Z0-9._@-]+$/,
+        'Login ID may contain letters, numbers, dots, underscores, @, or hyphens.',
+      )
+      .optional()
+      .nullable(),
     displayName: z.string().trim().min(2).max(80).optional().nullable(),
     memberRole: MemberRoleEnum.optional(),
     membershipStatus: MutableMemberStatusEnum.optional(),
@@ -119,6 +183,97 @@ const PlatformUserStatusSchema = z.object({
   reason: z.string().trim().max(240).optional(),
 });
 
+const ProvisionTeamAdminSchema = z
+  .object({
+    organizationId: z.coerce.number().int().positive(),
+    loginId: z
+      .string()
+      .trim()
+      .min(3, 'Login ID must be at least 3 characters.')
+      .max(64)
+      .regex(
+        /^[a-zA-Z0-9._@-]+$/,
+        'Login ID may contain letters, numbers, dots, underscores, @, or hyphens.',
+      )
+      .optional()
+      .nullable(),
+    email: z
+      .string()
+      .trim()
+      .email('Please enter a valid email address.')
+      .optional()
+      .nullable(),
+    displayName: z.string().trim().min(2).max(80).optional().nullable(),
+    password: z.string().max(128).optional().nullable(),
+    issueTemporaryPassword: z.boolean().default(false),
+    sendActivationInvite: z.boolean().default(false),
+    makePrimaryAdmin: z.boolean().default(true),
+  })
+  .superRefine((val, ctx) => {
+    if (val.sendActivationInvite && !val.email) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'A valid email address is required for activation link onboarding.',
+        path: ['email'],
+      });
+    } else if (!val.loginId && !val.email) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Provide a Login ID or email address.',
+        path: ['loginId'],
+      });
+    }
+    const pwd = val.password ?? '';
+    if (pwd.length > 0 && pwd.length < 10) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Password must be at least 10 characters.',
+        path: ['password'],
+      });
+    } else if (!pwd && !val.issueTemporaryPassword && !val.sendActivationInvite) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Password must be at least 10 characters.',
+        path: ['password'],
+      });
+    }
+  });
+
+const AdminDirectPasswordResetSchema = z
+  .object({
+    newPassword: z.string().max(128).optional().nullable(),
+    issueTemporaryPassword: z.boolean().default(false),
+  })
+  .superRefine((val, ctx) => {
+    const pwd = val.newPassword ?? '';
+    if (pwd.length > 0 && pwd.length < 10) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Password must be at least 10 characters.',
+        path: ['newPassword'],
+      });
+    } else if (!pwd && !val.issueTemporaryPassword) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Password must be at least 10 characters.',
+        path: ['newPassword'],
+      });
+    }
+  });
+
+const ResendInvitationSchema = z.object({
+  expiresInHours: z.coerce.number().int().min(1).max(168).default(72),
+});
+
+const NotificationStatusEnum = z.enum([
+  'PENDING',
+  'PROCESSING',
+  'SENT',
+  'FAILED',
+  'EXPIRED',
+  'COMPLETED',
+]);
+
 const InstallModuleUpdateSchema = z.object({
   moduleId: z.string().trim().min(2).max(64),
   version: z.string().trim().min(3).max(32),
@@ -146,6 +301,7 @@ export function mapUserDomainError(err: unknown): never {
     }
     if (
       err.reason === 'EMAIL_ALREADY_EXISTS' ||
+      err.reason === 'LOGIN_ID_ALREADY_EXISTS' ||
       err.reason === 'MEMBER_ALREADY_EXISTS' ||
       err.reason === 'INVITE_ALREADY_PENDING' ||
       err.reason === 'INVITE_ALREADY_USED'
@@ -164,8 +320,10 @@ export function mapUserDomainError(err: unknown): never {
       err.reason === 'CANNOT_MODIFY_SUPER_ADMIN' ||
       err.reason === 'SELF_ESCALATION_BLOCKED' ||
       err.reason === 'PERMISSION_CEILING_EXCEEDED' ||
+      err.reason === 'SUBSCRIPTION_FEATURE_DISABLED' ||
       err.reason === 'CANNOT_DISABLE_SELF' ||
-      err.reason === 'CANNOT_SUSPEND_PRIMARY_ADMIN'
+      err.reason === 'CANNOT_SUSPEND_PRIMARY_ADMIN' ||
+      err.reason === 'ORG_SUSPENDED'
     ) {
       throw new AuthorizationError(err.message);
     }
@@ -348,6 +506,36 @@ export function createUserManagementRouter(options: {
   );
 
   router.post(
+    '/org/notifications/registration/:notificationId/resend',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:members:manage'),
+    async (req, res, next) => {
+      try {
+        const notificationId = Number(req.params.notificationId);
+        if (!Number.isInteger(notificationId) || notificationId <= 0) {
+          throw new ValidationError('Invalid notification identifier.');
+        }
+
+        const retried = await retryRegistrationNotificationDelivery({
+          notificationId,
+          organizationId: Number(req.tenantContext!.organizationId),
+        });
+
+        if (!retried) {
+          throw new NotFoundError(
+            'Registration notification record was not found for this organization.',
+          );
+        }
+
+        return sendSuccess(req, res, { notification: retried });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
     '/org/users',
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
@@ -381,13 +569,25 @@ export function createUserManagementRouter(options: {
         const principal = req.principal!;
         const tenant = req.tenantContext!;
 
+        if (
+          tenant.effectiveRole !== 'super_admin' &&
+          parsed.data.memberRole !== 'org_user'
+        ) {
+          throw new AuthorizationError(
+            'Team Admins can only create User accounts within their organization.',
+          );
+        }
+
         let created;
         try {
           created = await addUserDirectlyToOrganization({
             organizationId: Number(tenant.organizationId),
-            email: parsed.data.email,
+            loginId: parsed.data.loginId ?? null,
+            email: parsed.data.email ?? null,
             displayName: parsed.data.displayName ?? null,
-            password: parsed.data.password,
+            password: parsed.data.password ?? null,
+            issueTemporaryPassword: parsed.data.issueTemporaryPassword,
+            sendActivationInvite: parsed.data.sendActivationInvite,
             memberRole: parsed.data.memberRole,
             initialPermissions: parsed.data.initialPermissions,
             actorUserId: Number(principal.userId),
@@ -444,11 +644,22 @@ export function createUserManagementRouter(options: {
         const principal = req.principal!;
         const tenant = req.tenantContext!;
 
+        if (
+          tenant.effectiveRole !== 'super_admin' &&
+          parsed.data.memberRole &&
+          parsed.data.memberRole !== 'org_user'
+        ) {
+          throw new AuthorizationError(
+            'Team Admins cannot promote accounts to Team Admin.',
+          );
+        }
+
         let updated;
         try {
           updated = await updateOrgMemberDetailsAndStatus({
             organizationId: Number(tenant.organizationId),
             targetUserId,
+            loginId: parsed.data.loginId,
             displayName: parsed.data.displayName,
             memberRole: parsed.data.memberRole,
             membershipStatus: parsed.data.membershipStatus,
@@ -484,6 +695,46 @@ export function createUserManagementRouter(options: {
         const tenant = req.tenantContext!;
         const orgId = Number(tenant.organizationId);
 
+        const bodyObj =
+          req.body && typeof req.body === 'object'
+            ? (req.body as Record<string, unknown>)
+            : {};
+
+        if (
+          ('newPassword' in bodyObj &&
+            bodyObj.newPassword !== undefined &&
+            bodyObj.newPassword !== '') ||
+          bodyObj.issueTemporaryPassword === true
+        ) {
+          const parsedDirect = AdminDirectPasswordResetSchema.safeParse(req.body);
+          if (!parsedDirect.success) {
+            throw new ValidationError(
+              'Please provide a strong password (at least 10 characters) or issue a temporary password.',
+              parsedDirect.error.issues.map((issue) => ({
+                field: issue.path.join('.'),
+                message: issue.message,
+              })),
+            );
+          }
+
+          let directResult;
+          try {
+            directResult = await adminResetUserPasswordDirect({
+              targetUserId,
+              newPassword: parsedDirect.data.newPassword ?? null,
+              issueTemporaryPassword: parsedDirect.data.issueTemporaryPassword,
+              actorUserId: Number(principal.userId),
+              actorRole: tenant.effectiveRole,
+              organizationId: orgId,
+              requestId: req.requestId,
+            });
+          } catch (domainErr) {
+            mapUserDomainError(domainErr);
+          }
+
+          return sendSuccess(req, res, directResult);
+        }
+
         const target = await getMemberEmailInOrganization({
           organizationId: orgId,
           userId: targetUserId,
@@ -498,8 +749,20 @@ export function createUserManagementRouter(options: {
           principal.platformRole !== 'super_admin'
         ) {
           throw new AuthorizationError(
-            'Organization Admins cannot trigger password resets for Super Admins.',
+            'Team Admins cannot reset passwords for Super Admins.',
           );
+        }
+
+        if (tenant.effectiveRole !== 'super_admin') {
+          const memberDetails = await getMemberEffectivePermissions({
+            organizationId: orgId,
+            userId: targetUserId,
+          }).catch(() => null);
+          if (memberDetails?.memberRole === 'org_admin') {
+            throw new AuthorizationError(
+              'Team Admins can only reset passwords for User accounts.',
+            );
+          }
         }
 
         const result = await requestPasswordReset({
@@ -662,6 +925,15 @@ export function createUserManagementRouter(options: {
         const principal = req.principal!;
         const tenant = req.tenantContext!;
 
+        if (
+          tenant.effectiveRole !== 'super_admin' &&
+          parsed.data.invitedRole !== 'org_user'
+        ) {
+          throw new AuthorizationError(
+            'Team Admins can only invite User accounts.',
+          );
+        }
+
         let created;
         try {
           created = await createUserInvitation({
@@ -721,6 +993,84 @@ export function createUserManagementRouter(options: {
     },
   );
 
+  router.post(
+    '/org/invites/:invitationId/resend',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:invites:manage'),
+    async (req, res, next) => {
+      try {
+        const clientIp = extractClientIp(req) ?? 'unknown';
+        const limitCheck = options.inviteLimiter.consume(
+          `invite-resend:${clientIp}:${req.tenantContext!.organizationId}`,
+        );
+        if (!limitCheck.allowed) {
+          throw new RateLimitError(limitCheck.retryAfterSeconds);
+        }
+
+        const invitationId = Number(req.params.invitationId);
+        if (!Number.isInteger(invitationId) || invitationId <= 0) {
+          throw new ValidationError('Invalid invitation identifier.');
+        }
+
+        const parsed = ResendInvitationSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid expiration window for invitation resend.');
+        }
+
+        const principal = req.principal!;
+        const tenant = req.tenantContext!;
+
+        let resent;
+        try {
+          resent = await resendUserInvitation({
+            organizationId: Number(tenant.organizationId),
+            invitationId,
+            expiresInHours: parsed.data.expiresInHours,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, resent);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/notifications/registration',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:members:read'),
+    async (req, res, next) => {
+      try {
+        const statusParam =
+          typeof req.query.status === 'string' && req.query.status.trim()
+            ? NotificationStatusEnum.safeParse(req.query.status.trim())
+            : null;
+        if (statusParam && !statusParam.success) {
+          throw new ValidationError('Invalid notification status filter.');
+        }
+
+        const result = await listRegistrationNotifications({
+          organizationId: Number(req.tenantContext!.organizationId),
+          status: statusParam?.success
+            ? (statusParam.data as RegistrationNotificationStatus)
+            : undefined,
+        });
+
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   // --- Super Admin Global User Governance & Central Update Engine ---
 
   router.get(
@@ -768,6 +1118,154 @@ export function createUserManagementRouter(options: {
         }
 
         return sendSuccess(req, res, updated);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/team-admins',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const parsed = ProvisionTeamAdminSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please provide a valid organization, Login ID, and strong password.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        let provisioned;
+        try {
+          provisioned = await provisionTeamAdminAccount({
+            organizationId: parsed.data.organizationId,
+            loginId: parsed.data.loginId ?? null,
+            email: parsed.data.email ?? null,
+            displayName: parsed.data.displayName ?? null,
+            password: parsed.data.password ?? null,
+            issueTemporaryPassword: parsed.data.issueTemporaryPassword,
+            sendActivationInvite: parsed.data.sendActivationInvite,
+            makePrimaryAdmin: parsed.data.makePrimaryAdmin,
+            actorUserId: Number(req.principal!.userId),
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, provisioned, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/users/:userId/reset-password',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const targetUserId = Number(req.params.userId);
+        if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+          throw new ValidationError('Invalid user identifier.');
+        }
+
+        const parsed = AdminDirectPasswordResetSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please provide a strong password (at least 10 characters) or issue a temporary password.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        let result;
+        try {
+          result = await adminResetUserPasswordDirect({
+            targetUserId,
+            newPassword: parsed.data.newPassword ?? null,
+            issueTemporaryPassword: parsed.data.issueTemporaryPassword,
+            actorUserId: Number(req.principal!.userId),
+            actorRole: 'super_admin',
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/admin/notifications/registration',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const orgParam =
+          typeof req.query.organizationId === 'string' &&
+          req.query.organizationId.trim()
+            ? Number(req.query.organizationId.trim())
+            : undefined;
+        if (orgParam !== undefined && (!Number.isInteger(orgParam) || orgParam <= 0)) {
+          throw new ValidationError('Invalid organizationId filter.');
+        }
+
+        const statusParam =
+          typeof req.query.status === 'string' && req.query.status.trim()
+            ? NotificationStatusEnum.safeParse(req.query.status.trim())
+            : null;
+        if (statusParam && !statusParam.success) {
+          throw new ValidationError('Invalid notification status filter.');
+        }
+
+        const result = await listRegistrationNotifications({
+          organizationId: orgParam ?? null,
+          status: statusParam?.success
+            ? (statusParam.data as RegistrationNotificationStatus)
+            : undefined,
+        });
+
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/notifications/registration/:notificationId/resend',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const notificationId = Number(req.params.notificationId);
+        if (!Number.isInteger(notificationId) || notificationId <= 0) {
+          throw new ValidationError('Invalid notification identifier.');
+        }
+
+        const retried = await retryRegistrationNotificationDelivery({
+          notificationId,
+        });
+
+        if (!retried) {
+          throw new NotFoundError('Registration notification record was not found.');
+        }
+
+        return sendSuccess(req, res, { notification: retried });
       } catch (err) {
         next(err);
       }

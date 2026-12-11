@@ -27,6 +27,8 @@ import {
   getUserMemberships,
   listAuditEventsPaginated,
 } from '../../../db/repositories.ts';
+import { getActiveSubscriptionForEnforcement } from '../../../db/subscriptionRepository.ts';
+import { evaluateMemberModulePermission } from '../../../db/userManagementRepository.ts';
 import { APP_CONFIG } from '../../../shared/config/appConfig.ts';
 import {
   getAuthoritativeModules,
@@ -38,6 +40,7 @@ import {
   type RoleDefinitionSummary,
 } from '../../../shared/types/tenant.ts';
 import {
+  changePasswordForAuthenticatedUser,
   claimInitialSuperAdmin,
   confirmPasswordReset,
   getBootstrapStatus,
@@ -51,15 +54,12 @@ import {
   AuthorizationError,
   ConflictError,
   NotFoundError,
-  NotImplementedIntegrationError,
   RateLimitError,
   ValidationError,
   sendSuccess,
 } from '../../errors/AppError.ts';
 import {
-  requireActiveSubscription,
   requireAuth,
-  requireModuleAction,
   requirePermission,
   resolveTenantContext,
 } from '../../middleware/auth.ts';
@@ -67,12 +67,22 @@ import {
   auditLogger,
   authorizationService,
 } from '../../services/platformServices.ts';
+import {
+  buildActivationUrl,
+  buildM2ActivationEmailBody,
+  dispatchRegistrationEmailNotification,
+} from '../../services/registrationNotificationService.ts';
+import { createAnalysisRouter } from './analysisRoutes.ts';
 import { createBillingRouter } from './billingRoutes.ts';
 import { createCollectRouter } from './collectRoutes.ts';
+import { createPersonnelRouter } from './personnelRoutes.ts';
+import { createReportingRouter } from './reportingRoutes.ts';
 import { createStorageAndExportRouter } from './storageRoutes.ts';
 import { createSubmissionWorkflowRouter } from './submissionRoutes.ts';
+import { createSyncJobsRouter } from './syncJobsRoutes.ts';
 import { createUserManagementRouter } from './userManagementRoutes.ts';
 import { createValidationRouter } from './validationRoutes.ts';
+import { createVerificationRouter } from './verificationRoutes.ts';
 
 const PaginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -84,26 +94,56 @@ const PaginationQuerySchema = z.object({
     .default(APP_CONFIG.pagination.defaultLimit),
 });
 
-const LoginSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.'),
-  password: z.string().min(1, 'Password is required.').max(128),
-});
+const LoginSchema = z
+  .object({
+    identifier: z.string().trim().min(2).max(120).optional(),
+    loginId: z.string().trim().min(2).max(120).optional(),
+    email: z.string().trim().min(2).max(120).optional(),
+    password: z.string().min(1, 'Password is required.').max(128),
+    accessScope: z.enum(['super_admin', 'team_admin', 'user']).optional(),
+  })
+  .refine((val) => Boolean(val.identifier || val.loginId || val.email), {
+    message: 'Please provide your Login ID and password.',
+  });
 
 const BootstrapAdminSchema = z.object({
+  loginId: z
+    .string()
+    .trim()
+    .min(3, 'Login ID must be at least 3 characters.')
+    .max(64)
+    .regex(
+      /^[a-zA-Z0-9._@-]+$/,
+      'Login ID may contain letters, numbers, dots, underscores, @, or hyphens.',
+    )
+    .optional(),
   email: z.string().trim().email('Please enter a valid email address.'),
   displayName: z.string().trim().min(2).max(80).optional(),
   password: z.string().min(10, 'Password must be at least 10 characters.').max(128),
 });
 
-const PasswordResetRequestSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.'),
-});
+const PasswordResetRequestSchema = z
+  .object({
+    identifier: z.string().trim().min(2).max(120).optional(),
+    email: z.string().trim().min(2).max(120).optional(),
+  })
+  .refine((val) => Boolean(val.identifier || val.email), {
+    message: 'Please enter your Login ID or email address.',
+  });
 
 const PasswordResetConfirmSchema = z.object({
   token: z.string().trim().min(16, 'Reset token is invalid.'),
   newPassword: z
     .string()
     .min(10, 'Password must be at least 10 characters.')
+    .max(128),
+});
+
+const ChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required.').max(128),
+  newPassword: z
+    .string()
+    .min(10, 'New password must be at least 10 characters.')
     .max(128),
 });
 
@@ -151,6 +191,16 @@ const CreateOrganizationSchema = z.object({
       /^[A-Z0-9][A-Z0-9_-]{1,31}$/,
       'Organization code must be 2-32 uppercase alphanumeric characters, hyphens, or underscores.',
     ),
+  orgPrefix: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(
+      /^[A-Z0-9]{2,8}$/,
+      'Organization UID prefix must be 2-8 uppercase letters or numbers (e.g. CRC).',
+    )
+    .optional()
+    .nullable(),
   slug: z
     .string()
     .trim()
@@ -178,6 +228,24 @@ const CreateOrganizationSchema = z.object({
     .email('Please enter a valid initial Organization Admin email.')
     .optional(),
   initialAdminUserId: z.coerce.number().int().positive().optional(),
+  createInitialAdmin: z.boolean().optional(),
+  initialAdminName: z.string().trim().min(2).max(80).optional().nullable(),
+  initialAdminLoginId: z
+    .string()
+    .trim()
+    .min(3, 'Initial Admin Login ID must be at least 3 characters.')
+    .max(64)
+    .regex(/^[a-zA-Z0-9._@-]+$/)
+    .optional()
+    .nullable(),
+  initialAdminPassword: z
+    .string()
+    .min(10, 'Initial Admin password must be at least 10 characters.')
+    .max(128)
+    .optional()
+    .nullable(),
+  issueTemporaryPassword: z.boolean().optional(),
+  sendActivationInvite: z.boolean().optional(),
 });
 
 const UpdateOrganizationDetailsSchema = z
@@ -189,6 +257,15 @@ const UpdateOrganizationDetailsSchema = z
     country: z.string().trim().max(80).optional().nullable(),
     organizationType: OrganizationTypeEnum.optional(),
     subscriptionReference: z.string().trim().max(64).optional().nullable(),
+    orgPrefix: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(
+        /^[A-Z0-9]{2,8}$/,
+        'Organization UID prefix must be 2-8 uppercase letters or numbers (e.g. CRC).',
+      )
+      .optional(),
   })
   .strict();
 
@@ -227,7 +304,12 @@ function deriveSlugFromInput(slugOrCodeOrName: string): string {
 
 function mapOrganizationDomainError(err: unknown): never {
   if (err instanceof OrganizationDomainError) {
-    if (err.reason === 'DUPLICATE_CODE' || err.reason === 'DUPLICATE_SLUG') {
+    if (
+      err.reason === 'DUPLICATE_CODE' ||
+      err.reason === 'DUPLICATE_SLUG' ||
+      err.reason === 'DUPLICATE_PREFIX' ||
+      err.reason === 'DUPLICATE_INITIAL_ADMIN_LOGIN'
+    ) {
       throw new ConflictError(err.message);
     }
     if (err.reason === 'INVALID_STATUS_TRANSITION') {
@@ -328,6 +410,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
 
       const result = await claimInitialSuperAdmin({
         email: parsed.data.email,
+        loginId: parsed.data.loginId ?? null,
         displayName: parsed.data.displayName ?? null,
         password: parsed.data.password,
         ipAddress: clientIp,
@@ -345,19 +428,24 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     try {
       const parsed = LoginSchema.safeParse(req.body);
       const clientIp = extractClientIp(req) ?? 'unknown';
-      const emailKey =
-        typeof req.body?.email === 'string'
-          ? req.body.email.trim().toLowerCase()
-          : 'invalid';
+      const rawLoginId =
+        typeof req.body?.identifier === 'string'
+          ? req.body.identifier
+          : typeof req.body?.loginId === 'string'
+            ? req.body.loginId
+            : typeof req.body?.email === 'string'
+              ? req.body.email
+              : '';
+      const loginKey = rawLoginId.trim().toLowerCase() || 'invalid';
 
-      const limitCheck = loginLimiter.consume(`login:${clientIp}:${emailKey}`);
+      const limitCheck = loginLimiter.consume(`login:${clientIp}:${loginKey}`);
       if (!limitCheck.allowed) {
         throw new RateLimitError(limitCheck.retryAfterSeconds);
       }
 
       if (!parsed.success) {
         throw new ValidationError(
-          'Please provide a valid email address and password.',
+          'Please provide a valid Login ID and password.',
           parsed.error.issues.map((issue) => ({
             field: issue.path.join('.'),
             message: issue.message,
@@ -366,8 +454,11 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
       }
 
       const session = await loginWithPassword({
+        identifier: parsed.data.identifier,
+        loginId: parsed.data.loginId,
         email: parsed.data.email,
         password: parsed.data.password,
+        accessScope: parsed.data.accessScope,
         ipAddress: clientIp,
         userAgent: req.header('user-agent') ?? null,
         requestId: req.requestId,
@@ -395,12 +486,17 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
   router.post('/auth/password-reset/request', async (req, res, next) => {
     try {
       const clientIp = extractClientIp(req) ?? 'unknown';
-      const emailKey =
-        typeof req.body?.email === 'string'
-          ? req.body.email.trim().toLowerCase()
-          : 'invalid';
+      const rawIdentifier =
+        typeof req.body?.identifier === 'string'
+          ? req.body.identifier
+          : typeof req.body?.email === 'string'
+            ? req.body.email
+            : '';
+      const identifierKey = rawIdentifier.trim().toLowerCase() || 'invalid';
 
-      const limitCheck = resetLimiter.consume(`reset:${clientIp}:${emailKey}`);
+      const limitCheck = resetLimiter.consume(
+        `reset:${clientIp}:${identifierKey}`,
+      );
       if (!limitCheck.allowed) {
         throw new RateLimitError(limitCheck.retryAfterSeconds);
       }
@@ -408,7 +504,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
       const parsed = PasswordResetRequestSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new ValidationError(
-          'Please enter a valid email address.',
+          'Please enter a valid Login ID or email address.',
           parsed.error.issues.map((issue) => ({
             field: issue.path.join('.'),
             message: issue.message,
@@ -417,6 +513,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
       }
 
       const result = await requestPasswordReset({
+        identifier: parsed.data.identifier,
         email: parsed.data.email,
         ipAddress: clientIp,
         requestId: req.requestId,
@@ -449,6 +546,40 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
 
       const result = await confirmPasswordReset({
         token: parsed.data.token,
+        newPassword: parsed.data.newPassword,
+        requestId: req.requestId,
+      });
+
+      return sendSuccess(req, res, result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/auth/change-password', requireAuth, async (req, res, next) => {
+    try {
+      const principal = req.principal!;
+      const limitCheck = resetLimiter.consume(
+        `change-pwd:${principal.userId}`,
+      );
+      if (!limitCheck.allowed) {
+        throw new RateLimitError(limitCheck.retryAfterSeconds);
+      }
+
+      const parsed = ChangePasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new ValidationError(
+          'Please check your current and new passwords.',
+          parsed.error.issues.map((issue) => ({
+            field: issue.path.join('.'),
+            message: issue.message,
+          })),
+        );
+      }
+
+      const result = await changePasswordForAuthenticatedUser({
+        principal,
+        currentPassword: parsed.data.currentPassword,
         newPassword: parsed.data.newPassword,
         requestId: req.requestId,
       });
@@ -565,14 +696,14 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
             code === 'super_admin'
               ? 'Super Admin'
               : code === 'org_admin'
-                ? 'Organization Admin'
-                : 'Organization User',
+                ? 'Team Admin'
+                : 'User',
           description:
             code === 'super_admin'
               ? 'Platform governance, organization oversight, role assignments, and global audit visibility.'
               : code === 'org_admin'
-                ? 'Authorized organization management, submission reviews, and organization audit visibility.'
-                : 'Assigned organization member accessing M2 Validation, Collect, Analysis, and personal activity.',
+                ? 'Organization management, user account creation, permission assignment, and submission review.'
+                : 'Assigned organization member accessing permitted modules within organization limits.',
           permissions: ROLE_PERMISSIONS[code],
         }));
 
@@ -675,22 +806,104 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     '/modules',
     requireAuth,
     resolveTenantContext({ required: false }),
-    (req, res) => {
-      const principal = req.principal!;
-      const effectiveRole =
-        req.tenantContext?.effectiveRole ?? principal.platformRole;
-      const modules = getAuthoritativeModules().map((mod) => ({
-        ...mod,
-        authorized: mod.requiredPermissions.every((perm) =>
-          authorizationService.hasPermission(effectiveRole, perm),
-        ),
-      }));
+    async (req, res, next) => {
+      try {
+        const principal = req.principal!;
+        const tenant = req.tenantContext;
+        const effectiveRole = tenant?.effectiveRole ?? principal.platformRole;
 
-      return sendSuccess(req, res, {
-        effectiveRole,
-        organizationId: req.tenantContext?.organizationId ?? null,
-        modules,
-      });
+        let subFeatures: {
+          validation: boolean;
+          collect: boolean;
+          analysis: boolean;
+        } | null = null;
+        if (tenant) {
+          const subCheck = await getActiveSubscriptionForEnforcement(
+            Number(tenant.organizationId),
+          ).catch(() => null);
+          if (subCheck?.active && subCheck.subscription) {
+            subFeatures = subCheck.subscription.features;
+          }
+        }
+
+        const moduleAuthEntries = await Promise.all(
+          getAuthoritativeModules().map(async (mod) => {
+            const rolePermitted = mod.requiredPermissions.every((perm) =>
+              authorizationService.hasPermission(effectiveRole, perm),
+            );
+            if (!rolePermitted) {
+              return { ...mod, authorized: false };
+            }
+
+            if (tenant && effectiveRole === 'org_user') {
+              const userIdNum = Number(principal.userId);
+              const orgIdNum = Number(tenant.organizationId);
+              if (mod.id === 'm2-validation') {
+                const ok = await evaluateMemberModulePermission({
+                  organizationId: orgIdNum,
+                  userId: userIdNum,
+                  effectiveRole,
+                  domain: 'validation',
+                  action: 'view',
+                });
+                return {
+                  ...mod,
+                  authorized: ok && (subFeatures ? subFeatures.validation : true),
+                };
+              }
+              if (mod.id === 'm2-collect') {
+                const ok = await evaluateMemberModulePermission({
+                  organizationId: orgIdNum,
+                  userId: userIdNum,
+                  effectiveRole,
+                  domain: 'collect',
+                  action: 'view',
+                });
+                return {
+                  ...mod,
+                  authorized: ok && (subFeatures ? subFeatures.collect : true),
+                };
+              }
+              if (mod.id === 'm2-analysis') {
+                const ok = await evaluateMemberModulePermission({
+                  organizationId: orgIdNum,
+                  userId: userIdNum,
+                  effectiveRole,
+                  domain: 'analysis',
+                  action: 'view',
+                });
+                return {
+                  ...mod,
+                  authorized: ok && (subFeatures ? subFeatures.analysis : true),
+                };
+              }
+              if (mod.id === 'm2-reporting') {
+                const ok = await evaluateMemberModulePermission({
+                  organizationId: orgIdNum,
+                  userId: userIdNum,
+                  effectiveRole,
+                  domain: 'reports',
+                  action: 'view',
+                });
+                return {
+                  ...mod,
+                  authorized: ok,
+                };
+              }
+            }
+
+            return { ...mod, authorized: true };
+          }),
+        );
+
+        return sendSuccess(req, res, {
+          effectiveRole,
+          organizationId: tenant?.organizationId ?? null,
+          modules: moduleAuthEntries,
+        });
+      } catch (err) {
+        next(err);
+      }
     },
   );
 
@@ -758,6 +971,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           registered = await registerOrganizationWithInitialAdmin({
             name: parsed.data.name,
             code: parsed.data.code,
+            orgPrefix: parsed.data.orgPrefix ?? null,
             slug: resolvedSlug,
             contactEmail: parsed.data.contactEmail,
             contactPhone: parsed.data.contactPhone ?? null,
@@ -768,6 +982,12 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
             subscriptionReference: parsed.data.subscriptionReference ?? null,
             initialAdminEmail: parsed.data.initialAdminEmail ?? null,
             initialAdminUserId: parsed.data.initialAdminUserId ?? null,
+            createInitialAdmin: parsed.data.createInitialAdmin,
+            initialAdminName: parsed.data.initialAdminName ?? null,
+            initialAdminLoginId: parsed.data.initialAdminLoginId ?? null,
+            initialAdminPassword: parsed.data.initialAdminPassword ?? null,
+            issueTemporaryPassword: parsed.data.issueTemporaryPassword,
+            sendActivationInvite: parsed.data.sendActivationInvite,
             actorUserId: Number(principal.userId),
           });
         } catch (domainErr) {
@@ -784,6 +1004,8 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           targetId: registered.organization.id,
           details: {
             code: registered.organization.code,
+            orgPrefix: registered.organization.orgPrefix ?? null,
+            orgUid: registered.organization.orgUid ?? null,
             slug: registered.organization.slug,
             status: registered.organization.status,
             initialAdminUserId: registered.primaryAdmin.userId,
@@ -801,12 +1023,75 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           targetId: registered.primaryAdmin.userId,
           details: {
             assignedRole: 'org_admin',
+            assignedUid: registered.primaryAdmin.assignedUid ?? null,
             isPrimaryAdmin: true,
+            activationRequired: registered.activationRequired,
           },
           requestId: req.requestId,
         }).catch(() => undefined);
 
-        return sendSuccess(req, res, registered, 201);
+        const orgNotification = await dispatchRegistrationEmailNotification({
+          organizationId: Number(registered.organization.id),
+          eventType: 'org.registered',
+          recipientEmail: registered.organization.contactEmail ?? parsed.data.contactEmail,
+          subject: `Organization Registered: ${registered.organization.name} (${registered.organization.orgUid ?? registered.organization.code})`,
+          bodyText: `Organization "${registered.organization.name}" has been registered on M2 Report with UID ${registered.organization.orgUid ?? registered.organization.code}.`,
+          assignedUid: registered.organization.orgUid ?? null,
+          metadata: {
+            organizationCode: registered.organization.code,
+            orgPrefix: registered.organization.orgPrefix ?? null,
+          },
+        }).catch(() => null);
+
+        const activationUrl =
+          registered.activationRequired && registered.rawInviteToken
+            ? buildActivationUrl(registered.rawInviteToken)
+            : null;
+
+        const adminNotification = registered.initialAdminCreatedNew
+          ? await dispatchRegistrationEmailNotification({
+              organizationId: Number(registered.organization.id),
+              userId: Number(registered.primaryAdmin.userId),
+              invitationId: registered.invitationId
+                ? Number(registered.invitationId)
+                : undefined,
+              eventType: 'company_admin.created',
+              recipientEmail: registered.primaryAdmin.email,
+              subject: registered.activationRequired
+                ? `Activate Your M2 Report Team Admin Account (${registered.primaryAdmin.assignedUid ?? registered.organization.orgUid})`
+                : `Team Admin Account Created (${registered.primaryAdmin.assignedUid ?? registered.organization.orgUid})`,
+              bodyText: activationUrl
+                ? buildM2ActivationEmailBody({
+                    recipientName: registered.primaryAdmin.displayName,
+                    organizationName: registered.organization.name,
+                    roleLabel: 'Team Admin',
+                    assignedUid: registered.primaryAdmin.assignedUid ?? null,
+                    activationUrl,
+                    expiresAt: registered.inviteExpiresAt ?? '',
+                  })
+                : `Your M2 Report Team Admin account for "${registered.organization.name}" is ready. Assigned UID: ${registered.primaryAdmin.assignedUid ?? 'Assigned'}. Sign in using your assigned UID or Login ID and update your password on first login.`,
+              assignedUid: registered.primaryAdmin.assignedUid ?? null,
+              metadata: {
+                loginId: registered.primaryAdmin.loginId ?? null,
+                activationRequired: registered.activationRequired,
+                requiresPasswordChange: Boolean(registered.temporaryPassword),
+                expiresAt: registered.inviteExpiresAt ?? null,
+              },
+            }).catch(() => null)
+          : null;
+
+        return sendSuccess(
+          req,
+          res,
+          {
+            ...registered,
+            notifications: {
+              organization: orgNotification,
+              companyAdmin: adminNotification,
+            },
+          },
+          201,
+        );
       } catch (err) {
         next(err);
       }
@@ -848,13 +1133,14 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           ('status' in bodyObj ||
             'code' in bodyObj ||
             'slug' in bodyObj ||
+            'orgPrefix' in bodyObj ||
             'subscriptionTier' in bodyObj ||
             'subscriptionStatus' in bodyObj ||
             'seatLimit' in bodyObj ||
             'subscriptionReference' in bodyObj)
         ) {
           throw new AuthorizationError(
-            'Only Super Admins can modify organization codes, lifecycle status, or subscription references.',
+            'Only Super Admins can modify organization UID prefixes, codes, lifecycle status, or subscription references.',
           );
         }
 
@@ -870,19 +1156,28 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         }
 
         const orgId = Number(req.tenantContext!.organizationId);
-        const updated = await updateOrganizationDetails({
-          organizationId: orgId,
-          name: parsed.data.name,
-          contactEmail: parsed.data.contactEmail,
-          contactPhone: parsed.data.contactPhone,
-          address: parsed.data.address,
-          country: parsed.data.country,
-          organizationType: parsed.data.organizationType,
-          subscriptionReference:
-            principal.platformRole === 'super_admin'
-              ? parsed.data.subscriptionReference
-              : undefined,
-        });
+        let updated;
+        try {
+          updated = await updateOrganizationDetails({
+            organizationId: orgId,
+            name: parsed.data.name,
+            contactEmail: parsed.data.contactEmail,
+            contactPhone: parsed.data.contactPhone,
+            address: parsed.data.address,
+            country: parsed.data.country,
+            organizationType: parsed.data.organizationType,
+            subscriptionReference:
+              principal.platformRole === 'super_admin'
+                ? parsed.data.subscriptionReference
+                : undefined,
+            orgPrefix:
+              principal.platformRole === 'super_admin'
+                ? parsed.data.orgPrefix
+                : undefined,
+          });
+        } catch (domainErr) {
+          mapOrganizationDomainError(domainErr);
+        }
 
         if (!updated) {
           throw new NotFoundError('Organization workspace was not found.');
@@ -1312,21 +1607,20 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
   // --- Module 008: M2 Collect Engine ---
   router.use(createCollectRouter());
 
-  router.use(
-    '/analysis',
-    requireAuth,
-    resolveTenantContext({ required: true, requireActive: true }),
-    requirePermission('module:analysis:access'),
-    requireModuleAction('analysis', 'view'),
-    requireActiveSubscription('analysis'),
-    (_req, _res, next) => {
-      next(
-        new NotImplementedIntegrationError(
-          'M2 Analysis workflows are scheduled for later roadmap modules.',
-        ),
-      );
-    },
-  );
+  // --- Geo-Biometric Security Verification Enhancement ---
+  router.use(createVerificationRouter());
+
+  // --- Module 009: M2 Analysis Engine ---
+  router.use(createAnalysisRouter());
+
+  // --- Module 010: Dashboard & Reporting Engine ---
+  router.use(createReportingRouter());
+
+  // --- Module 011: Offline Synchronization & Background Jobs Engine ---
+  router.use(createSyncJobsRouter());
+
+  // --- Personnel Credentials & Protected Bank Details ---
+  router.use(createPersonnelRouter());
 
   return router;
 }

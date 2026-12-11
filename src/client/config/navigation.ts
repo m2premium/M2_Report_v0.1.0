@@ -19,9 +19,14 @@ export type NavViewId =
   | 'exports'
   | 'validation'
   | 'collect'
+  | 'analysis'
+  | 'reports'
+  | 'sync_jobs'
   | 'organizations'
   | 'roles'
   | 'team'
+  | 'verification'
+  | 'personnel'
   | 'audit';
 
 export interface NavItem {
@@ -140,6 +145,24 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
     label: 'Collect',
     description: 'Offline-capable field data collection, form sync, and approval routing',
   },
+  analysis: {
+    id: 'analysis',
+    path: '/modules/analysis',
+    label: 'Analysis',
+    description: 'Dynamic pivot tables, multi-field filters, statistical summaries, and chart reports',
+  },
+  reports: {
+    id: 'reports',
+    path: '/reports',
+    label: 'Reports',
+    description: 'Role-scoped unified reporting, dashboards, saved reports, and scheduled exports',
+  },
+  sync_jobs: {
+    id: 'sync_jobs',
+    path: '/sync-jobs',
+    label: 'Sync & Jobs',
+    description: 'Offline synchronization queue recovery and persistent background jobs monitor',
+  },
   organizations: {
     id: 'organizations',
     path: '/organizations',
@@ -157,6 +180,18 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
     path: '/org/team',
     label: 'Team & Limits',
     description: 'Organization seats and subscription status',
+  },
+  verification: {
+    id: 'verification',
+    path: '/org/verification',
+    label: 'Geo-Biometric',
+    description: 'Consent-backed face capture and GPS authorization',
+  },
+  personnel: {
+    id: 'personnel',
+    path: '/personnel',
+    label: 'Personnel Credentials',
+    description: 'Profile registry, modification, financial details, and security reset',
   },
   audit: {
     id: 'audit',
@@ -176,10 +211,15 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'payments',
     'validation',
     'collect',
+    'analysis',
+    'reports',
+    'sync_jobs',
     'files',
     'exports',
     'roles',
     'modules',
+    'verification',
+    'personnel',
     'audit',
     'activity',
   ],
@@ -195,11 +235,16 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'team',
     'validation',
     'collect',
+    'analysis',
+    'reports',
+    'sync_jobs',
     'queue',
     'submission_history',
     'files',
     'exports',
     'modules',
+    'verification',
+    'personnel',
     'audit',
     'activity',
   ],
@@ -207,11 +252,16 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'overview',
     'validation',
     'collect',
+    'analysis',
+    'reports',
+    'sync_jobs',
     'my_submissions',
     'submission_history',
     'files',
     'exports',
     'modules',
+    'verification',
+    'personnel',
     'activity',
   ],
 };
@@ -222,16 +272,19 @@ const ROLE_CUSTOM_LABELS: Partial<
   super_admin: {
     overview: 'Platform Overview',
     users: 'Users',
-    modules: 'Module Registry',
+    reports: 'Unified Reports',
+    modules: 'Modules',
     audit: 'Audit Trail',
   },
   org_admin: {
-    overview: 'Organization Dashboard',
-    audit: 'Organization Audit Log',
+    overview: 'Overview',
+    reports: 'Unified Reports',
+    audit: 'Activity Log',
   },
   org_user: {
-    overview: 'Workspace Home',
-    modules: 'Assigned Modules',
+    overview: 'Overview',
+    reports: 'My Reports',
+    modules: 'Modules',
     activity: 'My Activity',
   },
 };
@@ -255,7 +308,13 @@ export function pathnameForView(view: NavViewId): string {
 
 export function viewFromPathname(pathname: string): NavViewId | null {
   const normalized = pathname.replace(/\/+$/, '') || '/';
-  if (normalized === '/' || normalized === '/login') {
+  if (
+    normalized === '/' ||
+    normalized === '/login' ||
+    normalized === '/super-admin-login' ||
+    normalized === '/activate' ||
+    normalized === '/reset-password'
+  ) {
     return null;
   }
   const match = Object.values(ALL_NAV_ITEMS).find(
@@ -269,7 +328,7 @@ export function getRoleDisplayLabel(role: PlatformRole): string {
     return 'Super Admin';
   }
   if (role === 'org_admin') {
-    return 'Organization Admin';
+    return 'Team Admin';
   }
-  return 'Organization User';
+  return 'User';
 }

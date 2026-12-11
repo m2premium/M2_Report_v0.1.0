@@ -76,6 +76,12 @@ const ServerEnvSchema = z.object({
     .max(2000)
     .default(250),
   VALIDATION_ENCRYPTION_KEY: z.string().optional().default(''),
+  BIOMETRIC_DATA_ENCRYPTION_KEY: z.string().optional().default(''),
+  EMAIL_PROVIDER_MODE: z.enum(['disabled', 'webhook']).default('disabled'),
+  EMAIL_WEBHOOK_URL: z.string().optional().default(''),
+  EMAIL_API_KEY: z.string().optional().default(''),
+  EMAIL_FROM: z.string().optional().default(''),
+  TEMP_CREDENTIAL_TTL_HOURS: z.coerce.number().min(1).max(720).default(48),
   COLLECT_ALLOWED_EXTERNAL_HOSTS: z.string().optional().default(''),
 });
 
@@ -124,6 +130,13 @@ export interface ServerEnvironment {
   readonly bankVerificationConcurrency: number;
   readonly validationChunkSize: number;
   readonly validationEncryptionKey: string;
+  readonly biometricDataEncryptionKey: string;
+  readonly emailProviderMode: 'disabled' | 'webhook';
+  readonly emailWebhookUrl: string;
+  readonly emailApiKey: string;
+  readonly emailFrom: string;
+  readonly isEmailProviderConfigured: boolean;
+  readonly tempCredentialTtlHours: number;
   readonly collectAllowedExternalHosts: readonly string[];
 }
 
@@ -225,6 +238,17 @@ export function getServerEnv(): ServerEnvironment {
     bankVerificationConcurrency: data.BANK_VERIFICATION_CONCURRENCY,
     validationChunkSize: data.VALIDATION_CHUNK_SIZE,
     validationEncryptionKey: data.VALIDATION_ENCRYPTION_KEY.trim(),
+    biometricDataEncryptionKey: data.BIOMETRIC_DATA_ENCRYPTION_KEY.trim(),
+    emailProviderMode: data.EMAIL_PROVIDER_MODE,
+    emailWebhookUrl: data.EMAIL_WEBHOOK_URL.trim(),
+    emailApiKey: data.EMAIL_API_KEY.trim(),
+    emailFrom: data.EMAIL_FROM.trim(),
+    isEmailProviderConfigured: Boolean(
+      data.EMAIL_PROVIDER_MODE === 'webhook' &&
+        data.EMAIL_WEBHOOK_URL.trim().length > 0 &&
+        data.EMAIL_FROM.trim().length > 0,
+    ),
+    tempCredentialTtlHours: data.TEMP_CREDENTIAL_TTL_HOURS,
     collectAllowedExternalHosts: data.COLLECT_ALLOWED_EXTERNAL_HOSTS.split(',')
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean),

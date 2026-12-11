@@ -1065,6 +1065,9 @@ export interface SyncRecordPayloadInput {
   formVersionId: number;
   clientSubmissionId: string;
   idempotencyKey: string;
+  operationId?: string | null;
+  operationType?: string | null;
+  payloadRef?: string | null;
   title: string;
   rootAnswers: Record<string, unknown>;
   repeatEntries: readonly CollectRepeatEntryInput[];
@@ -1166,6 +1169,9 @@ export async function persistSyncedCollectRecord(
       recordId: existingByIdemp.id,
       clientSubmissionId: input.clientSubmissionId,
       idempotencyKey: input.idempotencyKey,
+      operationId: input.operationId ?? null,
+      operationType: input.operationType ?? null,
+      payloadRef: input.payloadRef ?? null,
       attemptNumber: input.attemptNumber ?? 1,
       outcome: 'DEDUPLICATED',
       clientOfflineCreatedAt: input.clientCreatedAt
@@ -1220,6 +1226,9 @@ export async function persistSyncedCollectRecord(
       recordId: existingByClientSub.id,
       clientSubmissionId: input.clientSubmissionId,
       idempotencyKey: input.idempotencyKey,
+      operationId: input.operationId ?? null,
+      operationType: input.operationType ?? null,
+      payloadRef: input.payloadRef ?? null,
       attemptNumber: input.attemptNumber ?? 1,
       outcome: 'CONFLICT',
       conflictReason: conflict.reason,
@@ -1257,6 +1266,9 @@ export async function persistSyncedCollectRecord(
       recordId: null,
       clientSubmissionId: input.clientSubmissionId,
       idempotencyKey: input.idempotencyKey,
+      operationId: input.operationId ?? null,
+      operationType: input.operationType ?? null,
+      payloadRef: input.payloadRef ?? null,
       attemptNumber: input.attemptNumber ?? 1,
       outcome: 'CONFLICT',
       conflictReason: conflict.reason,
@@ -1290,6 +1302,9 @@ export async function persistSyncedCollectRecord(
       recordId: null,
       clientSubmissionId: input.clientSubmissionId,
       idempotencyKey: input.idempotencyKey,
+      operationId: input.operationId ?? null,
+      operationType: input.operationType ?? null,
+      payloadRef: input.payloadRef ?? null,
       attemptNumber: input.attemptNumber ?? 1,
       outcome: 'VALIDATION_FAILED',
       errorMessage: validation.errors.map((e) => e.message).join('; '),
@@ -1303,6 +1318,9 @@ export async function persistSyncedCollectRecord(
       record: null,
       validationErrors: validation.errors.map((e) => ({
         path: e.path,
+        fieldName: e.fieldName,
+        label: e.label,
+        repeatEntryKey: e.repeatEntryKey,
         message: e.message,
       })),
     };
@@ -1420,6 +1438,9 @@ export async function persistSyncedCollectRecord(
       recordId: recordRow.id,
       clientSubmissionId: input.clientSubmissionId,
       idempotencyKey: input.idempotencyKey,
+      operationId: input.operationId ?? null,
+      operationType: input.operationType ?? null,
+      payloadRef: input.payloadRef ?? null,
       attemptNumber: input.attemptNumber ?? 1,
       outcome: 'SYNCED',
       clientOfflineCreatedAt: clientCreated,
@@ -1600,6 +1621,9 @@ export async function listCollectSyncLogsPaginated(input: {
       recordId: log.recordId ? String(log.recordId) : null,
       clientSubmissionId: log.clientSubmissionId,
       idempotencyKey: log.idempotencyKey,
+      operationId: log.operationId ?? null,
+      operationType: log.operationType ?? null,
+      payloadRef: log.payloadRef ?? null,
       attemptNumber: log.attemptNumber,
       outcome: log.outcome as CollectSyncLogRecord['outcome'],
       conflictReason: log.conflictReason,

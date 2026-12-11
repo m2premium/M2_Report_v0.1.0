@@ -1,8 +1,10 @@
 import { ArrowRight, BarChart3, ClipboardList, ShieldCheck } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { type ModuleDefinition } from './shared/registry/moduleRegistry.ts';
+import { AnchoredTiltButton } from './client/components/AnchoredTiltButton.tsx';
 import { AppShell } from './client/components/AppShell.tsx';
-import { LoginView } from './client/components/LoginView.tsx';
+import { ChangePasswordGate } from './client/components/ChangePasswordGate.tsx';
+import { LoginView, type LoginPortal } from './client/components/LoginView.tsx';
 import { ModuleCard } from './client/components/ModuleCard.tsx';
 import { ErrorState, LoadingState } from './client/components/StateViews.tsx';
 import {
@@ -61,6 +63,19 @@ const ValidationView = lazy(
   () => import('./client/views/ValidationView.tsx'),
 );
 const CollectView = lazy(() => import('./client/views/CollectView.tsx'));
+const AnalysisView = lazy(() => import('./client/views/AnalysisView.tsx'));
+const ReportingView = lazy(
+  () => import('./client/views/ReportingView.tsx'),
+);
+const SyncJobsView = lazy(
+  () => import('./client/views/SyncJobsView.tsx'),
+);
+const VerificationView = lazy(
+  () => import('./client/views/VerificationView.tsx'),
+);
+const PersonnelCredentialsView = lazy(
+  () => import('./client/views/PersonnelCredentialsView.tsx'),
+);
 
 const LANDING_PILLARS = [
   {
@@ -101,7 +116,13 @@ const LANDING_PILLARS = [
   },
 ] as const;
 
-function UnauthenticatedShell({ onOpenLogin }: { onOpenLogin: () => void }) {
+function UnauthenticatedShell({
+  onOpenLogin,
+  onOpenSuperAdminLogin,
+}: {
+  onOpenLogin: () => void;
+  onOpenSuperAdminLogin: () => void;
+}) {
   const { sessionExpiredMessage } = usePlatform();
 
   return (
@@ -110,7 +131,7 @@ function UnauthenticatedShell({ onOpenLogin }: { onOpenLogin: () => void }) {
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-6">
           <a
             href="#top"
-            className="min-h-[40px] inline-flex items-center px-4 py-1.5 text-base font-extrabold tracking-tight text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="m2-tactile-btn min-h-[40px] inline-flex items-center px-4 py-1.5 text-base font-extrabold tracking-tight text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
           >
             M2 Report
           </a>
@@ -119,7 +140,7 @@ function UnauthenticatedShell({ onOpenLogin }: { onOpenLogin: () => void }) {
             <button
               type="button"
               onClick={onOpenLogin}
-              className="min-h-[40px] px-5 py-1.5 text-sm font-extrabold text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] transition-all whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              className="m2-tactile-btn min-h-[40px] px-5 py-1.5 text-sm font-extrabold text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
             >
               Sign In
             </button>
@@ -148,11 +169,11 @@ function UnauthenticatedShell({ onOpenLogin }: { onOpenLogin: () => void }) {
           {LANDING_PILLARS.map((item) => {
             const Icon = item.icon;
             return (
-              <button
+              <AnchoredTiltButton
                 key={item.title}
                 type="button"
                 onClick={onOpenLogin}
-                className={`group w-full text-left cursor-pointer rounded-2xl border overflow-hidden transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${item.cardClass}`}
+                className={`group w-full text-left cursor-pointer rounded-2xl border overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${item.cardClass}`}
               >
                 <div className={`h-2 w-full ${item.topBarClass}`} />
                 <div className="p-4 sm:p-5 space-y-2.5 sm:space-y-3.5">
@@ -183,15 +204,21 @@ function UnauthenticatedShell({ onOpenLogin }: { onOpenLogin: () => void }) {
                     </p>
                   </div>
                 </div>
-              </button>
+              </AnchoredTiltButton>
             );
           })}
         </section>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white px-4 sm:px-6 py-2.5 sm:py-3 text-xs text-slate-500">
-        <div className="max-w-5xl mx-auto">
-          <span>M2 Report</span>
+      <footer className="border-t-[2px] border-slate-300 bg-white px-4 sm:px-6 py-2.5 text-xs text-slate-600">
+        <div className="max-w-5xl mx-auto flex items-center justify-between">
+          <button
+            type="button"
+            onClick={onOpenSuperAdminLogin}
+            className="m2-tactile-btn min-h-[40px] px-4 py-1.5 text-xs sm:text-sm font-bold text-blue-900 hover:text-blue-950 bg-blue-50 hover:bg-blue-100 border-[3px] border-blue-600 rounded-lg shadow-[0_8px_20px_-4px_rgba(29,78,216,0.38)] cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+          >
+            M2 Report Super Admin
+          </button>
         </div>
       </footer>
     </div>
@@ -224,7 +251,10 @@ function AuthenticatedWorkspace({
 
   if (sessionLoading && !principal) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div
+        data-role-theme={effectiveRole}
+        className="min-h-screen bg-slate-50 flex items-center justify-center p-6"
+      >
         <div className="max-w-md w-full">
           <LoadingState label="Verifying workspace session..." rows={2} />
         </div>
@@ -234,7 +264,10 @@ function AuthenticatedWorkspace({
 
   if (sessionError && !principal) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div
+        data-role-theme={effectiveRole}
+        className="min-h-screen bg-slate-50 flex items-center justify-center p-6"
+      >
         <div className="max-w-lg w-full">
           <ErrorState
             title="Unable to verify workspace session"
@@ -246,9 +279,17 @@ function AuthenticatedWorkspace({
     );
   }
 
+  if (principal?.mustChangePassword) {
+    return <ChangePasswordGate />;
+  }
+
   const isAuthorizedForView = canRoleAccessView(effectiveRole, requestedView);
-  const isAdmin =
-    effectiveRole === 'super_admin' || effectiveRole === 'org_admin';
+  const isSuperAdmin = effectiveRole === 'super_admin';
+  const visibleModulesList = isSuperAdmin
+    ? modules
+    : effectiveRole === 'org_admin'
+      ? modules.filter((m) => m.id !== 'm2-core')
+      : modules.filter((m) => m.id !== 'm2-core' && m.authorized !== false);
 
   return (
     <AppShell activeView={requestedView} onNavigate={handleNavigate}>
@@ -272,11 +313,17 @@ function AuthenticatedWorkspace({
             module={selectedModule}
             onBack={() => setSelectedModule(null)}
             onOpenWorkspace={
-              selectedModule.id === 'm2-validation'
-                ? () => handleNavigate('validation')
-                : selectedModule.id === 'm2-collect'
-                  ? () => handleNavigate('collect')
-                  : undefined
+                selectedModule.id === 'm2-validation'
+                  ? () => handleNavigate('validation')
+                  : selectedModule.id === 'm2-collect'
+                    ? () => handleNavigate('collect')
+                    : selectedModule.id === 'm2-analysis'
+                      ? () => handleNavigate('analysis')
+                      : selectedModule.id === 'm2-reporting'
+                        ? () => handleNavigate('reports')
+                        : selectedModule.id === 'm2-sync-jobs'
+                          ? () => handleNavigate('sync_jobs')
+                          : undefined
             }
           />
         ) : requestedView === 'overview' ? (
@@ -286,6 +333,12 @@ function AuthenticatedWorkspace({
                 handleNavigate('validation');
               } else if (mod.id === 'm2-collect') {
                 handleNavigate('collect');
+              } else if (mod.id === 'm2-analysis') {
+                handleNavigate('analysis');
+              } else if (mod.id === 'm2-reporting') {
+                handleNavigate('reports');
+              } else if (mod.id === 'm2-sync-jobs') {
+                handleNavigate('sync_jobs');
               } else {
                 setSelectedModule(mod);
               }
@@ -302,27 +355,29 @@ function AuthenticatedWorkspace({
           <div className="space-y-6">
             <div>
               <h1 className="text-2xl font-bold text-slate-900">
-                {isAdmin ? 'Module Registry' : 'Assigned Modules'}
+                Modules
               </h1>
               <p className="mt-1 text-sm text-slate-600">
-                Select a module to inspect its workspace readiness and
-                boundaries.
+                Open a module workspace to begin work.
               </p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {(isAdmin
-                ? modules
-                : modules.filter((m) => m.id !== 'm2-core')
-              ).map((mod) => (
+              {visibleModulesList.map((mod) => (
                 <ModuleCard
                   key={mod.id}
                   module={mod}
-                  showTechnicalDetails={isAdmin}
+                  showTechnicalDetails={isSuperAdmin}
                   onSelect={(m) => {
                     if (m.id === 'm2-validation') {
                       handleNavigate('validation');
                     } else if (m.id === 'm2-collect') {
                       handleNavigate('collect');
+                    } else if (m.id === 'm2-analysis') {
+                      handleNavigate('analysis');
+                    } else if (m.id === 'm2-reporting') {
+                      handleNavigate('reports');
+                    } else if (m.id === 'm2-sync-jobs') {
+                      handleNavigate('sync_jobs');
                     } else {
                       setSelectedModule(m);
                     }
@@ -367,6 +422,12 @@ function AuthenticatedWorkspace({
           <ValidationView />
         ) : requestedView === 'collect' ? (
           <CollectView />
+        ) : requestedView === 'analysis' ? (
+          <AnalysisView />
+        ) : requestedView === 'reports' ? (
+          <ReportingView />
+        ) : requestedView === 'sync_jobs' ? (
+          <SyncJobsView onNavigate={handleNavigate} />
         ) : requestedView === 'users' ? (
           <UsersView />
         ) : requestedView === 'invites' ? (
@@ -377,6 +438,10 @@ function AuthenticatedWorkspace({
           <TeamLimitsView />
         ) : requestedView === 'audit' ? (
           <AuditTrailView />
+        ) : requestedView === 'verification' ? (
+          <VerificationView />
+        ) : requestedView === 'personnel' ? (
+          <PersonnelCredentialsView />
         ) : requestedView === 'activity' ? (
           <PersonalActivityView />
         ) : null}
@@ -388,14 +453,23 @@ function AuthenticatedWorkspace({
 function PlatformRouter() {
   const { isAuthenticated, authLoading, sessionExpiredMessage } = usePlatform();
 
-  const [showLogin, setShowLogin] = useState<boolean>(() => {
-    const initial = viewFromPathname(window.location.pathname);
+  const [authPortal, setAuthPortal] = useState<LoginPortal | null>(() => {
+    const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (pathname === '/super-admin-login') {
+      return 'super_admin';
+    }
+    const initial = viewFromPathname(pathname);
     const params = new URLSearchParams(window.location.search);
-    return (
-      window.location.pathname === '/login' ||
+    if (
+      pathname === '/login' ||
+      pathname === '/activate' ||
+      pathname === '/reset-password' ||
       initial !== null ||
       params.has('inviteToken')
-    );
+    ) {
+      return 'organization';
+    }
+    return null;
   });
   const [requestedView, setRequestedView] = useState<NavViewId>(
     () => viewFromPathname(window.location.pathname) ?? 'overview',
@@ -403,13 +477,22 @@ function PlatformRouter() {
 
   useEffect(() => {
     const onPopState = () => {
-      const next = viewFromPathname(window.location.pathname);
+      const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+      if (pathname === '/super-admin-login') {
+        setAuthPortal('super_admin');
+        return;
+      }
+      const next = viewFromPathname(pathname);
       if (next) {
         setRequestedView(next);
-      } else if (window.location.pathname === '/login') {
-        setShowLogin(true);
+      } else if (
+        pathname === '/login' ||
+        pathname === '/activate' ||
+        pathname === '/reset-password'
+      ) {
+        setAuthPortal('organization');
       } else {
-        setShowLogin(false);
+        setAuthPortal(null);
         setRequestedView('overview');
       }
     };
@@ -419,9 +502,24 @@ function PlatformRouter() {
 
   useEffect(() => {
     if (!isAuthenticated && sessionExpiredMessage) {
-      setShowLogin(true);
+      setAuthPortal((prev) => prev ?? 'organization');
     }
   }, [isAuthenticated, sessionExpiredMessage]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      const p = window.location.pathname.replace(/\/+$/, '') || '/';
+      if (
+        p === '/' ||
+        p === '/login' ||
+        p === '/super-admin-login' ||
+        p === '/activate' ||
+        p === '/reset-password'
+      ) {
+        window.history.replaceState(null, '', pathnameForView(requestedView));
+      }
+    }
+  }, [isAuthenticated, requestedView]);
 
   const navigateToView = (view: NavViewId) => {
     setRequestedView(view);
@@ -442,11 +540,12 @@ function PlatformRouter() {
   }
 
   if (!isAuthenticated) {
-    if (showLogin || sessionExpiredMessage) {
+    if (authPortal || sessionExpiredMessage) {
       return (
         <LoginView
+          portal={authPortal ?? 'organization'}
           onCancel={() => {
-            setShowLogin(false);
+            setAuthPortal(null);
             if (window.location.pathname !== '/') {
               window.history.pushState(null, '', '/');
             }
@@ -457,8 +556,12 @@ function PlatformRouter() {
     return (
       <UnauthenticatedShell
         onOpenLogin={() => {
-          setShowLogin(true);
+          setAuthPortal('organization');
           window.history.pushState(null, '', '/login');
+        }}
+        onOpenSuperAdminLogin={() => {
+          setAuthPortal('super_admin');
+          window.history.pushState(null, '', '/super-admin-login');
         }}
       />
     );

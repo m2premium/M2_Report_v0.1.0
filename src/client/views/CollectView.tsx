@@ -15,6 +15,7 @@ import type {
   CollectSubmissionRecord,
   CollectSyncLogRecord,
 } from '../../shared/types/collect.ts';
+import type { OfflineSyncOperation } from '../../shared/types/syncJobs.ts';
 import type { PaginatedResult } from '../../shared/types/common.ts';
 import { CollectFormRenderer } from '../components/collect/CollectFormRenderer.tsx';
 import { CollectRecordsPanel } from '../components/collect/CollectRecordsPanel.tsx';
@@ -33,13 +34,12 @@ import {
   checkAndDownloadFormUpdates,
   createNewLocalDraft,
   downloadAndCacheFormVersion,
-  processCollectSyncQueue,
+  enqueueDraftForOfflineSync,
   resolveCollectDraftConflict,
   syncSingleDraft,
   upgradePinnedDraftToLatestVersion,
   type ManualUpdateResult,
 } from '../lib/collectSyncEngine.ts';
-import { useOnlineStatus } from '../lib/useOnlineStatus.ts';
 
 type CollectTab =
   | 'capture'
@@ -49,9 +49,16 @@ type CollectTab =
   | 'manage';
 
 export default function CollectView() {
-  const { apiClient, activeOrganizationId, principal, effectiveRole } =
-    usePlatform();
-  const isOnline = useOnlineStatus();
+  const {
+    apiClient,
+    activeOrganizationId,
+    principal,
+    effectiveRole,
+    isOnline,
+    isSyncingOfflineQueue,
+    offlineSyncProgress,
+    triggerOfflineSyncNow,
+  } = usePlatform();
   const isAdmin =
     effectiveRole === 'super_admin' || effectiveRole === 'org_admin';
 
@@ -62,6 +69,9 @@ export default function CollectView() {
     [],
   );
   const [drafts, setDrafts] = useState<CollectLocalDraft[]>([]);
+  const [syncOperations, setSyncOperations] = useState<OfflineSyncOperation[]>(
+    [],
+  );
   const [recordsPage, setRecordsPage] =
     useState<PaginatedResult<CollectSubmissionRecord> | null>(null);
   const [syncLogs, setSyncLogs] = useState<CollectSyncLogRecord[]>([]);
@@ -86,15 +96,18 @@ export default function CollectView() {
     if (!activeOrganizationId) {
       setCachedForms([]);
       setDrafts([]);
+      setSyncOperations([]);
       return;
     }
     const store = getDefaultCollectOfflineStore();
-    const [cached, localDrafts] = await Promise.all([
+    const [cached, localDrafts, ops] = await Promise.all([
       store.listCachedFormsForOrg(activeOrganizationId),
       store.listDraftsForOrg(activeOrganizationId, principal?.userId),
+      store.listSyncOperationsForOrg(activeOrganizationId, principal?.userId),
     ]);
     setCachedForms(cached);
     setDrafts(localDrafts);
+    setSyncOperations(ops);
   }, [activeOrganizationId, principal?.userId]);
 
   const loadWorkspaceData = useCallback(async () => {
@@ -160,26 +173,16 @@ export default function CollectView() {
     void loadWorkspaceData();
   }, [loadWorkspaceData]);
 
-  // Automatic background queue sync when device comes back online
   useEffect(() => {
-    if (!isOnline || !activeOrganizationId) return;
-    const hasPending = drafts.some((d) => d.syncState === 'PENDING');
-    if (!hasPending) return;
-
-    void processCollectSyncQueue({
-      apiClient,
-      organizationId: activeOrganizationId,
-      userId: principal?.userId,
-      includeFailed: false,
-    }).then(async (res) => {
-      if (res.processed > 0) {
-        setNotice(
-          `Connection restored: synced ${res.synced} of ${res.processed} queued record(s).`,
-        );
-        await loadWorkspaceData();
-      }
-    });
-  }, [isOnline, activeOrganizationId, drafts, apiClient, principal?.userId, loadWorkspaceData]);
+    if (typeof window === 'undefined') return;
+    const onQueueUpdate = () => {
+      void refreshLocalOfflineData();
+    };
+    window.addEventListener('m2-offline-queue-updated', onQueueUpdate);
+    return () => {
+      window.removeEventListener('m2-offline-queue-updated', onQueueUpdate);
+    };
+  }, [refreshLocalOfflineData]);
 
   const handleDownloadFormOffline = async (formId: string) => {
     if (!activeOrganizationId) return;
@@ -296,15 +299,15 @@ export default function CollectView() {
     setError(null);
     setSyncingAll(true);
     try {
-      const res = await processCollectSyncQueue({
-        apiClient,
-        organizationId: activeOrganizationId,
-        userId: principal?.userId,
+      const res = await triggerOfflineSyncNow({
         includeFailed: true,
+        respectBackoff: false,
       });
-      setNotice(
-        `Processed ${res.processed} queued item(s): ${res.synced} synced, ${res.conflicts} conflict(s), ${res.failed} failed.`,
-      );
+      if (res) {
+        setNotice(
+          `Processed ${res.processed} queued item(s): ${res.synced} synced, ${res.requiresReview} review needed, ${res.conflicts} conflict(s), ${res.failed} failed.`,
+        );
+      }
       await loadWorkspaceData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Queue sync encountered an error.');
@@ -331,6 +334,7 @@ export default function CollectView() {
     (d) =>
       d.syncState === 'PENDING' ||
       d.syncState === 'FAILED' ||
+      d.syncState === 'REQUIRES_REVIEW' ||
       d.syncState === 'CONFLICT',
   ).length;
   const activeFormsList = forms.filter((f) => f.status === 'ACTIVE');
@@ -468,19 +472,28 @@ export default function CollectView() {
             }}
             onQueueAndSync={async (draft) => {
               const store = getDefaultCollectOfflineStore();
-              await store.putDraft(draft);
+              const { draft: queuedDraft } = await enqueueDraftForOfflineSync({
+                store,
+                draft,
+              });
               setActiveCapture(null);
 
               if (isOnline) {
                 const syncRes = await syncSingleDraft({
                   apiClient,
                   store,
-                  localId: draft.localId,
+                  localId: queuedDraft.localId,
                 });
                 if (syncRes.status === 'SYNCED') {
                   setNotice(
                     `Record synced cleanly (${syncRes.record?.recordCode ?? 'saved'}).`,
                   );
+                } else if (syncRes.status === 'REQUIRES_REVIEW') {
+                  setError(
+                    syncRes.message ??
+                      'Validation failed on one or more fields. Review and fix the record in the Sync Queue tab.',
+                  );
+                  setActiveTab('queue');
                 } else if (syncRes.status === 'CONFLICT') {
                   setError(
                     syncRes.message ??
@@ -610,17 +623,21 @@ export default function CollectView() {
       ) : activeTab === 'queue' ? (
         <SyncQueuePanel
           queueDrafts={queueDrafts}
+          syncOperations={syncOperations}
           syncLogs={syncLogs}
           isOnline={isOnline}
-          syncingAll={syncingAll}
+          syncingAll={syncingAll || isSyncingOfflineQueue}
+          syncProgress={offlineSyncProgress}
           onSyncAll={handleSyncAllQueued}
           onRetrySingle={async (localId) => {
             const res = await syncSingleDraft({ apiClient, localId });
-            setNotice(
-              res.status === 'SYNCED'
-                ? 'Queued record synced cleanly.'
-                : res.message ?? 'Retry could not finish yet.',
-            );
+            if (res.status === 'SYNCED') {
+              setNotice('Queued record synced cleanly.');
+            } else if (res.status === 'REQUIRES_REVIEW') {
+              setError(res.message ?? 'Validation failed — edit & fix fields before retrying.');
+            } else {
+              setNotice(res.message ?? 'Retry could not finish yet.');
+            }
             await loadWorkspaceData();
           }}
           onEditDraft={(draft) => void handleResumeDraft(draft)}

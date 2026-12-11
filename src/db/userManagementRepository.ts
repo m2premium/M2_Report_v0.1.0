@@ -30,11 +30,20 @@ import {
 import { getActiveSubscriptionForEnforcement } from './subscriptionRepository.ts';
 import {
   generateOpaqueToken,
+  generateTemporaryPassword,
   hashPassword,
   hashToken,
   validatePasswordStrength,
   verifyPassword,
 } from '../server/auth/password.ts';
+import { getServerEnv } from '../server/config/env.ts';
+import {
+  buildActivationUrl,
+  buildM2ActivationEmailBody,
+  dispatchRegistrationEmailNotification,
+  recordRegistrationLifecycleNotification,
+} from '../server/services/registrationNotificationService.ts';
+import { allocateNextMemberUidTx } from '../server/services/uidService.ts';
 import type { PaginatedResult } from '../shared/types/common.ts';
 import {
   ALL_GRANULAR_PERMISSIONS,
@@ -50,6 +59,8 @@ import {
   type OrganizationSeatPolicy,
   type PlatformRole,
   type PlatformUserStatistics,
+  type RegistrationNotificationRecord,
+  type SubscriptionPlanFeatures,
   type UserInvitationRecord,
   type UserSummaryRecord,
 } from '../shared/types/tenant.ts';
@@ -60,6 +71,7 @@ export class UserDomainError extends Error {
     | 'USER_NOT_FOUND'
     | 'MEMBER_NOT_FOUND'
     | 'EMAIL_ALREADY_EXISTS'
+    | 'LOGIN_ID_ALREADY_EXISTS'
     | 'MEMBER_ALREADY_EXISTS'
     | 'INVITE_ALREADY_PENDING'
     | 'INVITE_NOT_FOUND'
@@ -67,11 +79,13 @@ export class UserDomainError extends Error {
     | 'INVITE_EXPIRED_OR_REVOKED'
     | 'SUBSCRIPTION_INACTIVE'
     | 'SUBSCRIPTION_LIMIT_REACHED'
+    | 'SUBSCRIPTION_FEATURE_DISABLED'
     | 'CANNOT_MODIFY_SUPER_ADMIN'
     | 'SELF_ESCALATION_BLOCKED'
     | 'PERMISSION_CEILING_EXCEEDED'
     | 'CANNOT_DISABLE_SELF'
     | 'CANNOT_SUSPEND_PRIMARY_ADMIN'
+    | 'ORG_SUSPENDED'
     | 'INVALID_PASSWORD'
     | 'INVALID_OPERATION';
 
@@ -205,9 +219,54 @@ function computeEffectivePermissions(
   return ALL_GRANULAR_PERMISSIONS.filter((code) => effective.has(code));
 }
 
+function normalizeLoginId(value?: string | null): string | null {
+  if (!value) {
+    return null;
+  }
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isPermissionAllowedBySubscription(
+  code: GranularPermissionCode,
+  features?: SubscriptionPlanFeatures | null,
+): boolean {
+  if (!features) {
+    return true;
+  }
+  if (code.startsWith('validation:') && !features.validation) {
+    return false;
+  }
+  if (code.startsWith('collect:') && !features.collect) {
+    return false;
+  }
+  if (code.startsWith('analysis:') && !features.analysis) {
+    return false;
+  }
+  return true;
+}
+
+function assertSubscriptionAllowsPermissions(
+  requested: readonly GranularPermissionCode[],
+  features?: SubscriptionPlanFeatures | null,
+): void {
+  if (!features) {
+    return;
+  }
+  for (const code of requested) {
+    if (!isPermissionAllowedBySubscription(code, features)) {
+      throw new UserDomainError(
+        'SUBSCRIPTION_FEATURE_DISABLED',
+        `Permission "${code}" is not included in the organization's active subscription plan.`,
+      );
+    }
+  }
+}
+
 function validateRequestedPermissionsForRole(
   role: OrganizationMemberRole,
   requested: readonly string[],
+  features?: SubscriptionPlanFeatures | null,
 ): GranularPermissionCode[] {
   const ceiling =
     role === 'org_admin' ? VALID_GRANULAR_SET : ORG_USER_CEILING_SET;
@@ -234,6 +293,7 @@ function validateRequestedPermissionsForRole(
     }
   }
 
+  assertSubscriptionAllowsPermissions(validated, features);
   return validated;
 }
 
@@ -280,9 +340,21 @@ export async function expireDueInvitations(
         targetId: String(invite.id),
         details: {
           email: invite.email,
+          assignedUid: invite.assignedUid ?? null,
           expiredAt: invite.expiresAt.toISOString(),
         },
         requestId,
+      }).catch(() => undefined);
+
+      await recordRegistrationLifecycleNotification({
+        organizationId: invite.organizationId,
+        invitationId: invite.id,
+        eventType: 'activation.failed_or_expired',
+        recipientEmail: invite.email,
+        subject: 'Invitation Expired',
+        assignedUid: invite.assignedUid ?? null,
+        status: 'EXPIRED',
+        errorMessage: `Activation invitation expired at ${invite.expiresAt.toISOString()}.`,
       }).catch(() => undefined);
     }
   }
@@ -386,7 +458,10 @@ export async function getOrgUsersDashboardSummary(
   organizationId: number,
   now: Date = new Date(),
 ): Promise<OrgUsersDashboardSummary> {
-  const seatPolicy = await getOrganizationSeatPolicy(organizationId, now);
+  const [seatPolicy, subCheck] = await Promise.all([
+    getOrganizationSeatPolicy(organizationId, now),
+    getActiveSubscriptionForEnforcement(organizationId, now),
+  ]);
 
   const [totalRow] = await db
     .select({ total: count() })
@@ -399,6 +474,9 @@ export async function getOrgUsersDashboardSummary(
     pendingInvites: seatPolicy.pendingInvites,
     availableSeats: seatPolicy.availableSeats,
     seatPolicy,
+    subscriptionFeatures: subCheck.active
+      ? (subCheck.subscription?.features ?? null)
+      : null,
   };
 }
 
@@ -435,7 +513,12 @@ export async function listOrganizationMembersAdvanced(input: {
   if (input.search && input.search.trim().length > 0) {
     const pattern = `%${input.search.trim()}%`;
     conditions.push(
-      or(ilike(users.email, pattern), ilike(users.displayName, pattern))!,
+      or(
+        ilike(users.email, pattern),
+        ilike(users.loginId, pattern),
+        ilike(users.assignedUid, pattern),
+        ilike(users.displayName, pattern),
+      )!,
     );
   }
 
@@ -453,9 +536,11 @@ export async function listOrganizationMembersAdvanced(input: {
     .select({
       membership: organizationMemberships,
       user: users,
+      credentialMustChange: userCredentials.mustChangePassword,
     })
     .from(organizationMemberships)
     .innerJoin(users, eq(organizationMemberships.userId, users.id))
+    .leftJoin(userCredentials, eq(userCredentials.userId, users.id))
     .where(whereClause)
     .orderBy(desc(organizationMemberships.createdAt))
     .limit(input.limit)
@@ -485,29 +570,34 @@ export async function listOrganizationMembersAdvanced(input: {
     permByUser.set(p.userId, arr);
   }
 
-  const items: OrganizationMemberRecord[] = rows.map(({ membership, user }) => {
-    const role = normalizeMemberRole(membership.role);
-    return {
-      membershipId: String(membership.id),
-      organizationId: String(membership.organizationId),
-      userId: String(user.id),
-      email: user.email,
-      displayName: user.displayName,
-      memberRole: role,
-      membershipStatus: normalizeMembershipStatus(membership.status),
-      accountStatus: normalizeAccountStatus(user.accountStatus),
-      isPrimaryAdmin: org.primaryAdminUserId === user.id,
-      lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
-      lastActivityAt: membership.lastActivityAt
-        ? membership.lastActivityAt.toISOString()
-        : null,
-      grantedPermissions: computeEffectivePermissions(
-        role,
-        permByUser.get(user.id) ?? [],
-      ),
-      joinedAt: membership.createdAt.toISOString(),
-    };
-  });
+  const items: OrganizationMemberRecord[] = rows.map(
+    ({ membership, user, credentialMustChange }) => {
+      const role = normalizeMemberRole(membership.role);
+      return {
+        membershipId: String(membership.id),
+        organizationId: String(membership.organizationId),
+        userId: String(user.id),
+        loginId: user.loginId ?? null,
+        assignedUid: user.assignedUid ?? null,
+        email: user.email,
+        displayName: user.displayName,
+        memberRole: role,
+        membershipStatus: normalizeMembershipStatus(membership.status),
+        accountStatus: normalizeAccountStatus(user.accountStatus),
+        isPrimaryAdmin: org.primaryAdminUserId === user.id,
+        mustChangePassword: Boolean(credentialMustChange),
+        lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
+        lastActivityAt: membership.lastActivityAt
+          ? membership.lastActivityAt.toISOString()
+          : null,
+        grantedPermissions: computeEffectivePermissions(
+          role,
+          permByUser.get(user.id) ?? [],
+        ),
+        joinedAt: membership.createdAt.toISOString(),
+      };
+    },
+  );
 
   const totalPages = Math.max(1, Math.ceil(total / input.limit));
   return {
@@ -523,35 +613,104 @@ export async function listOrganizationMembersAdvanced(input: {
 
 export async function addUserDirectlyToOrganization(input: {
   organizationId: number;
-  email: string;
+  email?: string | null;
+  loginId?: string | null;
   displayName?: string | null;
-  password: string;
+  password?: string | null;
+  issueTemporaryPassword?: boolean;
+  sendActivationInvite?: boolean;
   memberRole: OrganizationMemberRole;
   initialPermissions?: readonly string[];
   actorUserId: number;
   actorRole: PlatformRole;
   requestId?: string;
-}): Promise<OrganizationMemberRecord> {
-  const normalizedEmail = input.email.trim().toLowerCase();
+}): Promise<
+  OrganizationMemberRecord & {
+    temporaryPassword?: string;
+    rawInviteToken?: string;
+    activationRequired?: boolean;
+    invitation?: UserInvitationRecord;
+    notification?: RegistrationNotificationRecord;
+  }
+> {
+  if (input.actorRole !== 'super_admin' && input.memberRole !== 'org_user') {
+    throw new UserDomainError(
+      'SELF_ESCALATION_BLOCKED',
+      'Team Admins can only create User accounts within their organization.',
+    );
+  }
+
+  const env = getServerEnv();
+  const normalizedLoginId = normalizeLoginId(input.loginId);
+  const useActivationInviteFlow = Boolean(
+    input.sendActivationInvite &&
+      !input.issueTemporaryPassword &&
+      (!input.password || !input.password.trim()),
+  );
+
+  if (useActivationInviteFlow && (!input.email || !input.email.trim())) {
+    throw new UserDomainError(
+      'INVALID_OPERATION',
+      'A valid email address is required to send an account activation link.',
+    );
+  }
+
+  const rawEmail =
+    input.email?.trim() ||
+    (normalizedLoginId ? `${normalizedLoginId}@team.m2report.local` : '');
+  if (!rawEmail) {
+    throw new UserDomainError(
+      'INVALID_OPERATION',
+      'Provide a Login ID or email address.',
+    );
+  }
+  const normalizedEmail = rawEmail.toLowerCase();
   const seatPolicy = await getOrganizationSeatPolicy(input.organizationId);
   assertSeatPolicyAllowsAddition(seatPolicy);
+
+  const subCheck = await getActiveSubscriptionForEnforcement(input.organizationId);
+  const subFeatures = subCheck.active
+    ? (subCheck.subscription?.features ?? null)
+    : null;
 
   const requestedPermissions = input.initialPermissions
     ? validateRequestedPermissionsForRole(
         input.memberRole,
         input.initialPermissions,
+        subFeatures,
       )
-    : [...getDefaultPermissionsForMemberRole(input.memberRole)];
+    : getDefaultPermissionsForMemberRole(input.memberRole).filter((code) =>
+        isPermissionAllowedBySubscription(code, subFeatures),
+      );
 
-  const strength = validatePasswordStrength(input.password);
-  if (!strength.valid) {
-    throw new UserDomainError(
-      'INVALID_PASSWORD',
-      strength.errors.join(' '),
-    );
-  }
-  const passwordHash = await hashPassword(input.password);
+  const isTempCredential = Boolean(
+    !useActivationInviteFlow &&
+      (input.issueTemporaryPassword || !input.password || !input.password.trim()),
+  );
+  let passwordHash: string | null = null;
+  let generatedTempPassword: string | undefined;
   const now = new Date();
+  let tempPasswordExpiresAt: Date | null = null;
+
+  if (!useActivationInviteFlow) {
+    const rawPasswordToHash =
+      input.password && input.password.trim().length > 0
+        ? input.password
+        : generateTemporaryPassword(14);
+    generatedTempPassword = isTempCredential ? rawPasswordToHash : undefined;
+
+    const strength = validatePasswordStrength(rawPasswordToHash);
+    if (!strength.valid) {
+      throw new UserDomainError(
+        'INVALID_PASSWORD',
+        strength.errors.join(' '),
+      );
+    }
+    passwordHash = await hashPassword(rawPasswordToHash);
+    tempPasswordExpiresAt = isTempCredential
+      ? new Date(now.getTime() + env.tempCredentialTtlHours * 3600 * 1000)
+      : null;
+  }
 
   const created = await db.transaction(async (tx) => {
     const [org] = await tx
@@ -564,6 +723,21 @@ export async function addUserDirectlyToOrganization(input: {
       throw new UserDomainError('ORG_NOT_FOUND', 'Organization was not found.');
     }
 
+    if (normalizedLoginId) {
+      const [dupLogin] = await tx
+        .select({ id: users.id, email: users.email })
+        .from(users)
+        .where(eq(users.loginId, normalizedLoginId))
+        .limit(1);
+
+      if (dupLogin && dupLogin.email !== normalizedEmail) {
+        throw new UserDomainError(
+          'LOGIN_ID_ALREADY_EXISTS',
+          'This Login ID is already assigned to another account.',
+        );
+      }
+    }
+
     const [existingUser] = await tx
       .select()
       .from(users)
@@ -572,12 +746,37 @@ export async function addUserDirectlyToOrganization(input: {
 
     let targetUser = existingUser;
 
+    let rawInviteToken: string | undefined;
+    let inviteRow: typeof userInvitations.$inferSelect | undefined;
+
     if (targetUser) {
       if (targetUser.platformRole === 'super_admin' && input.actorRole !== 'super_admin') {
         throw new UserDomainError(
           'CANNOT_MODIFY_SUPER_ADMIN',
           'Cannot add or modify a Super Admin account from organization administration.',
         );
+      }
+
+      let allocatedUid = targetUser.assignedUid ?? null;
+      if (!allocatedUid && targetUser.platformRole !== 'super_admin') {
+        const uidAlloc = await allocateNextMemberUidTx(tx, input.organizationId);
+        allocatedUid = uidAlloc.assignedUid;
+      }
+
+      if (
+        (normalizedLoginId && targetUser.loginId !== normalizedLoginId) ||
+        allocatedUid !== targetUser.assignedUid
+      ) {
+        const [u] = await tx
+          .update(users)
+          .set({
+            loginId: normalizedLoginId ?? targetUser.loginId,
+            assignedUid: allocatedUid,
+            updatedAt: now,
+          })
+          .where(eq(users.id, targetUser.id))
+          .returning();
+        targetUser = u;
       }
 
       const [existingMembership] = await tx
@@ -598,37 +797,55 @@ export async function addUserDirectlyToOrganization(input: {
         );
       }
     } else {
+      const uidAlloc = await allocateNextMemberUidTx(tx, input.organizationId);
+      const effectiveLoginId =
+        normalizedLoginId ?? uidAlloc.assignedUid.toLowerCase();
+
       const [insertedUser] = await tx
         .insert(users)
         .values({
           uid: `local_${crypto.randomUUID()}`,
+          loginId: effectiveLoginId,
+          assignedUid: uidAlloc.assignedUid,
           email: normalizedEmail,
           displayName: input.displayName?.trim() || null,
           platformRole: input.memberRole,
-          accountStatus: 'active',
+          accountStatus: useActivationInviteFlow ? 'pending_activation' : 'active',
         })
         .returning();
 
       targetUser = insertedUser;
 
-      await tx.insert(userCredentials).values({
-        userId: targetUser.id,
-        passwordHash,
-        algorithm: 'scrypt',
-        failedAttempts: 0,
-      });
+      if (!useActivationInviteFlow && passwordHash) {
+        await tx.insert(userCredentials).values({
+          userId: targetUser.id,
+          passwordHash,
+          algorithm: 'scrypt',
+          failedAttempts: 0,
+          mustChangePassword: isTempCredential,
+          tempPasswordExpiresAt,
+        });
+      }
     }
 
-    // Never elevate platformRole to super_admin; only promote org_user -> org_admin if requested
+    // Never elevate platformRole to super_admin; only Super Admin can elevate org_user -> org_admin
     if (
+      input.actorRole === 'super_admin' &&
       targetUser.platformRole === 'org_user' &&
       input.memberRole === 'org_admin'
     ) {
-      await tx
+      const [u] = await tx
         .update(users)
         .set({ platformRole: 'org_admin', updatedAt: now })
-        .where(eq(users.id, targetUser.id));
+        .where(eq(users.id, targetUser.id))
+        .returning();
+      targetUser = u;
     }
+
+    const membershipStatus =
+      useActivationInviteFlow && targetUser.accountStatus === 'pending_activation'
+        ? 'invited'
+        : 'active';
 
     const [membership] = await tx
       .insert(organizationMemberships)
@@ -636,7 +853,7 @@ export async function addUserDirectlyToOrganization(input: {
         organizationId: input.organizationId,
         userId: targetUser.id,
         role: input.memberRole,
-        status: 'active',
+        status: membershipStatus,
         invitedByUserId: input.actorUserId,
         updatedAt: now,
       })
@@ -682,28 +899,65 @@ export async function addUserDirectlyToOrganization(input: {
         });
     }
 
-    // Cancel any open invitation for this email in this org
-    await tx
-      .update(userInvitations)
-      .set({
-        status: 'ACCEPTED',
-        acceptedByUserId: targetUser.id,
-        acceptedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(userInvitations.organizationId, input.organizationId),
-          eq(userInvitations.email, normalizedEmail),
-          eq(userInvitations.status, 'PENDING'),
-        ),
-      );
+    if (useActivationInviteFlow) {
+      await tx
+        .update(userInvitations)
+        .set({ status: 'REVOKED', revokedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(userInvitations.organizationId, input.organizationId),
+            eq(userInvitations.email, normalizedEmail),
+            eq(userInvitations.status, 'PENDING'),
+          ),
+        );
+
+      rawInviteToken = generateOpaqueToken(32);
+      const tokenHash = hashToken(rawInviteToken);
+      const inviteExpiresAt = new Date(now.getTime() + 72 * 3600 * 1000);
+      const [insertedInvite] = await tx
+        .insert(userInvitations)
+        .values({
+          organizationId: input.organizationId,
+          email: normalizedEmail,
+          displayName: targetUser.displayName,
+          invitedRole: input.memberRole,
+          initialPermissions: [...requestedPermissions],
+          tokenHash,
+          assignedUid: targetUser.assignedUid,
+          status: 'PENDING',
+          invitedByUserId: input.actorUserId,
+          expiresAt: inviteExpiresAt,
+          lastSentAt: now,
+          resendCount: 0,
+        })
+        .returning();
+      inviteRow = insertedInvite;
+    } else {
+      // Cancel any open invitation for this email in this org
+      await tx
+        .update(userInvitations)
+        .set({
+          status: 'ACCEPTED',
+          acceptedByUserId: targetUser.id,
+          acceptedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(userInvitations.organizationId, input.organizationId),
+            eq(userInvitations.email, normalizedEmail),
+            eq(userInvitations.status, 'PENDING'),
+          ),
+        );
+    }
 
     return {
       org,
       user: targetUser,
       membership,
       grantedPermissions: requestedPermissions,
+      rawInviteToken,
+      inviteRow,
     };
   });
 
@@ -717,22 +971,91 @@ export async function addUserDirectlyToOrganization(input: {
     targetId: String(created.user.id),
     details: {
       email: created.user.email,
+      loginId: created.user.loginId ?? null,
+      assignedUid: created.user.assignedUid ?? null,
       memberRole: input.memberRole,
+      activationRequired: Boolean(created.rawInviteToken),
+      mustChangePassword: isTempCredential,
       permissionCount: created.grantedPermissions.length,
     },
     requestId: input.requestId,
   }).catch(() => undefined);
 
+  const notifEvent =
+    input.memberRole === 'org_admin' ? 'company_admin.created' : 'user.created';
+  const activationUrl = created.rawInviteToken
+    ? buildActivationUrl(created.rawInviteToken)
+    : null;
+  const roleLabel = input.memberRole === 'org_admin' ? 'Team Admin' : 'User';
+  const notification = await dispatchRegistrationEmailNotification({
+    organizationId: input.organizationId,
+    userId: created.user.id,
+    invitationId: created.inviteRow?.id ?? undefined,
+    eventType: notifEvent,
+    recipientEmail: created.user.email,
+    subject: activationUrl
+      ? `${created.org.name} — Activate Your M2 Report Account (${created.user.assignedUid ?? created.user.loginId})`
+      : `${created.org.name} — M2 Report Account Provisioned (${created.user.assignedUid ?? created.user.loginId ?? 'Active'})`,
+    bodyText: activationUrl
+      ? buildM2ActivationEmailBody({
+          recipientName: created.user.displayName,
+          organizationName: created.org.name,
+          roleLabel,
+          assignedUid: created.user.assignedUid ?? null,
+          activationUrl,
+          expiresAt: created.inviteRow?.expiresAt ?? now,
+        })
+      : `Your M2 Report ${roleLabel} account for ${created.org.name} has been provisioned. Assigned UID: ${created.user.assignedUid ?? 'N/A'}. Sign in with your Login ID and change your password on first login.`,
+    assignedUid: created.user.assignedUid ?? null,
+    metadata: {
+      memberRole: input.memberRole,
+      activationRequired: Boolean(created.rawInviteToken),
+      mustChangePassword: isTempCredential,
+      expiresAt: created.inviteRow
+        ? created.inviteRow.expiresAt.toISOString()
+        : tempPasswordExpiresAt
+          ? tempPasswordExpiresAt.toISOString()
+          : null,
+    },
+  }).catch(() => undefined);
+
+  const invitationRecord: UserInvitationRecord | undefined = created.inviteRow
+    ? {
+        id: String(created.inviteRow.id),
+        organizationId: String(created.inviteRow.organizationId),
+        assignedUid: created.inviteRow.assignedUid ?? null,
+        email: created.inviteRow.email,
+        displayName: created.inviteRow.displayName,
+        invitedRole: normalizeMemberRole(created.inviteRow.invitedRole),
+        initialPermissions: created.grantedPermissions,
+        status: 'PENDING',
+        invitedByUserId: created.inviteRow.invitedByUserId
+          ? String(created.inviteRow.invitedByUserId)
+          : null,
+        expiresAt: created.inviteRow.expiresAt.toISOString(),
+        acceptedAt: null,
+        revokedAt: null,
+        lastSentAt: created.inviteRow.lastSentAt
+          ? created.inviteRow.lastSentAt.toISOString()
+          : null,
+        resendCount: created.inviteRow.resendCount,
+        createdAt: created.inviteRow.createdAt.toISOString(),
+      }
+    : undefined;
+
   return {
     membershipId: String(created.membership.id),
     organizationId: String(created.membership.organizationId),
     userId: String(created.user.id),
+    loginId: created.user.loginId ?? null,
+    assignedUid: created.user.assignedUid ?? null,
     email: created.user.email,
     displayName: created.user.displayName,
     memberRole: input.memberRole,
-    membershipStatus: 'active',
+    membershipStatus: normalizeMembershipStatus(created.membership.status),
     accountStatus: normalizeAccountStatus(created.user.accountStatus),
     isPrimaryAdmin: created.org.primaryAdminUserId === created.user.id,
+    mustChangePassword: isTempCredential,
     lastLoginAt: created.user.lastLoginAt
       ? created.user.lastLoginAt.toISOString()
       : null,
@@ -741,6 +1064,11 @@ export async function addUserDirectlyToOrganization(input: {
       : null,
     grantedPermissions: created.grantedPermissions,
     joinedAt: created.membership.createdAt.toISOString(),
+    temporaryPassword: generatedTempPassword,
+    rawInviteToken: created.rawInviteToken,
+    activationRequired: Boolean(created.rawInviteToken),
+    invitation: invitationRecord,
+    notification,
   };
 }
 
@@ -758,7 +1086,15 @@ export async function createUserInvitation(input: {
 }): Promise<{
   invitation: UserInvitationRecord;
   rawInviteToken: string;
+  notification?: RegistrationNotificationRecord;
 }> {
+  if (input.actorRole !== 'super_admin' && input.invitedRole !== 'org_user') {
+    throw new UserDomainError(
+      'SELF_ESCALATION_BLOCKED',
+      'Team Admins can only invite User accounts.',
+    );
+  }
+
   const effectiveNow = input.now ?? new Date();
   const normalizedEmail = input.email.trim().toLowerCase();
 
@@ -768,12 +1104,23 @@ export async function createUserInvitation(input: {
   );
   assertSeatPolicyAllowsAddition(seatPolicy);
 
+  const subCheck = await getActiveSubscriptionForEnforcement(
+    input.organizationId,
+    effectiveNow,
+  );
+  const subFeatures = subCheck.active
+    ? (subCheck.subscription?.features ?? null)
+    : null;
+
   const initialPermissions = input.initialPermissions
     ? validateRequestedPermissionsForRole(
         input.invitedRole,
         input.initialPermissions,
+        subFeatures,
       )
-    : [...getDefaultPermissionsForMemberRole(input.invitedRole)];
+    : getDefaultPermissionsForMemberRole(input.invitedRole).filter((code) =>
+        isPermissionAllowedBySubscription(code, subFeatures),
+      );
 
   const rawInviteToken = generateOpaqueToken(32);
   const tokenHash = hashToken(rawInviteToken);
@@ -837,6 +1184,15 @@ export async function createUserInvitation(input: {
       );
     }
 
+    const [org] = await tx
+      .select({ id: organizations.id, name: organizations.name })
+      .from(organizations)
+      .where(eq(organizations.id, input.organizationId))
+      .limit(1);
+
+    const uidAlloc = await allocateNextMemberUidTx(tx, input.organizationId);
+    const assignedUid = existingUser?.assignedUid ?? uidAlloc.assignedUid;
+
     const [inserted] = await tx
       .insert(userInvitations)
       .values({
@@ -846,13 +1202,16 @@ export async function createUserInvitation(input: {
         invitedRole: input.invitedRole,
         initialPermissions: [...initialPermissions],
         tokenHash,
+        assignedUid,
         status: 'PENDING',
         invitedByUserId: input.actorUserId,
         expiresAt,
+        lastSentAt: effectiveNow,
+        resendCount: 0,
       })
       .returning();
 
-    return inserted;
+    return { inserted, orgName: org?.name ?? 'M2 Report Organization' };
   });
 
   await recordOrganizationAuditEvent({
@@ -862,33 +1221,219 @@ export async function createUserInvitation(input: {
     action: 'invite.created',
     result: 'success',
     targetType: 'user_invitation',
-    targetId: String(created.id),
+    targetId: String(created.inserted.id),
     details: {
-      email: created.email,
+      email: created.inserted.email,
+      assignedUid: created.inserted.assignedUid ?? null,
       invitedRole: input.invitedRole,
       expiresAt: expiresAt.toISOString(),
     },
     requestId: input.requestId,
   }).catch(() => undefined);
 
+  const activationUrl = buildActivationUrl(rawInviteToken);
+  const roleLabel = input.invitedRole === 'org_admin' ? 'Team Admin' : 'User';
+  const notification = await dispatchRegistrationEmailNotification({
+    organizationId: input.organizationId,
+    invitationId: created.inserted.id,
+    eventType:
+      input.invitedRole === 'org_admin'
+        ? 'company_admin.created'
+        : 'user.created',
+    recipientEmail: created.inserted.email,
+    subject: `${created.orgName} — M2 Report Activation Invitation (${created.inserted.assignedUid ?? 'Member'})`,
+    bodyText: buildM2ActivationEmailBody({
+      recipientName: created.inserted.displayName,
+      organizationName: created.orgName,
+      roleLabel,
+      assignedUid: created.inserted.assignedUid ?? null,
+      activationUrl,
+      expiresAt,
+    }),
+    assignedUid: created.inserted.assignedUid ?? null,
+    metadata: {
+      invitationId: String(created.inserted.id),
+      invitedRole: input.invitedRole,
+      activationRequired: true,
+      expiresAt: expiresAt.toISOString(),
+    },
+  }).catch(() => undefined);
+
   return {
     invitation: {
-      id: String(created.id),
-      organizationId: String(created.organizationId),
-      email: created.email,
-      displayName: created.displayName,
-      invitedRole: normalizeMemberRole(created.invitedRole),
+      id: String(created.inserted.id),
+      organizationId: String(created.inserted.organizationId),
+      assignedUid: created.inserted.assignedUid ?? null,
+      email: created.inserted.email,
+      displayName: created.inserted.displayName,
+      invitedRole: normalizeMemberRole(created.inserted.invitedRole),
       initialPermissions,
       status: 'PENDING',
-      invitedByUserId: created.invitedByUserId
-        ? String(created.invitedByUserId)
+      invitedByUserId: created.inserted.invitedByUserId
+        ? String(created.inserted.invitedByUserId)
         : null,
-      expiresAt: created.expiresAt.toISOString(),
+      expiresAt: created.inserted.expiresAt.toISOString(),
       acceptedAt: null,
       revokedAt: null,
-      createdAt: created.createdAt.toISOString(),
+      lastSentAt: created.inserted.lastSentAt
+        ? created.inserted.lastSentAt.toISOString()
+        : null,
+      resendCount: created.inserted.resendCount,
+      createdAt: created.inserted.createdAt.toISOString(),
     },
     rawInviteToken,
+    notification,
+  };
+}
+
+export async function resendUserInvitation(input: {
+  organizationId: number;
+  invitationId: number;
+  expiresInHours?: number;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  now?: Date;
+  requestId?: string;
+}): Promise<{
+  invitation: UserInvitationRecord;
+  rawInviteToken: string;
+  notification?: RegistrationNotificationRecord;
+}> {
+  const effectiveNow = input.now ?? new Date();
+  const [existing] = await db
+    .select()
+    .from(userInvitations)
+    .where(
+      and(
+        eq(userInvitations.id, input.invitationId),
+        eq(userInvitations.organizationId, input.organizationId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    throw new UserDomainError(
+      'INVITE_NOT_FOUND',
+      'Invitation was not found for this organization.',
+    );
+  }
+
+  if (existing.status === 'ACCEPTED') {
+    throw new UserDomainError(
+      'INVITE_ALREADY_USED',
+      'Cannot resend an invitation that has already been accepted.',
+    );
+  }
+
+  if (existing.status === 'REVOKED') {
+    throw new UserDomainError(
+      'INVITE_EXPIRED_OR_REVOKED',
+      'Cannot resend a revoked invitation. Issue a new invitation instead.',
+    );
+  }
+
+  if (
+    input.actorRole !== 'super_admin' &&
+    normalizeMemberRole(existing.invitedRole) !== 'org_user'
+  ) {
+    throw new UserDomainError(
+      'SELF_ESCALATION_BLOCKED',
+      'Team Admins can only manage invitations for User accounts.',
+    );
+  }
+
+  const rawInviteToken = generateOpaqueToken(32);
+  const tokenHash = hashToken(rawInviteToken);
+  const ttlHours = Math.min(168, Math.max(1, input.expiresInHours ?? 72));
+  const newExpiresAt = new Date(effectiveNow.getTime() + ttlHours * 3600 * 1000);
+
+  const [updated] = await db
+    .update(userInvitations)
+    .set({
+      tokenHash,
+      status: 'PENDING',
+      expiresAt: newExpiresAt,
+      lastSentAt: effectiveNow,
+      resendCount: existing.resendCount + 1,
+      updatedAt: effectiveNow,
+    })
+    .where(eq(userInvitations.id, existing.id))
+    .returning();
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    action: 'invite.resent',
+    result: 'success',
+    targetType: 'user_invitation',
+    targetId: String(updated.id),
+    details: {
+      email: updated.email,
+      assignedUid: updated.assignedUid ?? null,
+      resendCount: updated.resendCount,
+      newExpiresAt: newExpiresAt.toISOString(),
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  const [orgRow] = await db
+    .select({ name: organizations.name })
+    .from(organizations)
+    .where(eq(organizations.id, input.organizationId))
+    .limit(1);
+
+  const activationUrl = buildActivationUrl(rawInviteToken);
+  const roleLabel = updated.invitedRole === 'org_admin' ? 'Team Admin' : 'User';
+  const notification = await dispatchRegistrationEmailNotification({
+    organizationId: input.organizationId,
+    invitationId: updated.id,
+    eventType:
+      updated.invitedRole === 'org_admin'
+        ? 'company_admin.created'
+        : 'user.created',
+    recipientEmail: updated.email,
+    subject: `${orgRow?.name ?? 'M2 Report'} — Activation Invitation Resent (${updated.assignedUid ?? 'Member'})`,
+    bodyText: buildM2ActivationEmailBody({
+      recipientName: updated.displayName,
+      organizationName: orgRow?.name ?? 'M2 Report Organization',
+      roleLabel,
+      assignedUid: updated.assignedUid ?? null,
+      activationUrl,
+      expiresAt: newExpiresAt,
+    }),
+    assignedUid: updated.assignedUid ?? null,
+    metadata: {
+      invitationId: String(updated.id),
+      resendCount: updated.resendCount,
+      activationRequired: true,
+      expiresAt: newExpiresAt.toISOString(),
+    },
+  }).catch(() => undefined);
+
+  return {
+    invitation: {
+      id: String(updated.id),
+      organizationId: String(updated.organizationId),
+      assignedUid: updated.assignedUid ?? null,
+      email: updated.email,
+      displayName: updated.displayName,
+      invitedRole: normalizeMemberRole(updated.invitedRole),
+      initialPermissions: (updated.initialPermissions ??
+        []) as GranularPermissionCode[],
+      status: 'PENDING',
+      invitedByUserId: updated.invitedByUserId
+        ? String(updated.invitedByUserId)
+        : null,
+      expiresAt: updated.expiresAt.toISOString(),
+      acceptedAt: null,
+      revokedAt: null,
+      lastSentAt: updated.lastSentAt ? updated.lastSentAt.toISOString() : null,
+      resendCount: updated.resendCount,
+      createdAt: updated.createdAt.toISOString(),
+    },
+    rawInviteToken,
+    notification,
   };
 }
 
@@ -920,6 +1465,7 @@ export async function listOrganizationInvitations(input: {
   return rows.map(({ invite, inviterEmail }) => ({
     id: String(invite.id),
     organizationId: String(invite.organizationId),
+    assignedUid: invite.assignedUid ?? null,
     email: invite.email,
     displayName: invite.displayName,
     invitedRole: normalizeMemberRole(invite.invitedRole),
@@ -933,6 +1479,8 @@ export async function listOrganizationInvitations(input: {
     expiresAt: invite.expiresAt.toISOString(),
     acceptedAt: invite.acceptedAt ? invite.acceptedAt.toISOString() : null,
     revokedAt: invite.revokedAt ? invite.revokedAt.toISOString() : null,
+    lastSentAt: invite.lastSentAt ? invite.lastSentAt.toISOString() : null,
+    resendCount: invite.resendCount,
     createdAt: invite.createdAt.toISOString(),
   }));
 }
@@ -1022,6 +1570,7 @@ export async function validateInvitationTokenPreview(input: {
 }): Promise<{
   email: string;
   displayName: string | null;
+  assignedUid: string | null;
   organizationId: string;
   organizationName: string;
   invitedRole: OrganizationMemberRole;
@@ -1087,6 +1636,7 @@ export async function validateInvitationTokenPreview(input: {
   return {
     email: invite.email,
     displayName: invite.displayName,
+    assignedUid: invite.assignedUid ?? null,
     organizationId: String(org.id),
     organizationName: org.name,
     invitedRole: normalizeMemberRole(invite.invitedRole),
@@ -1138,6 +1688,16 @@ export async function acceptUserInvitation(input: {
     );
   }
   if (invite.status === 'REVOKED') {
+    await recordRegistrationLifecycleNotification({
+      organizationId: org.id,
+      invitationId: invite.id,
+      eventType: 'activation.failed_or_expired',
+      recipientEmail: invite.email,
+      subject: 'Revoked Activation Attempt',
+      assignedUid: invite.assignedUid ?? null,
+      status: 'FAILED',
+      errorMessage: 'Attempted activation with a revoked invitation token.',
+    }).catch(() => undefined);
     throw new UserDomainError(
       'INVITE_EXPIRED_OR_REVOKED',
       'This invitation has been revoked.',
@@ -1149,46 +1709,87 @@ export async function acceptUserInvitation(input: {
       .set({ status: 'EXPIRED', updatedAt: effectiveNow })
       .where(eq(userInvitations.id, invite.id))
       .catch(() => undefined);
+    await recordRegistrationLifecycleNotification({
+      organizationId: org.id,
+      invitationId: invite.id,
+      eventType: 'activation.failed_or_expired',
+      recipientEmail: invite.email,
+      subject: 'Expired Activation Attempt',
+      assignedUid: invite.assignedUid ?? null,
+      status: 'EXPIRED',
+      errorMessage: 'Attempted activation with an expired invitation token.',
+    }).catch(() => undefined);
     throw new UserDomainError(
       'INVITE_EXPIRED_OR_REVOKED',
       'This invitation token has expired.',
     );
   }
 
-  // Re-verify active subscription and seat capacity before admitting new active member
+  const invitedRole = normalizeMemberRole(invite.invitedRole);
+
+  // Re-verify active subscription and seat capacity before admitting new active member.
+  // Initial/Team Admins (org_admin) may activate their own account prior to paid subscription
+  // initialization (so they can sign in and complete billing/subscription setup), unless the
+  // organization itself is suspended or inactive.
   const subCheck = await getActiveSubscriptionForEnforcement(
     org.id,
     effectiveNow,
   );
-  if (!subCheck.active || !subCheck.subscription) {
+  if (invitedRole !== 'org_admin') {
+    if (!subCheck.active || !subCheck.subscription) {
+      throw new UserDomainError(
+        'SUBSCRIPTION_INACTIVE',
+        'Organization subscription is not active. Contact your administrator.',
+      );
+    }
+
+    const [activeMembersRow] = await db
+      .select({ total: count() })
+      .from(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, org.id),
+          eq(organizationMemberships.status, 'active'),
+        ),
+      );
+    const activeCount = Number(activeMembersRow?.total ?? 0);
+    if (activeCount >= subCheck.subscription.maxUsers) {
+      throw new UserDomainError(
+        'SUBSCRIPTION_LIMIT_REACHED',
+        `Organization user limit (${subCheck.subscription.maxUsers}) has been reached.`,
+      );
+    }
+  } else if (org.status === 'SUSPENDED' || org.status === 'INACTIVE') {
     throw new UserDomainError(
-      'SUBSCRIPTION_INACTIVE',
-      'Organization subscription is not active. Contact your administrator.',
+      'ORG_SUSPENDED',
+      'Organization is currently suspended or inactive. Contact a Super Admin.',
     );
   }
 
-  const [activeMembersRow] = await db
-    .select({ total: count() })
-    .from(organizationMemberships)
-    .where(
-      and(
-        eq(organizationMemberships.organizationId, org.id),
-        eq(organizationMemberships.status, 'active'),
+  const subFeatures = subCheck.active ? subCheck.subscription?.features ?? null : null;
+  let permissionsToApply: GranularPermissionCode[];
+  if (subFeatures) {
+    const subAllowedSet = new Set(
+      getAllowedPermissionsForMemberRole(invitedRole).filter((code) =>
+        isPermissionAllowedBySubscription(code, subFeatures),
       ),
     );
-  const activeCount = Number(activeMembersRow?.total ?? 0);
-  if (activeCount >= subCheck.subscription.maxUsers) {
-    throw new UserDomainError(
-      'SUBSCRIPTION_LIMIT_REACHED',
-      `Organization user limit (${subCheck.subscription.maxUsers}) has been reached.`,
+    const rawInvitePerms =
+      invite.initialPermissions ?? [...getDefaultPermissionsForMemberRole(invitedRole)];
+    permissionsToApply = validateRequestedPermissionsForRole(
+      invitedRole,
+      rawInvitePerms.filter((p) => subAllowedSet.has(p as GranularPermissionCode)),
+      subFeatures,
+    );
+  } else {
+    const rawInvitePerms =
+      invite.initialPermissions ?? [...getDefaultPermissionsForMemberRole(invitedRole)];
+    permissionsToApply = validateRequestedPermissionsForRole(
+      invitedRole,
+      rawInvitePerms,
+      null,
     );
   }
-
-  const invitedRole = normalizeMemberRole(invite.invitedRole);
-  const permissionsToApply = validateRequestedPermissionsForRole(
-    invitedRole,
-    invite.initialPermissions ?? [...getDefaultPermissionsForMemberRole(invitedRole)],
-  );
 
   const [existingUserWithCred] = await db
     .select({
@@ -1246,10 +1847,17 @@ export async function acceptUserInvitation(input: {
 
     let userRow = existingUserWithCred?.user;
     if (!userRow) {
+      let resolvedAssignedUid = invite.assignedUid ?? null;
+      if (!resolvedAssignedUid) {
+        const uidAlloc = await allocateNextMemberUidTx(tx, org.id);
+        resolvedAssignedUid = uidAlloc.assignedUid;
+      }
       const [insertedUser] = await tx
         .insert(users)
         .values({
           uid: `local_${crypto.randomUUID()}`,
+          loginId: resolvedAssignedUid.toLowerCase(),
+          assignedUid: resolvedAssignedUid,
           email: invite.email,
           displayName: input.displayName?.trim() || invite.displayName || null,
           platformRole: invitedRole,
@@ -1257,20 +1865,42 @@ export async function acceptUserInvitation(input: {
         })
         .returning();
       userRow = insertedUser;
-    } else if (
-      userRow.platformRole === 'org_user' &&
-      invitedRole === 'org_admin'
-    ) {
-      const [promoted] = await tx
-        .update(users)
-        .set({
-          platformRole: 'org_admin',
-          displayName: input.displayName?.trim() || userRow.displayName,
-          updatedAt: effectiveNow,
-        })
-        .where(eq(users.id, userRow.id))
-        .returning();
-      userRow = promoted;
+    } else {
+      let resolvedAssignedUid = userRow.assignedUid ?? invite.assignedUid ?? null;
+      if (!resolvedAssignedUid && userRow.platformRole !== 'super_admin') {
+        const uidAlloc = await allocateNextMemberUidTx(tx, org.id);
+        resolvedAssignedUid = uidAlloc.assignedUid;
+      }
+      const nextPlatformRole =
+        userRow.platformRole === 'org_user' && invitedRole === 'org_admin'
+          ? 'org_admin'
+          : userRow.platformRole;
+      const shouldActivate =
+        userRow.accountStatus === 'pending_activation' ||
+        userRow.accountStatus === 'invited';
+
+      if (
+        shouldActivate ||
+        nextPlatformRole !== userRow.platformRole ||
+        resolvedAssignedUid !== userRow.assignedUid ||
+        (input.displayName && input.displayName.trim() !== userRow.displayName)
+      ) {
+        const [updatedExisting] = await tx
+          .update(users)
+          .set({
+            platformRole: nextPlatformRole,
+            accountStatus: shouldActivate ? 'active' : userRow.accountStatus,
+            assignedUid: resolvedAssignedUid,
+            loginId:
+              userRow.loginId ??
+              (resolvedAssignedUid ? resolvedAssignedUid.toLowerCase() : null),
+            displayName: input.displayName?.trim() || userRow.displayName,
+            updatedAt: effectiveNow,
+          })
+          .where(eq(users.id, userRow.id))
+          .returning();
+        userRow = updatedExisting;
+      }
     }
 
     if (passwordHashToCreate) {
@@ -1360,9 +1990,22 @@ export async function acceptUserInvitation(input: {
     targetId: String(invite.id),
     details: {
       email: result.userRow.email,
+      assignedUid: result.userRow.assignedUid ?? null,
       invitedRole,
     },
     requestId: input.requestId,
+  }).catch(() => undefined);
+
+  await recordRegistrationLifecycleNotification({
+    organizationId: org.id,
+    userId: result.userRow.id,
+    invitationId: invite.id,
+    eventType: 'account.activated',
+    recipientEmail: result.userRow.email,
+    subject: `Account Activated (${result.userRow.assignedUid ?? result.userRow.email})`,
+    assignedUid: result.userRow.assignedUid ?? null,
+    status: 'COMPLETED',
+    metadata: { invitedRole },
   }).catch(() => undefined);
 
   return {
@@ -1372,6 +2015,8 @@ export async function acceptUserInvitation(input: {
       membershipId: String(result.membership.id),
       organizationId: String(org.id),
       userId: String(result.userRow.id),
+      loginId: result.userRow.loginId ?? null,
+      assignedUid: result.userRow.assignedUid ?? null,
       email: result.userRow.email,
       displayName: result.userRow.displayName,
       memberRole: invitedRole,
@@ -1441,6 +2086,7 @@ async function revokeSessionsForMemberScope(
 export async function updateOrgMemberDetailsAndStatus(input: {
   organizationId: number;
   targetUserId: number;
+  loginId?: string | null;
   displayName?: string | null;
   memberRole?: OrganizationMemberRole;
   membershipStatus?: 'active' | 'suspended' | 'deactivated';
@@ -1450,6 +2096,8 @@ export async function updateOrgMemberDetailsAndStatus(input: {
   requestId?: string;
 }): Promise<OrganizationMemberRecord> {
   const now = new Date();
+  const normalizedLoginId =
+    input.loginId !== undefined ? normalizeLoginId(input.loginId) : undefined;
 
   const updatedResult = await db.transaction(async (tx) => {
     const [org] = await tx
@@ -1490,8 +2138,24 @@ export async function updateOrgMemberDetailsAndStatus(input: {
     ) {
       throw new UserDomainError(
         'CANNOT_MODIFY_SUPER_ADMIN',
-        'Organization Admins cannot modify Super Admin accounts.',
+        'Team Admins cannot modify Super Admin accounts.',
       );
+    }
+
+    // Strictly enforce account hierarchy: Team Admins can only manage org_user accounts, never other Team Admins
+    if (input.actorRole !== 'super_admin') {
+      if (row.membership.role === 'org_admin') {
+        throw new UserDomainError(
+          'CANNOT_MODIFY_SUPER_ADMIN',
+          'Team Admins can only manage User accounts within their organization.',
+        );
+      }
+      if (input.memberRole && input.memberRole !== 'org_user') {
+        throw new UserDomainError(
+          'SELF_ESCALATION_BLOCKED',
+          'Team Admins cannot promote accounts to Team Admin.',
+        );
+      }
     }
 
     if (
@@ -1514,7 +2178,7 @@ export async function updateOrgMemberDetailsAndStatus(input: {
     ) {
       throw new UserDomainError(
         'CANNOT_SUSPEND_PRIMARY_ADMIN',
-        'Cannot suspend, deactivate, or demote the primary Organization Admin.',
+        'Cannot suspend, deactivate, or demote the primary Team Admin.',
       );
     }
 
@@ -1527,6 +2191,20 @@ export async function updateOrgMemberDetailsAndStatus(input: {
         now,
       );
       assertSeatPolicyAllowsAddition(seatPolicy);
+    }
+
+    if (normalizedLoginId) {
+      const [dup] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.loginId, normalizedLoginId))
+        .limit(1);
+      if (dup && dup.id !== row.user.id) {
+        throw new UserDomainError(
+          'LOGIN_ID_ALREADY_EXISTS',
+          'This Login ID is already assigned to another account.',
+        );
+      }
     }
 
     const nextRole = input.memberRole ?? normalizeMemberRole(row.membership.role);
@@ -1546,11 +2224,16 @@ export async function updateOrgMemberDetailsAndStatus(input: {
       .returning();
 
     let nextUser = row.user;
-    if (input.displayName !== undefined) {
+    if (input.displayName !== undefined || normalizedLoginId !== undefined) {
       const [u] = await tx
         .update(users)
         .set({
-          displayName: input.displayName ? input.displayName.trim() : null,
+          ...(input.displayName !== undefined
+            ? { displayName: input.displayName ? input.displayName.trim() : null }
+            : {}),
+          ...(normalizedLoginId !== undefined
+            ? { loginId: normalizedLoginId }
+            : {}),
           updatedAt: now,
         })
         .where(eq(users.id, row.user.id))
@@ -1560,6 +2243,7 @@ export async function updateOrgMemberDetailsAndStatus(input: {
 
     // Keep user's platformRole synchronized within non-super_admin bounds
     if (
+      input.actorRole === 'super_admin' &&
       input.memberRole &&
       nextUser.platformRole !== 'super_admin' &&
       input.memberRole !== nextUser.platformRole
@@ -1658,6 +2342,7 @@ export async function updateOrgMemberDetailsAndStatus(input: {
     membershipId: String(updatedResult.membership.id),
     organizationId: String(updatedResult.membership.organizationId),
     userId: String(updatedResult.user.id),
+    loginId: updatedResult.user.loginId ?? null,
     email: updatedResult.user.email,
     displayName: updatedResult.user.displayName,
     memberRole: normalizeMemberRole(updatedResult.membership.role),
@@ -1782,14 +2467,27 @@ export async function setMemberPermissions(input: {
   ) {
     throw new UserDomainError(
       'CANNOT_MODIFY_SUPER_ADMIN',
-      'Organization Admins cannot modify permissions for Super Admins.',
+      'Team Admins cannot modify permissions for Super Admins.',
     );
   }
 
   const memberRole = normalizeMemberRole(row.membership.role);
+  if (input.actorRole !== 'super_admin' && memberRole === 'org_admin') {
+    throw new UserDomainError(
+      'CANNOT_MODIFY_SUPER_ADMIN',
+      'Team Admins can only assign permissions to User accounts.',
+    );
+  }
+
+  const subCheck = await getActiveSubscriptionForEnforcement(input.organizationId);
+  const subFeatures = subCheck.active
+    ? (subCheck.subscription?.features ?? null)
+    : null;
+
   const validated = validateRequestedPermissionsForRole(
     memberRole,
     input.permissions,
+    subFeatures,
   );
   const requestedSet = new Set<GranularPermissionCode>(validated);
   const now = new Date();
@@ -2071,11 +2769,548 @@ export async function setPlatformUserAccountStatus(input: {
 
   return {
     id: String(updated.id),
+    loginId: updated.loginId ?? null,
     email: updated.email,
     displayName: updated.displayName,
     platformRole: normalizePlatformRole(updated.platformRole),
     accountStatus: normalizeAccountStatus(updated.accountStatus),
     lastLoginAt: updated.lastLoginAt ? updated.lastLoginAt.toISOString() : null,
     createdAt: updated.createdAt.toISOString(),
+  };
+}
+
+export async function provisionTeamAdminAccount(input: {
+  organizationId: number;
+  loginId?: string | null;
+  email?: string | null;
+  displayName?: string | null;
+  password?: string | null;
+  issueTemporaryPassword?: boolean;
+  sendActivationInvite?: boolean;
+  makePrimaryAdmin?: boolean;
+  actorUserId: number;
+  requestId?: string;
+}): Promise<{
+  user: UserSummaryRecord;
+  member: OrganizationMemberRecord;
+  temporaryPassword?: string;
+  rawInviteToken?: string;
+  activationRequired?: boolean;
+  invitation?: UserInvitationRecord;
+  notification?: RegistrationNotificationRecord;
+}> {
+  const env = getServerEnv();
+  const explicitLoginId = normalizeLoginId(input.loginId);
+  if (explicitLoginId !== null && explicitLoginId.length < 3) {
+    throw new UserDomainError(
+      'INVALID_OPERATION',
+      'Login ID must be at least 3 characters long.',
+    );
+  }
+
+  const useActivationInviteFlow = Boolean(
+    input.sendActivationInvite &&
+      !input.issueTemporaryPassword &&
+      (!input.password || !input.password.trim()),
+  );
+
+  if (useActivationInviteFlow && (!input.email || !input.email.trim())) {
+    throw new UserDomainError(
+      'INVALID_OPERATION',
+      'A valid email address is required to send an account activation link.',
+    );
+  }
+
+  const isTempCredential = Boolean(
+    !useActivationInviteFlow &&
+      (input.issueTemporaryPassword || !input.password || !input.password.trim()),
+  );
+  let passwordHash: string | null = null;
+  let generatedTempPassword: string | undefined;
+  const now = new Date();
+  let tempPasswordExpiresAt: Date | null = null;
+
+  if (!useActivationInviteFlow) {
+    const rawPasswordToHash =
+      input.password && input.password.trim().length > 0
+        ? input.password
+        : generateTemporaryPassword(14);
+    generatedTempPassword = isTempCredential ? rawPasswordToHash : undefined;
+
+    const strength = validatePasswordStrength(rawPasswordToHash);
+    if (!strength.valid) {
+      throw new UserDomainError('INVALID_PASSWORD', strength.errors.join(' '));
+    }
+    passwordHash = await hashPassword(rawPasswordToHash);
+    tempPasswordExpiresAt = isTempCredential
+      ? new Date(now.getTime() + env.tempCredentialTtlHours * 3600 * 1000)
+      : null;
+  }
+
+  const created = await db.transaction(async (tx) => {
+    const [org] = await tx
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, input.organizationId))
+      .limit(1);
+
+    if (!org) {
+      throw new UserDomainError('ORG_NOT_FOUND', 'Organization was not found.');
+    }
+
+    const uidAlloc = await allocateNextMemberUidTx(tx, input.organizationId);
+    const effectiveLoginId =
+      explicitLoginId ?? uidAlloc.assignedUid.toLowerCase();
+    const normalizedEmail = (
+      input.email?.trim() || `${effectiveLoginId}@team.m2report.local`
+    ).toLowerCase();
+
+    const [dupLogin] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.loginId, effectiveLoginId))
+      .limit(1);
+
+    if (dupLogin) {
+      throw new UserDomainError(
+        'LOGIN_ID_ALREADY_EXISTS',
+        'A user with this Login ID already exists.',
+      );
+    }
+
+    const [dupEmail] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+
+    if (dupEmail) {
+      throw new UserDomainError(
+        'EMAIL_ALREADY_EXISTS',
+        'A user with this email address already exists.',
+      );
+    }
+
+    const [insertedUser] = await tx
+      .insert(users)
+      .values({
+        uid: `local_${crypto.randomUUID()}`,
+        loginId: effectiveLoginId,
+        assignedUid: uidAlloc.assignedUid,
+        email: normalizedEmail,
+        displayName: input.displayName?.trim() || null,
+        platformRole: 'org_admin',
+        accountStatus: useActivationInviteFlow ? 'pending_activation' : 'active',
+      })
+      .returning();
+
+    if (!useActivationInviteFlow && passwordHash) {
+      await tx.insert(userCredentials).values({
+        userId: insertedUser.id,
+        passwordHash,
+        algorithm: 'scrypt',
+        failedAttempts: 0,
+        mustChangePassword: isTempCredential,
+        tempPasswordExpiresAt,
+      });
+    }
+
+    const [membership] = await tx
+      .insert(organizationMemberships)
+      .values({
+        organizationId: input.organizationId,
+        userId: insertedUser.id,
+        role: 'org_admin',
+        status: useActivationInviteFlow ? 'invited' : 'active',
+        invitedByUserId: input.actorUserId,
+        updatedAt: now,
+      })
+      .returning();
+
+    const [roleDef] = await tx
+      .select({ id: roleDefinitions.id })
+      .from(roleDefinitions)
+      .where(eq(roleDefinitions.code, 'org_admin'))
+      .limit(1);
+
+    if (roleDef) {
+      await tx.insert(userRoleAssignments).values({
+        userId: insertedUser.id,
+        roleId: roleDef.id,
+        organizationId: input.organizationId,
+        assignedByUserId: input.actorUserId,
+      });
+    }
+
+    for (const permCode of ALL_GRANULAR_PERMISSIONS) {
+      await tx
+        .insert(organizationMemberPermissions)
+        .values({
+          organizationId: input.organizationId,
+          userId: insertedUser.id,
+          permissionCode: permCode,
+          granted: true,
+          updatedByUserId: input.actorUserId,
+        })
+        .onConflictDoUpdate({
+          target: [
+            organizationMemberPermissions.organizationId,
+            organizationMemberPermissions.userId,
+            organizationMemberPermissions.permissionCode,
+          ],
+          set: {
+            granted: true,
+            updatedByUserId: input.actorUserId,
+            updatedAt: now,
+          },
+        });
+    }
+
+    let finalOrg = org;
+    if (input.makePrimaryAdmin !== false || !org.primaryAdminUserId) {
+      const [updatedOrg] = await tx
+        .update(organizations)
+        .set({
+          primaryAdminUserId: insertedUser.id,
+          updatedAt: now,
+        })
+        .where(eq(organizations.id, input.organizationId))
+        .returning();
+      finalOrg = updatedOrg;
+    }
+
+    let rawInviteToken: string | undefined;
+    let inviteRow: typeof userInvitations.$inferSelect | undefined;
+    if (useActivationInviteFlow) {
+      rawInviteToken = generateOpaqueToken(32);
+      const tokenHash = hashToken(rawInviteToken);
+      const inviteExpiresAt = new Date(now.getTime() + 72 * 3600 * 1000);
+      const [insertedInvite] = await tx
+        .insert(userInvitations)
+        .values({
+          organizationId: input.organizationId,
+          email: normalizedEmail,
+          displayName: insertedUser.displayName,
+          invitedRole: 'org_admin',
+          initialPermissions: [...ALL_GRANULAR_PERMISSIONS],
+          tokenHash,
+          assignedUid: uidAlloc.assignedUid,
+          status: 'PENDING',
+          invitedByUserId: input.actorUserId,
+          expiresAt: inviteExpiresAt,
+          lastSentAt: now,
+          resendCount: 0,
+        })
+        .returning();
+      inviteRow = insertedInvite;
+    }
+
+    await tx.insert(auditEvents).values({
+      organizationId: input.organizationId,
+      actorUserId: input.actorUserId,
+      actorRole: 'super_admin',
+      action: 'user.created',
+      resourceType: 'user',
+      resourceId: String(insertedUser.id),
+      metadata: {
+        loginId: effectiveLoginId,
+        assignedUid: uidAlloc.assignedUid,
+        email: normalizedEmail,
+        assignedRole: 'org_admin',
+        activationRequired: Boolean(rawInviteToken),
+        mustChangePassword: isTempCredential,
+      },
+      requestId: input.requestId ?? null,
+    });
+
+    return {
+      org: finalOrg,
+      user: insertedUser,
+      membership,
+      rawInviteToken,
+      inviteRow,
+    };
+  });
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: 'super_admin',
+    action: 'user.created',
+    result: 'success',
+    targetType: 'organization_membership',
+    targetId: String(created.user.id),
+    details: {
+      loginId: created.user.loginId,
+      assignedUid: created.user.assignedUid ?? null,
+      email: created.user.email,
+      memberRole: 'org_admin',
+      isPrimaryAdmin: created.org.primaryAdminUserId === created.user.id,
+      activationRequired: Boolean(created.rawInviteToken),
+      mustChangePassword: isTempCredential,
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  const activationUrl = created.rawInviteToken
+    ? buildActivationUrl(created.rawInviteToken)
+    : null;
+
+  const notification = await dispatchRegistrationEmailNotification({
+    organizationId: input.organizationId,
+    userId: created.user.id,
+    invitationId: created.inviteRow?.id ?? undefined,
+    eventType: 'company_admin.created',
+    recipientEmail: created.user.email,
+    subject: activationUrl
+      ? `${created.org.name} — Activate Your Team Admin Account (${created.user.assignedUid ?? created.user.loginId})`
+      : `${created.org.name} — Company Admin Account Provisioned (${created.user.assignedUid ?? created.user.loginId})`,
+    bodyText: activationUrl
+      ? buildM2ActivationEmailBody({
+          recipientName: created.user.displayName,
+          organizationName: created.org.name,
+          roleLabel: 'Team Admin',
+          assignedUid: created.user.assignedUid ?? null,
+          activationUrl,
+          expiresAt: created.inviteRow?.expiresAt ?? now,
+        })
+      : `Your Company Admin account for ${created.org.name} is ready. Assigned UID: ${created.user.assignedUid ?? 'N/A'}. Sign in with your Login ID and complete your password update on first login.`,
+    assignedUid: created.user.assignedUid ?? null,
+    metadata: {
+      loginId: created.user.loginId,
+      activationRequired: Boolean(created.rawInviteToken),
+      mustChangePassword: isTempCredential,
+      expiresAt: created.inviteRow
+        ? created.inviteRow.expiresAt.toISOString()
+        : tempPasswordExpiresAt
+          ? tempPasswordExpiresAt.toISOString()
+          : null,
+    },
+  }).catch(() => undefined);
+
+  const invitationRecord: UserInvitationRecord | undefined = created.inviteRow
+    ? {
+        id: String(created.inviteRow.id),
+        organizationId: String(created.inviteRow.organizationId),
+        assignedUid: created.inviteRow.assignedUid ?? null,
+        email: created.inviteRow.email,
+        displayName: created.inviteRow.displayName,
+        invitedRole: 'org_admin',
+        initialPermissions: ALL_GRANULAR_PERMISSIONS,
+        status: 'PENDING',
+        invitedByUserId: created.inviteRow.invitedByUserId
+          ? String(created.inviteRow.invitedByUserId)
+          : null,
+        expiresAt: created.inviteRow.expiresAt.toISOString(),
+        acceptedAt: null,
+        revokedAt: null,
+        lastSentAt: created.inviteRow.lastSentAt
+          ? created.inviteRow.lastSentAt.toISOString()
+          : null,
+        resendCount: created.inviteRow.resendCount,
+        createdAt: created.inviteRow.createdAt.toISOString(),
+      }
+    : undefined;
+
+  return {
+    user: {
+      id: String(created.user.id),
+      loginId: created.user.loginId ?? null,
+      assignedUid: created.user.assignedUid ?? null,
+      email: created.user.email,
+      displayName: created.user.displayName,
+      platformRole: 'org_admin',
+      accountStatus: normalizeAccountStatus(created.user.accountStatus),
+      lastLoginAt: null,
+      createdAt: created.user.createdAt.toISOString(),
+    },
+    member: {
+      membershipId: String(created.membership.id),
+      organizationId: String(created.org.id),
+      userId: String(created.user.id),
+      loginId: created.user.loginId ?? null,
+      assignedUid: created.user.assignedUid ?? null,
+      email: created.user.email,
+      displayName: created.user.displayName,
+      memberRole: 'org_admin',
+      membershipStatus: normalizeMembershipStatus(created.membership.status),
+      accountStatus: normalizeAccountStatus(created.user.accountStatus),
+      isPrimaryAdmin: created.org.primaryAdminUserId === created.user.id,
+      mustChangePassword: isTempCredential,
+      lastLoginAt: null,
+      lastActivityAt: null,
+      grantedPermissions: ALL_GRANULAR_PERMISSIONS,
+      joinedAt: created.membership.createdAt.toISOString(),
+    },
+    temporaryPassword: generatedTempPassword,
+    rawInviteToken: created.rawInviteToken,
+    activationRequired: Boolean(created.rawInviteToken),
+    invitation: invitationRecord,
+    notification,
+  };
+}
+
+export async function adminResetUserPasswordDirect(input: {
+  targetUserId: number;
+  newPassword?: string | null;
+  issueTemporaryPassword?: boolean;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  organizationId?: number | null;
+  requestId?: string;
+}): Promise<{ reset: true; revokedSessions: number; temporaryPassword?: string }> {
+  const env = getServerEnv();
+  const isTempCredential = Boolean(
+    input.issueTemporaryPassword || !input.newPassword || !input.newPassword.trim(),
+  );
+  const rawPasswordToHash =
+    input.newPassword && input.newPassword.trim().length > 0
+      ? input.newPassword
+      : generateTemporaryPassword(14);
+  const generatedTempPassword = isTempCredential ? rawPasswordToHash : undefined;
+
+  const strength = validatePasswordStrength(rawPasswordToHash);
+  if (!strength.valid) {
+    throw new UserDomainError('INVALID_PASSWORD', strength.errors.join(' '));
+  }
+  const newPasswordHash = await hashPassword(rawPasswordToHash);
+  const now = new Date();
+  const tempPasswordExpiresAt = isTempCredential
+    ? new Date(now.getTime() + env.tempCredentialTtlHours * 3600 * 1000)
+    : null;
+
+  const result = await db.transaction(async (tx) => {
+    const [targetUser] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.id, input.targetUserId))
+      .limit(1);
+
+    if (!targetUser) {
+      throw new UserDomainError('USER_NOT_FOUND', 'User account was not found.');
+    }
+
+    if (input.actorRole !== 'super_admin') {
+      if (!input.organizationId) {
+        throw new UserDomainError(
+          'MEMBER_NOT_FOUND',
+          'Organization context is required.',
+        );
+      }
+      if (targetUser.platformRole === 'super_admin') {
+        throw new UserDomainError(
+          'CANNOT_MODIFY_SUPER_ADMIN',
+          'Team Admins cannot reset Super Admin credentials.',
+        );
+      }
+
+      const [membership] = await tx
+        .select()
+        .from(organizationMemberships)
+        .where(
+          and(
+            eq(organizationMemberships.organizationId, input.organizationId),
+            eq(organizationMemberships.userId, input.targetUserId),
+          ),
+        )
+        .limit(1);
+
+      if (!membership) {
+        throw new UserDomainError(
+          'MEMBER_NOT_FOUND',
+          'User is not a member of this organization.',
+        );
+      }
+
+      if (membership.role === 'org_admin') {
+        throw new UserDomainError(
+          'CANNOT_MODIFY_SUPER_ADMIN',
+          'Team Admins cannot reset credentials for another Team Admin.',
+        );
+      }
+    }
+
+    await tx
+      .insert(userCredentials)
+      .values({
+        userId: targetUser.id,
+        passwordHash: newPasswordHash,
+        algorithm: 'scrypt',
+        failedAttempts: 0,
+        lockedUntil: null,
+        mustChangePassword: isTempCredential,
+        tempPasswordExpiresAt,
+        passwordChangedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: userCredentials.userId,
+        set: {
+          passwordHash: newPasswordHash,
+          failedAttempts: 0,
+          lockedUntil: null,
+          mustChangePassword: isTempCredential,
+          tempPasswordExpiresAt,
+          passwordChangedAt: now,
+          updatedAt: now,
+        },
+      });
+
+    const revoked = await tx
+      .update(authSessions)
+      .set({
+        revokedAt: now,
+        revokedReason: 'admin_credential_reset',
+      })
+      .where(
+        and(
+          eq(authSessions.userId, targetUser.id),
+          isNull(authSessions.revokedAt),
+        ),
+      )
+      .returning({ sessionId: authSessions.sessionId });
+
+    await tx.insert(auditEvents).values({
+      organizationId: input.organizationId ?? null,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'auth.password_reset.completed',
+      resourceType: 'user',
+      resourceId: String(targetUser.id),
+      metadata: {
+        mode: isTempCredential ? 'admin_temporary_reset' : 'admin_direct_reset',
+        revokedSessions: revoked.length,
+      },
+      requestId: input.requestId ?? null,
+    });
+
+    return {
+      userId: targetUser.id,
+      email: targetUser.email,
+      revokedSessions: revoked.length,
+    };
+  });
+
+  if (input.organizationId) {
+    await recordOrganizationAuditEvent({
+      organizationId: input.organizationId,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'user.password_reset_triggered',
+      result: 'success',
+      targetType: 'user',
+      targetId: String(result.userId),
+      details: {
+        email: result.email,
+        mode: isTempCredential ? 'temporary_reset' : 'direct_reset',
+        revokedSessions: result.revokedSessions,
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+  }
+
+  return {
+    reset: true,
+    revokedSessions: result.revokedSessions,
+    temporaryPassword: generatedTempPassword,
   };
 }

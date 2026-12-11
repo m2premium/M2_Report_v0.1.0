@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { and, count, desc, eq, ilike, inArray, or, type SQL } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
@@ -11,9 +12,21 @@ import {
   organizationSettings,
   organizations,
   roleDefinitions,
+  userCredentials,
   userRoleAssignments,
   users,
 } from './schema.ts';
+import {
+  generateTemporaryPassword,
+  hashPassword,
+  validatePasswordStrength,
+} from '../server/auth/password.ts';
+import { getServerEnv } from '../server/config/env.ts';
+import {
+  allocateNextMemberUidTx,
+  deriveOrgPrefixFromCode,
+  reserveOrganizationUidTx,
+} from '../server/services/uidService.ts';
 import type {
   AuditResultStatus,
   ExportFormat,
@@ -44,7 +57,9 @@ export class OrganizationDomainError extends Error {
     | 'TARGET_USER_INACTIVE'
     | 'CANNOT_DOWNGRADE_SUPER_ADMIN'
     | 'ORG_NOT_FOUND'
-    | 'INVALID_STATUS_TRANSITION';
+    | 'INVALID_STATUS_TRANSITION'
+    | 'INVALID_INITIAL_ADMIN_DATA'
+    | 'DUPLICATE_INITIAL_ADMIN_LOGIN';
 
   constructor(
     reason: OrganizationDomainError['reason'],
@@ -170,6 +185,7 @@ export async function recordOrganizationAuditEvent(input: {
 export async function registerOrganizationWithInitialAdmin(input: {
   name: string;
   code: string;
+  orgPrefix?: string | null;
   slug: string;
   contactEmail: string;
   contactPhone?: string | null;
@@ -180,10 +196,17 @@ export async function registerOrganizationWithInitialAdmin(input: {
   subscriptionReference?: string | null;
   initialAdminEmail?: string | null;
   initialAdminUserId?: number | null;
+  createInitialAdmin?: boolean;
+  initialAdminName?: string | null;
+  initialAdminLoginId?: string | null;
+  initialAdminPassword?: string | null;
+  issueTemporaryPassword?: boolean;
   actorUserId: number;
 }): Promise<{
   organization: Organization;
   primaryAdmin: OrganizationAdminSummary;
+  initialAdminCreatedNew: boolean;
+  temporaryPassword?: string;
   verifiedTenantAccess: {
     organizationId: string;
     userId: string;
@@ -194,6 +217,29 @@ export async function registerOrganizationWithInitialAdmin(input: {
   const normalizedCode = input.code.trim().toUpperCase();
   const normalizedSlug = input.slug.trim().toLowerCase();
   const normalizedContactEmail = input.contactEmail.trim().toLowerCase();
+  const resolvedPrefix = deriveOrgPrefixFromCode(normalizedCode, input.orgPrefix);
+  const env = getServerEnv();
+
+  let generatedTempPassword: string | undefined;
+  let passwordHashToProvision: string | null = null;
+  const shouldUseTempPass = Boolean(
+    input.issueTemporaryPassword ||
+      (input.createInitialAdmin && !input.initialAdminPassword),
+  );
+
+  if (input.initialAdminPassword && input.initialAdminPassword.trim().length > 0) {
+    const strength = validatePasswordStrength(input.initialAdminPassword);
+    if (!strength.valid) {
+      throw new OrganizationDomainError(
+        'INVALID_INITIAL_ADMIN_DATA',
+        strength.errors.join(' '),
+      );
+    }
+    passwordHashToProvision = await hashPassword(input.initialAdminPassword);
+  } else if (shouldUseTempPass || input.createInitialAdmin) {
+    generatedTempPassword = generateTemporaryPassword(14);
+    passwordHashToProvision = await hashPassword(generatedTempPassword);
+  }
 
   try {
     return await db.transaction(async (tx) => {
@@ -225,45 +271,71 @@ export async function registerOrganizationWithInitialAdmin(input: {
         );
       }
 
-      let adminRows;
+      const reservedOrgUid = await reserveOrganizationUidTx(tx, {
+        prefix: resolvedPrefix,
+      });
+
+      let adminUser: typeof users.$inferSelect | undefined;
+      let initialAdminCreatedNew = false;
+
       if (input.initialAdminUserId) {
-        adminRows = await tx
+        const adminRows = await tx
           .select()
           .from(users)
           .where(eq(users.id, input.initialAdminUserId))
           .limit(1);
+        adminUser = adminRows[0];
+        if (!adminUser) {
+          throw new OrganizationDomainError(
+            'INITIAL_ADMIN_NOT_FOUND',
+            'Initial Organization Admin account was not found. Register or select an existing active user account.',
+          );
+        }
       } else if (input.initialAdminEmail) {
-        adminRows = await tx
+        const normalizedAdminEmail = input.initialAdminEmail.trim().toLowerCase();
+        const adminRows = await tx
           .select()
           .from(users)
-          .where(eq(users.email, input.initialAdminEmail.trim().toLowerCase()))
+          .where(eq(users.email, normalizedAdminEmail))
           .limit(1);
-      } else {
-        adminRows = await tx
+        adminUser = adminRows[0];
+
+        if (!adminUser && !input.createInitialAdmin && !passwordHashToProvision) {
+          throw new OrganizationDomainError(
+            'INITIAL_ADMIN_NOT_FOUND',
+            'Initial Organization Admin account was not found. Register or select an existing active user account.',
+          );
+        }
+      } else if (!input.createInitialAdmin) {
+        const adminRows = await tx
           .select()
           .from(users)
           .where(eq(users.id, input.actorUserId))
           .limit(1);
+        adminUser = adminRows[0];
+        if (!adminUser) {
+          throw new OrganizationDomainError(
+            'INITIAL_ADMIN_NOT_FOUND',
+            'Initial Organization Admin account was not found.',
+          );
+        }
       }
 
-      const adminUser = adminRows[0];
-      if (!adminUser) {
-        throw new OrganizationDomainError(
-          'INITIAL_ADMIN_NOT_FOUND',
-          'Initial Organization Admin account was not found. Register or select an existing active user account.',
-        );
-      }
-      if (normalizeAccountStatus(adminUser.accountStatus) !== 'active') {
+      if (adminUser && normalizeAccountStatus(adminUser.accountStatus) !== 'active') {
         throw new OrganizationDomainError(
           'INITIAL_ADMIN_INACTIVE',
           'Initial Organization Admin account must be active.',
         );
       }
 
+      const now = new Date();
       const [insertedOrg] = await tx
         .insert(organizations)
         .values({
           code: normalizedCode,
+          orgPrefix: reservedOrgUid.orgPrefix,
+          orgUid: reservedOrgUid.orgUid,
+          uidNextSerial: reservedOrgUid.nextSerial,
           slug: normalizedSlug,
           name: input.name.trim(),
           contactEmail: normalizedContactEmail,
@@ -277,19 +349,85 @@ export async function registerOrganizationWithInitialAdmin(input: {
           subscriptionTier: 'foundation',
           subscriptionStatus: 'unverified',
           seatLimit: 10,
-          primaryAdminUserId: adminUser.id,
+          primaryAdminUserId: adminUser?.id ?? null,
         })
         .returning();
 
+      let finalOrg = insertedOrg;
+
+      if (!adminUser) {
+        const targetEmail = (
+          input.initialAdminEmail?.trim() || normalizedContactEmail
+        ).toLowerCase();
+        const allocated = await allocateNextMemberUidTx(tx, insertedOrg.id);
+        const rawLoginId = input.initialAdminLoginId?.trim().toLowerCase();
+        const finalLoginId = rawLoginId || allocated.assignedUid.toLowerCase();
+
+        const [dupLogin] = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.loginId, finalLoginId))
+          .limit(1);
+
+        if (dupLogin) {
+          throw new OrganizationDomainError(
+            'DUPLICATE_INITIAL_ADMIN_LOGIN',
+            'The requested Company Admin Login ID is already in use.',
+          );
+        }
+
+        const hashToStore =
+          passwordHashToProvision ??
+          (await hashPassword(
+            (generatedTempPassword = generateTemporaryPassword(14)),
+          ));
+
+        const [createdAdmin] = await tx
+          .insert(users)
+          .values({
+            uid: `local_${crypto.randomUUID()}`,
+            loginId: finalLoginId,
+            assignedUid: allocated.assignedUid,
+            email: targetEmail,
+            displayName: input.initialAdminName?.trim() || 'Company Admin',
+            platformRole: 'org_admin',
+            accountStatus: 'active',
+          })
+          .returning();
+
+        const tempExpiresAt = new Date(
+          now.getTime() + env.tempCredentialTtlHours * 3600 * 1000,
+        );
+
+        await tx.insert(userCredentials).values({
+          userId: createdAdmin.id,
+          passwordHash: hashToStore,
+          algorithm: 'scrypt',
+          failedAttempts: 0,
+          mustChangePassword: shouldUseTempPass || Boolean(generatedTempPassword),
+          tempPasswordExpiresAt:
+            shouldUseTempPass || generatedTempPassword ? tempExpiresAt : null,
+        });
+
+        const [orgWithPrimary] = await tx
+          .update(organizations)
+          .set({ primaryAdminUserId: createdAdmin.id, updatedAt: now })
+          .where(eq(organizations.id, insertedOrg.id))
+          .returning();
+        finalOrg = orgWithPrimary;
+        adminUser = createdAdmin;
+        initialAdminCreatedNew = true;
+      }
+
       await tx.insert(organizationSettings).values({
-        organizationId: insertedOrg.id,
+        organizationId: finalOrg.id,
         updatedByUserId: input.actorUserId,
       });
 
       await tx
         .insert(organizationMemberships)
         .values({
-          organizationId: insertedOrg.id,
+          organizationId: finalOrg.id,
           userId: adminUser.id,
           role: 'org_admin',
           status: 'active',
@@ -307,10 +445,12 @@ export async function registerOrganizationWithInitialAdmin(input: {
 
       // Promote org_user -> org_admin while strictly preserving super_admin
       if (adminUser.platformRole === 'org_user') {
-        await tx
+        const [promoted] = await tx
           .update(users)
           .set({ platformRole: 'org_admin', updatedAt: new Date() })
-          .where(eq(users.id, adminUser.id));
+          .where(eq(users.id, adminUser.id))
+          .returning();
+        adminUser = promoted;
       }
 
       const roleRows = await tx
@@ -323,7 +463,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
         await tx.insert(userRoleAssignments).values({
           userId: adminUser.id,
           roleId: roleRows[0].id,
-          organizationId: insertedOrg.id,
+          organizationId: finalOrg.id,
           assignedByUserId: input.actorUserId,
         });
       }
@@ -334,7 +474,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
         .from(organizationMemberships)
         .where(
           and(
-            eq(organizationMemberships.organizationId, insertedOrg.id),
+            eq(organizationMemberships.organizationId, finalOrg.id),
             eq(organizationMemberships.userId, adminUser.id),
             eq(organizationMemberships.status, 'active'),
           ),
@@ -345,9 +485,17 @@ export async function registerOrganizationWithInitialAdmin(input: {
         throw new Error('Failed to verify initial Organization Admin tenant assignment.');
       }
 
-      const mapped = mapOrganizationRow(insertedOrg);
+      const [reloadedOrg] = await tx
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, finalOrg.id))
+        .limit(1);
+
+      const mapped = mapOrganizationRow(reloadedOrg ?? finalOrg);
       const primaryAdmin: OrganizationAdminSummary = {
         userId: String(adminUser.id),
+        loginId: adminUser.loginId ?? null,
+        assignedUid: adminUser.assignedUid ?? null,
         email: adminUser.email,
         displayName: adminUser.displayName,
         role: 'org_admin',
@@ -361,8 +509,10 @@ export async function registerOrganizationWithInitialAdmin(input: {
           primaryAdmin,
         },
         primaryAdmin,
+        initialAdminCreatedNew,
+        temporaryPassword: generatedTempPassword,
         verifiedTenantAccess: {
-          organizationId: String(insertedOrg.id),
+          organizationId: String(finalOrg.id),
           userId: String(adminUser.id),
           membershipRole: 'org_admin',
           verified: true,
@@ -526,6 +676,8 @@ export async function listOrganizationsAdvancedPaginated(input: {
         const adminUsers = await db
           .select({
             id: users.id,
+            loginId: users.loginId,
+            assignedUid: users.assignedUid,
             email: users.email,
             displayName: users.displayName,
           })
@@ -535,6 +687,8 @@ export async function listOrganizationsAdvancedPaginated(input: {
         for (const admin of adminUsers) {
           primaryAdminMap.set(admin.id, {
             userId: String(admin.id),
+            loginId: admin.loginId ?? null,
+            assignedUid: admin.assignedUid ?? null,
             email: admin.email,
             displayName: admin.displayName,
             role: 'org_admin',
@@ -632,6 +786,8 @@ export async function getOrganizationProfileById(
       const adminRows = await db
         .select({
           id: users.id,
+          loginId: users.loginId,
+          assignedUid: users.assignedUid,
           email: users.email,
           displayName: users.displayName,
         })
@@ -642,6 +798,8 @@ export async function getOrganizationProfileById(
       if (adminRows[0]) {
         primaryAdmin = {
           userId: String(adminRows[0].id),
+          loginId: adminRows[0].loginId ?? null,
+          assignedUid: adminRows[0].assignedUid ?? null,
           email: adminRows[0].email,
           displayName: adminRows[0].displayName,
           role: 'org_admin',
@@ -654,6 +812,8 @@ export async function getOrganizationProfileById(
       const fallbackAdminRows = await db
         .select({
           userId: users.id,
+          loginId: users.loginId,
+          assignedUid: users.assignedUid,
           email: users.email,
           displayName: users.displayName,
         })
@@ -671,6 +831,8 @@ export async function getOrganizationProfileById(
       if (fallbackAdminRows[0]) {
         primaryAdmin = {
           userId: String(fallbackAdminRows[0].userId),
+          loginId: fallbackAdminRows[0].loginId ?? null,
+          assignedUid: fallbackAdminRows[0].assignedUid ?? null,
           email: fallbackAdminRows[0].email,
           displayName: fallbackAdminRows[0].displayName,
           role: 'org_admin',

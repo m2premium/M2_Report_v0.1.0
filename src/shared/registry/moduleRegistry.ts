@@ -8,7 +8,9 @@ export type ModuleId =
   | 'm2-storage'
   | 'm2-validation'
   | 'm2-collect'
-  | 'm2-analysis';
+  | 'm2-analysis'
+  | 'm2-reporting'
+  | 'm2-sync-jobs';
 
 export type ModuleStatus = 'operational' | 'foundation_ready' | 'disabled';
 
@@ -154,20 +156,80 @@ export const AUTHORITATIVE_MODULES: readonly ModuleDefinition[] = [
   {
     id: 'm2-analysis',
     displayName: 'M2 Analysis',
-    version: '0.1.0',
-    schemaVersion: 1,
+    version: '0.9.0',
+    schemaVersion: 9,
     minCoreVersion: '0.1.0',
     compatibleApiVersions: ['v1'],
-    migrationKeys: [],
+    migrationKeys: ['009_m2_analysis_engine'],
     description:
-      'Aggregated reporting views, cross-dataset metrics, and background export processing.',
-    status: 'foundation_ready',
-    dependencies: ['m2-core', 'm2-collect'],
+      'Dynamic data analysis, interactive pivot tables, multi-field filters, statistical summaries, chart builder, time-series trends, and Module 006 export integration.',
+    status: 'operational',
+    dependencies: [
+      'm2-core',
+      'm2-users',
+      'm2-approval',
+      'm2-storage',
+      'm2-validation',
+      'm2-collect',
+    ],
     requiredPermissions: ['module:analysis:access'],
     apiNamespace: '/api/v1/analysis',
-    lifecycleState: 'registered',
+    lifecycleState: 'active',
     supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
     routePath: '/modules/analysis',
+  },
+  {
+    id: 'm2-reporting',
+    displayName: 'Dashboard & Reporting Engine',
+    version: '0.10.0',
+    schemaVersion: 10,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['010_dashboard_and_reporting_engine'],
+    description:
+      'Role-specific live dashboards, unified cross-module reporting engine, date-range and entity filters, background report execution, and Module 006 export integration.',
+    status: 'operational',
+    dependencies: [
+      'm2-core',
+      'm2-users',
+      'm2-approval',
+      'm2-storage',
+      'm2-validation',
+      'm2-collect',
+      'm2-analysis',
+    ],
+    requiredPermissions: ['module:reporting:access'],
+    apiNamespace: '/api/v1/reports',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/reports',
+  },
+  {
+    id: 'm2-sync-jobs',
+    displayName: 'Offline Sync & Background Jobs',
+    version: '0.11.0',
+    schemaVersion: 11,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['011_offline_sync_and_background_jobs'],
+    description:
+      'Durable offline synchronization queue, conflict/validation recovery, and persistent asynchronous background job engine with retries and startup crash recovery.',
+    status: 'operational',
+    dependencies: [
+      'm2-core',
+      'm2-users',
+      'm2-approval',
+      'm2-storage',
+      'm2-validation',
+      'm2-collect',
+      'm2-analysis',
+      'm2-reporting',
+    ],
+    requiredPermissions: ['module:sync_jobs:access'],
+    apiNamespace: '/api/v1/jobs',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/sync-jobs',
   },
 ] as const;
 

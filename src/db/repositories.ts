@@ -66,6 +66,8 @@ export function mapOrganizationRow(
   return {
     id: String(row.id),
     code: row.code,
+    orgPrefix: row.orgPrefix ?? null,
+    orgUid: row.orgUid ?? null,
     slug: row.slug,
     name: row.name,
     contactEmail: row.contactEmail ?? null,

@@ -431,7 +431,7 @@ describe('Module 005: Approval & Submission Workflow Integration Tests', () => {
       getOrganizationId: () => orgAId,
     });
 
-    // 1) Source module capability check reports m2-validation and m2-collect active, and future m2-analysis pending
+    // 1) Source module capability check reports m2-validation, m2-collect, and m2-analysis active
     const capsRes = await userA1Client.get<{
       capabilities: SubmissionSourceCapability[];
       centralServerConfigured: boolean;
@@ -443,17 +443,12 @@ describe('Module 005: Approval & Submission Workflow Integration Tests', () => {
     const collectCap = capsRes.data.capabilities.find(
       (c) => c.sourceModuleId === 'm2-collect',
     );
+    const analysisCap = capsRes.data.capabilities.find(
+      (c) => c.sourceModuleId === 'm2-analysis',
+    );
     expect(valCap?.integrationState).toBe('active');
     expect(collectCap?.integrationState).toBe('active');
-    expect(
-      capsRes.data.capabilities
-        .filter(
-          (c) =>
-            c.sourceModuleId !== 'm2-validation' &&
-            c.sourceModuleId !== 'm2-collect',
-        )
-        .every((c) => c.integrationState === 'interface_ready_pending_module'),
-    ).toBe(true);
+    expect(analysisCap?.integrationState).toBe('active');
     expect(capsRes.data.centralServerConfigured).toBe(false);
 
     // 2) Draft creation, editing, withdrawal, and submission across all 3 submission types
