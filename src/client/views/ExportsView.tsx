@@ -49,6 +49,11 @@ const SOURCE_OPTIONS: readonly {
     sourceModuleId: 'm2-analysis',
     resourceType: 'analysis_summaries',
   },
+  {
+    label: 'Attendance & GPS Reports',
+    sourceModuleId: 'm2-attendance-gps',
+    resourceType: 'attendance_report',
+  },
 ];
 
 function formatBytes(bytes: number | null | undefined): string {
@@ -191,9 +196,9 @@ export default function ExportsView() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Exports</h1>
-        <p className="mt-1 text-sm text-slate-600">
+      <div className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Exports</h1>
+        <p className="mt-1 text-xs sm:text-sm text-blue-100">
           Generate streaming Excel, CSV, and branded multi-page PDF reports in
           the background.
         </p>

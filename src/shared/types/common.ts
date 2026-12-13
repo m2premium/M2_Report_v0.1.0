@@ -288,7 +288,37 @@ export type AuditAction =
   | 'job.recovered'
   | 'sync.batch_processed'
   | 'sync.operation_retried'
-  | 'sync.operation_requires_review';
+  | 'sync.operation_requires_review'
+  | 'personnel.profile_updated'
+  | 'personnel.financial_updated'
+  | 'personnel.financial_revealed'
+  | 'attendance.gps_captured'
+  | 'attendance.clock_in'
+  | 'attendance.clock_out'
+  | 'attendance.clock_out_blocked'
+  | 'attendance.gps_validation_failed'
+  | 'attendance.lga_mismatch'
+  | 'attendance.admin_override'
+  | 'attendance.record_modified'
+  | 'attendance.lga_assigned'
+  | 'attendance.policy_updated'
+  | 'attendance.lga_boundary_updated'
+  | 'attendance.exported'
+  | 'skin.theme_updated'
+  | 'skin.theme_reset'
+  | 'skin.theme_rolled_back'
+  | 'skin.theme_update_denied'
+  | 'skin.theme_admin_updated'
+  | 'security.alert_created'
+  | 'security.alert_acknowledged'
+  | 'security.alert_resolved'
+  | 'security.alert_email_retried'
+  | 'security.session_revoked_by_admin'
+  | 'security.suspicious_activity_detected'
+  | 'security.backup_created'
+  | 'security.backup_restore_verified'
+  | 'security.retention_executed'
+  | 'security.integrity_verified';
 
 export type AuditResultStatus = 'success' | 'denied' | 'failure';
 
@@ -301,10 +331,14 @@ export interface AuditEventInput {
   resourceId?: string | null;
   metadata?: Record<string, unknown>;
   requestId?: string;
+  ipSummary?: string | null;
+  deviceSummary?: string | null;
 }
 
 export interface AuditEventRecord extends AuditEventInput {
   id: string;
+  eventHash?: string | null;
+  previousHash?: string | null;
   createdAt: string;
 }
 

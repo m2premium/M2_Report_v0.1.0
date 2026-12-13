@@ -155,13 +155,9 @@ export function SubmissionDetailPanel({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
-          <p className="font-medium text-slate-500">Immutable Snapshot</p>
-          <p className="font-semibold text-slate-900 tabular-nums">
-            Version {detail.submission.currentVersion} ·{' '}
-            {detail.submission.lockedAfterApproval ? 'Locked' : 'Editable/Active'}
-          </p>
-          <p className="font-mono text-[11px] text-slate-600 truncate">
-            SHA-256: {latestVersion?.snapshotSha256 ?? 'N/A'}
+          <p className="font-medium text-slate-500">Submission Status</p>
+          <p className="font-semibold text-slate-900">
+            {detail.submission.lockedAfterApproval ? 'Locked after approval' : 'Editable'}
           </p>
         </div>
 
@@ -173,7 +169,6 @@ export function SubmissionDetailPanel({
                 Confirmed Receipt: {detail.acknowledgement.centralReceiptId}
               </p>
               <p className="text-slate-600 tabular-nums">
-                HTTP {detail.acknowledgement.statusCode} ·{' '}
                 {new Date(
                   detail.acknowledgement.acknowledgedAt,
                 ).toLocaleString()}
@@ -203,7 +198,7 @@ export function SubmissionDetailPanel({
         <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-semibold text-slate-900">
-              Submitted Data Snapshot (v{latestVersion.versionNumber})
+              Submitted Data
             </p>
             {detail.submission.sourceRecordRef ? (
               <span className="text-xs font-mono text-slate-600">

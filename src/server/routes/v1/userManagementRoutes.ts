@@ -45,6 +45,7 @@ import {
   requirePermission,
   resolveTenantContext,
 } from '../../middleware/auth.ts';
+import { extractTrustedClientIp } from '../../services/securityUtils.ts';
 import {
   listRegistrationNotifications,
   retryRegistrationNotificationDelivery,
@@ -332,16 +333,7 @@ export function mapUserDomainError(err: unknown): never {
   throw err;
 }
 
-function extractClientIp(req: {
-  ip?: string;
-  headers: Record<string, unknown>;
-}): string | null {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip ?? null;
-}
+const extractClientIp = extractTrustedClientIp;
 
 export function createUserManagementRouter(options: {
   inviteLimiter: SlidingWindowRateLimiter;

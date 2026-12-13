@@ -73,12 +73,12 @@ export default function TeamLimitsView() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Team & Limits</h1>
-        <p className="mt-1 text-sm text-slate-600">
+      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Team &amp; Limits</h1>
+        <p className="mt-1 text-xs sm:text-sm text-blue-100">
           Subscription plan limits and member allocation for {org.name} ({org.code}).
         </p>
-      </div>
+      </header>
 
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <dl className="grid grid-cols-1 sm:grid-cols-4 gap-6 text-sm">

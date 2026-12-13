@@ -48,21 +48,24 @@ export function ChangePasswordGate() {
   return (
     <div
       data-role-theme={effectiveRole}
-      className="min-h-dvh bg-slate-50 flex items-center justify-center p-4"
+      className="min-h-dvh bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)] flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-md bg-white border rounded-2xl p-6 sm:p-7 space-y-5">
-        <div className="flex items-start justify-between gap-3">
+      <div className="m2-blue-card w-full max-w-md bg-white border-[1.5px] rounded-2xl overflow-hidden">
+        <div className="m2-gradient-section-header px-5 py-4 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+            <div
+              data-header-badge="true"
+              className="w-10 h-10 rounded-xl bg-[#0F58A8] border border-[#0A3E78] text-white flex items-center justify-center shrink-0"
+            >
               <KeyRound className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
-              <h1 className="text-lg font-bold text-slate-900">
+              <h1 className="text-lg font-bold">
                 Change Temporary Password
               </h1>
-              <p className="text-xs text-slate-600">
+              <p className="text-xs opacity-90">
                 {principal?.assignedUid ? (
-                  <span className="font-mono font-semibold text-slate-800 mr-1.5">
+                  <span className="font-mono font-semibold mr-1.5">
                     {principal.assignedUid}
                   </span>
                 ) : null}
@@ -73,12 +76,13 @@ export function ChangePasswordGate() {
           <button
             type="button"
             onClick={() => void signOutUser()}
-            className="min-h-[36px] px-3 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg inline-flex items-center gap-1.5 hover:bg-slate-50"
+            className="min-h-[36px] px-3 py-1 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5 shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Sign Out</span>
           </button>
         </div>
+        <div className="p-6 sm:p-7 space-y-5">
 
         <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
           <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
@@ -182,11 +186,12 @@ export function ChangePasswordGate() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg"
+            className="w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg"
           >
             {submitting ? 'Updating Password...' : 'Set Permanent Password'}
           </button>
         </form>
+        </div>
       </div>
     </div>
   );

@@ -3,16 +3,16 @@ import { useState } from 'react';
 import type { AnalysisChartProjection } from '../../shared/types/analysis.ts';
 
 const CHART_PALETTE = [
-  '#1d4ed8', // Blue 700
-  '#7c3aed', // Violet 600
-  '#0f766e', // Teal 700
-  '#d97706', // Amber 600
-  '#dc2626', // Red 600
-  '#0284c7', // Sky 600
-  '#4f46e5', // Indigo 600
-  '#059669', // Emerald 600
-  '#9333ea', // Purple 600
-  '#e11d48', // Rose 600
+  'var(--m2-chart-1, #1d4ed8)',
+  'var(--m2-chart-2, #0284c7)',
+  'var(--m2-chart-3, #0f766e)',
+  'var(--m2-chart-4, #7c3aed)',
+  'var(--m2-chart-5, #d97706)',
+  'var(--m2-chart-6, #dc2626)',
+  '#4f46e5',
+  '#059669',
+  '#9333ea',
+  '#e11d48',
 ];
 
 function formatCompactNumber(val: number): string {
@@ -166,14 +166,15 @@ export function AnalysisChartCanvas({
                   y1={padTop}
                   x2={x}
                   y2={padTop + plotH}
-                  stroke="#e2e8f0"
+                  stroke="var(--m2-chart-grid, #e2e8f0)"
                   strokeDasharray="3 3"
                 />
                 <text
                   x={x}
                   y={padTop + plotH + 18}
                   textAnchor="middle"
-                  className="fill-slate-500 text-[10px] font-mono"
+                  fill="var(--m2-chart-text, #64748b)"
+                  className="text-[10px] font-mono"
                 >
                   {formatCompactNumber(t)}
                 </text>
@@ -188,7 +189,8 @@ export function AnalysisChartCanvas({
                   x={padLeft - 8}
                   y={groupY + barGroupH / 2 + 4}
                   textAnchor="end"
-                  className="fill-slate-700 text-[11px]"
+                  fill="var(--m2-text-secondary, #334155)"
+                  className="text-[11px]"
                 >
                   {truncateLabel(cat, 20)}
                 </text>
@@ -222,7 +224,8 @@ export function AnalysisChartCanvas({
                         <text
                           x={padLeft + w + 5}
                           y={y + subBarH / 2 + 3}
-                          className="fill-slate-700 text-[10px] font-mono"
+                          fill="var(--m2-text-secondary, #334155)"
+                          className="text-[10px] font-mono"
                         >
                           {formatCompactNumber(s.data[catIdx] ?? 0)}
                         </text>
@@ -256,14 +259,15 @@ export function AnalysisChartCanvas({
                 y1={y}
                 x2={padLeft + plotW}
                 y2={y}
-                stroke="#e2e8f0"
+                stroke="var(--m2-chart-grid, #e2e8f0)"
                 strokeDasharray="3 3"
               />
               <text
                 x={padLeft - 8}
                 y={y + 4}
                 textAnchor="end"
-                className="fill-slate-500 text-[10px] font-mono"
+                fill="var(--m2-chart-text, #64748b)"
+                className="text-[10px] font-mono"
               >
                 {formatCompactNumber(t)}
               </text>
@@ -277,7 +281,7 @@ export function AnalysisChartCanvas({
           y1={padTop + plotH}
           x2={padLeft + plotW}
           y2={padTop + plotH}
-          stroke="#cbd5e1"
+          stroke="var(--m2-chart-axis, #cbd5e1)"
         />
 
         {/* Line or Area series */}
@@ -315,7 +319,7 @@ export function AnalysisChartCanvas({
                       cx={p.x}
                       cy={p.y}
                       r={4}
-                      fill="#ffffff"
+                      fill="var(--m2-bg-surface, #ffffff)"
                       stroke={color}
                       strokeWidth={2}
                       className="cursor-pointer"
@@ -335,7 +339,8 @@ export function AnalysisChartCanvas({
                         x={p.x}
                         y={p.y - 8}
                         textAnchor="middle"
-                        className="fill-slate-700 text-[10px] font-mono"
+                        fill="var(--m2-text-secondary, #334155)"
+                        className="text-[10px] font-mono"
                       >
                         {formatCompactNumber(p.val)}
                       </text>
@@ -391,7 +396,8 @@ export function AnalysisChartCanvas({
                       x={groupX + groupW / 2}
                       y={padTop + plotH - cumulativeH - 6}
                       textAnchor="middle"
-                      className="fill-slate-700 text-[10px] font-mono"
+                      fill="var(--m2-text-secondary, #334155)"
+                      className="text-[10px] font-mono"
                     >
                       {formatCompactNumber(
                         series.reduce((sum, s) => sum + (s.data[catIdx] ?? 0), 0),
@@ -437,7 +443,8 @@ export function AnalysisChartCanvas({
                           x={x + subW / 2}
                           y={y - 5}
                           textAnchor="middle"
-                          className="fill-slate-700 text-[9px] font-mono"
+                          fill="var(--m2-text-secondary, #334155)"
+                          className="text-[9px] font-mono"
                         >
                           {formatCompactNumber(s.data[catIdx] ?? 0)}
                         </text>
@@ -460,7 +467,8 @@ export function AnalysisChartCanvas({
               y={padTop + plotH + 16}
               textAnchor={rotate ? 'end' : 'middle'}
               transform={rotate ? `rotate(-28 ${x} ${padTop + plotH + 16})` : undefined}
-              className="fill-slate-600 text-[10px]"
+              fill="var(--m2-chart-text, #475569)"
+              className="text-[10px]"
             >
               {truncateLabel(cat, rotate ? 14 : 16)}
             </text>
@@ -517,14 +525,14 @@ export function AnalysisChartCanvas({
           aria-label={title}
         >
           {total <= 0 ? (
-            <circle cx={cx} cy={cy} r={outerR} fill="#e2e8f0" />
+            <circle cx={cx} cy={cy} r={outerR} fill="var(--m2-chart-grid, #e2e8f0)" />
           ) : (
             slices.map((sl, idx) => (
               <path
                 key={`${sl.cat}-${idx}`}
                 d={sl.path}
                 fill={sl.color}
-                stroke="#ffffff"
+                stroke="var(--m2-bg-surface, #ffffff)"
                 strokeWidth={1.5}
                 className="cursor-pointer transition-opacity hover:opacity-85"
                 onMouseEnter={() =>
@@ -546,7 +554,8 @@ export function AnalysisChartCanvas({
                 x={cx}
                 y={cy - 4}
                 textAnchor="middle"
-                className="fill-slate-500 text-[11px]"
+                fill="var(--m2-chart-text, #64748b)"
+                className="text-[11px]"
               >
                 Total
               </text>
@@ -554,7 +563,8 @@ export function AnalysisChartCanvas({
                 x={cx}
                 y={cy + 16}
                 textAnchor="middle"
-                className="fill-slate-900 text-sm font-bold font-mono"
+                fill="var(--m2-text-primary, #0f172a)"
+                className="text-sm font-bold font-mono"
               >
                 {formatCompactNumber(total)}
               </text>

@@ -915,10 +915,10 @@ export default function AnalysisView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">M2 Analysis</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">M2 Analysis</h1>
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Dynamic pivot tables, statistical summaries, multi-field filters,
             interactive charts, and formatted reporting exports.
           </p>
@@ -927,7 +927,7 @@ export default function AnalysisView() {
         <button
           type="button"
           onClick={() => setActiveTab('workspace')}
-          className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>New Analysis</span>
@@ -937,7 +937,7 @@ export default function AnalysisView() {
       {/* Tab Navigation */}
       <nav
         aria-label="M2 Analysis Sections"
-        className="flex flex-wrap gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 w-fit"
+        className="flex flex-wrap gap-1.5 bg-blue-50/70 p-1.5 rounded-xl border border-blue-200 w-fit"
       >
         {(
           [
@@ -954,12 +954,9 @@ export default function AnalysisView() {
             <button
               key={tab.id}
               type="button"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`min-h-[36px] inline-flex items-center gap-2 px-3.5 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
-                active
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className="min-h-[36px] inline-flex items-center gap-2 px-3.5 py-1.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
             >
               <Icon className="w-4 h-4" aria-hidden="true" />
               <span>{tab.label}</span>
@@ -1486,7 +1483,7 @@ export default function AnalysisView() {
                                 aria-label="Move row up"
                                 disabled={idx === 0}
                                 onClick={() => moveDimension('rows', idx, -1)}
-                                className="p-1 text-slate-600 hover:text-slate-900 disabled:opacity-30"
+                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md disabled:opacity-30"
                               >
                                 <ArrowUp className="w-3.5 h-3.5" />
                               </button>
@@ -1495,7 +1492,7 @@ export default function AnalysisView() {
                                 aria-label="Move row down"
                                 disabled={idx === pivotConfig.rows.length - 1}
                                 onClick={() => moveDimension('rows', idx, 1)}
-                                className="p-1 text-slate-600 hover:text-slate-900 disabled:opacity-30"
+                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md disabled:opacity-30"
                               >
                                 <ArrowDown className="w-3.5 h-3.5" />
                               </button>
@@ -1503,7 +1500,7 @@ export default function AnalysisView() {
                                 type="button"
                                 aria-label="Remove row"
                                 onClick={() => removeDimension('rows', rk)}
-                                className="p-1 text-red-600 hover:text-red-800"
+                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -1556,7 +1553,7 @@ export default function AnalysisView() {
                                 type="button"
                                 disabled={idx === 0}
                                 onClick={() => moveDimension('columns', idx, -1)}
-                                className="p-1 text-slate-600 hover:text-slate-900 disabled:opacity-30"
+                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md disabled:opacity-30"
                               >
                                 <ArrowUp className="w-3.5 h-3.5" />
                               </button>
@@ -1564,14 +1561,14 @@ export default function AnalysisView() {
                                 type="button"
                                 disabled={idx === pivotConfig.columns.length - 1}
                                 onClick={() => moveDimension('columns', idx, 1)}
-                                className="p-1 text-slate-600 hover:text-slate-900 disabled:opacity-30"
+                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md disabled:opacity-30"
                               >
                                 <ArrowDown className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => removeDimension('columns', ck)}
-                                className="p-1 text-red-600 hover:text-red-800"
+                                className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-md"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -2209,12 +2206,12 @@ export default function AnalysisView() {
                   ) : null}
 
                   {/* Interactive Pivot Table */}
-                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                    <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                      <h3 className="text-base font-semibold text-slate-900">
+                  <div className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-hidden">
+                    <div className="m2-gradient-section-header px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <h3 className="text-base font-bold">
                         6. Dynamic Pivot Table ({result.runCode})
                       </h3>
-                      <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <div className="flex items-center gap-2 text-xs font-medium">
                         <label htmlFor="pivot-page-size">Rows/page:</label>
                         <select
                           id="pivot-page-size"
@@ -2610,7 +2607,7 @@ export default function AnalysisView() {
                   <div className="flex items-center gap-2">
                     <FileSpreadsheet className="w-4 h-4 text-blue-700" />
                     <h3 className="text-base font-semibold text-slate-900">
-                      8b. Export Report (Module 006 Engine)
+                      8b. Export Report
                     </h3>
                   </div>
 

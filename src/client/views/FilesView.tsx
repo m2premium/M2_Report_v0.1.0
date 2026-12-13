@@ -374,10 +374,10 @@ export default function FilesView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Files</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Files</h1>
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Secure organization file repository with integrity verification and
             controlled sharing.
           </p>

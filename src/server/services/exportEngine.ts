@@ -31,6 +31,10 @@ import type {
   PlatformRole,
 } from '../../shared/types/tenant.ts';
 import { NotFoundError, ValidationError } from '../errors/AppError.ts';
+import {
+  formatHmsDuration,
+  queryAttendanceHistory,
+} from './attendanceGpsService.ts';
 import { loadAnalysisDataset } from './analysisDataSourceService.ts';
 import { executeAnalysisEngine } from './analysisPivotEngine.ts';
 import {
@@ -126,6 +130,22 @@ const COLLECT_FORM_RECORDS_COLUMNS: readonly ExportColumnSpec[] = [
   { key: 'gpsSummary', header: 'GPS', type: 'string', widthWeight: 1.3, excelWidth: 22 },
   { key: 'answersText', header: 'Answers', type: 'string', widthWeight: 3.0, excelWidth: 48 },
   { key: 'syncedAt', header: 'Synced At', type: 'date', widthWeight: 1.4, excelWidth: 22 },
+];
+
+const ATTENDANCE_REPORT_COLUMNS: readonly ExportColumnSpec[] = [
+  { key: 'attendanceRef', header: 'Reference', type: 'string', widthWeight: 1.4, excelWidth: 22 },
+  { key: 'userDisplayName', header: 'User Name', type: 'string', widthWeight: 1.5, excelWidth: 24 },
+  { key: 'userAssignedUid', header: 'UID', type: 'string', widthWeight: 1.2, excelWidth: 18 },
+  { key: 'organizationName', header: 'Organization', type: 'string', widthWeight: 1.5, excelWidth: 24 },
+  { key: 'clockInLga', header: 'Assigned LGA', type: 'string', widthWeight: 1.4, excelWidth: 22 },
+  { key: 'clockInState', header: 'State', type: 'string', widthWeight: 1.1, excelWidth: 16 },
+  { key: 'clockInAt', header: 'Clock In', type: 'date', widthWeight: 1.5, excelWidth: 22 },
+  { key: 'clockOutAt', header: 'Clock Out', type: 'date', widthWeight: 1.5, excelWidth: 22 },
+  { key: 'workedDuration', header: 'Total Duration', type: 'string', widthWeight: 1.1, excelWidth: 16 },
+  { key: 'clockInGpsStatus', header: 'Clock-In GPS', type: 'string', widthWeight: 1.3, excelWidth: 20 },
+  { key: 'clockOutGpsStatus', header: 'Clock-Out GPS', type: 'string', widthWeight: 1.3, excelWidth: 20 },
+  { key: 'status', header: 'Session Status', type: 'string', widthWeight: 1.2, excelWidth: 18 },
+  { key: 'overrideStatus', header: 'Override Status', type: 'string', widthWeight: 1.6, excelWidth: 26 },
 ];
 
 function parseDateFilter(value: unknown): Date | null {
@@ -735,6 +755,110 @@ export const EXPORT_DATASET_ADAPTERS: readonly ExportDatasetAdapter[] = [
     },
     async *streamRows() {
       // Handled dynamically by unified_report execution builder
+    },
+  },
+  {
+    sourceModuleId: 'm2-attendance-gps',
+    resourceType: 'attendance_report',
+    columns: ATTENDANCE_REPORT_COLUMNS,
+    async getSummary(organizationId, filters) {
+      const history = await queryAttendanceHistory({
+        organizationId,
+        requesterUserId: Number(filters.actorUserId ?? 0),
+        requesterEffectiveRole:
+          (filters.actorRole as PlatformRole | undefined) ?? 'org_admin',
+        fromDate:
+          typeof filters.fromDate === 'string' && filters.fromDate
+            ? filters.fromDate
+            : undefined,
+        toDate:
+          typeof filters.toDate === 'string' && filters.toDate
+            ? filters.toDate
+            : undefined,
+        filterOrganizationId: filters.filterOrganizationId
+          ? Number(filters.filterOrganizationId)
+          : undefined,
+        filterUserId: filters.filterUserId
+          ? Number(filters.filterUserId)
+          : undefined,
+        lgaCode:
+          typeof filters.lgaCode === 'string' && filters.lgaCode
+            ? filters.lgaCode
+            : undefined,
+        status:
+          typeof filters.status === 'string' && filters.status
+            ? filters.status
+            : undefined,
+        page: 1,
+        limit: 200,
+      });
+
+      const completedCount = history.items.filter(
+        (i) => i.status === 'CLOCKED_OUT',
+      ).length;
+      const overrideCount = history.items.filter(
+        (i) => i.overrideApplied,
+      ).length;
+      return [
+        { label: 'Total Records', value: String(history.total) },
+        { label: 'Clocked Out', value: String(completedCount) },
+        { label: 'Overrides', value: String(overrideCount) },
+      ];
+    },
+    async *streamRows(organizationId, filters) {
+      const history = await queryAttendanceHistory({
+        organizationId,
+        requesterUserId: Number(filters.actorUserId ?? 0),
+        requesterEffectiveRole:
+          (filters.actorRole as PlatformRole | undefined) ?? 'org_admin',
+        fromDate:
+          typeof filters.fromDate === 'string' && filters.fromDate
+            ? filters.fromDate
+            : undefined,
+        toDate:
+          typeof filters.toDate === 'string' && filters.toDate
+            ? filters.toDate
+            : undefined,
+        filterOrganizationId: filters.filterOrganizationId
+          ? Number(filters.filterOrganizationId)
+          : undefined,
+        filterUserId: filters.filterUserId
+          ? Number(filters.filterUserId)
+          : undefined,
+        lgaCode:
+          typeof filters.lgaCode === 'string' && filters.lgaCode
+            ? filters.lgaCode
+            : undefined,
+        status:
+          typeof filters.status === 'string' && filters.status
+            ? filters.status
+            : undefined,
+        page: 1,
+        limit: 5000,
+      });
+
+      for (const row of history.items) {
+        yield {
+          attendanceRef: row.attendanceRef,
+          userDisplayName: row.userDisplayName || row.userEmail || 'Personnel',
+          userAssignedUid: row.userAssignedUid ?? '—',
+          organizationName: row.organizationName ?? `Org #${row.organizationId}`,
+          clockInLga: row.clockInLga,
+          clockInState: row.clockInState ?? '—',
+          clockInAt: row.clockInAt,
+          clockOutAt: row.clockOutAt ?? null,
+          workedDuration:
+            row.status === 'CLOCKED_IN'
+              ? 'In Progress'
+              : formatHmsDuration(row.workedSeconds),
+          clockInGpsStatus: row.clockInGpsStatus,
+          clockOutGpsStatus: row.clockOutGpsStatus,
+          status: row.operationalStatus,
+          overrideStatus: row.overrideApplied
+            ? `OVERRIDE (${row.overrideReason ?? 'Admin'})`
+            : 'Standard',
+        };
+      }
     },
   },
 ];

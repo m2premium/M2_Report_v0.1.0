@@ -175,32 +175,24 @@ export default function OrgProfileView() {
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200">
+      <header className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-mono text-slate-500">
-            {org.code} · {org.slug}
+          <p className="text-xs font-mono font-semibold text-[#0E335E]">
+            {org.code}
           </p>
-          <h1 className="mt-1 text-2xl font-bold text-slate-900">{org.name}</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <h1 className="mt-1 text-xl sm:text-2xl font-bold tracking-tight">{org.name}</h1>
+          <p className="mt-1 text-xs sm:text-sm">
             Manage permitted organization details, regional defaults, and review tenant members.
           </p>
         </div>
 
-        <div className="text-left sm:text-right">
-          <p className="text-xs font-medium text-slate-500">Account status</p>
-          <p
-            className={`mt-0.5 text-sm font-semibold ${
-              org.status === 'ACTIVE'
-                ? 'text-emerald-700'
-                : org.status === 'PENDING'
-                  ? 'text-amber-700'
-                  : 'text-red-700'
-            }`}
-          >
+        <div className="bg-white/90 border-[1.5px] border-[#1677D2] rounded-xl px-4 py-2.5 text-left sm:text-right shrink-0 shadow-xs">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#0E335E]">Account status</p>
+          <p className="mt-0.5 text-sm font-bold text-[#03152B]">
             {org.status}
           </p>
         </div>
-      </div>
+      </header>
 
       {successMessage ? (
         <SuccessBanner

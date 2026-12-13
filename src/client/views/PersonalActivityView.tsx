@@ -86,15 +86,15 @@ export default function PersonalActivityView() {
 
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">
+      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
           My Activity & Sessions
         </h1>
-        <p className="mt-1 text-sm text-slate-600">
+        <p className="mt-1 text-xs sm:text-sm text-blue-100">
           Review active sign-in sessions and personal security activity for your
           account.
         </p>
-      </div>
+      </header>
 
       {statusMessage ? (
         <SuccessBanner

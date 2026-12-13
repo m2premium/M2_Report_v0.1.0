@@ -32,7 +32,12 @@ import {
   ValidationError,
 } from '../errors/AppError.ts';
 import { auditLogger, authorizationService } from '../services/platformServices.ts';
-import { recordRegistrationLifecycleNotification } from '../services/registrationNotificationService.ts';
+import {
+  buildM2PasswordResetEmailBody,
+  buildPasswordResetUrl,
+  dispatchRegistrationEmailNotification,
+  recordRegistrationLifecycleNotification,
+} from '../services/registrationNotificationService.ts';
 import { adminAuth } from './firebaseAdmin.ts';
 import {
   generateOpaqueToken,
@@ -150,6 +155,29 @@ export async function loginWithPassword(input: {
   const rawIdentifier = input.identifier ?? input.loginId ?? input.email ?? '';
   const normalizedIdentifier = rawIdentifier.trim().toLowerCase();
   const found = await findUserWithCredentialsByIdentifier(normalizedIdentifier);
+
+  if (
+    found &&
+    (found.user.accountStatus === 'pending_activation' ||
+      found.user.accountStatus === 'invited')
+  ) {
+    await verifyDummyPassword(input.password);
+    await auditLogger
+      .record({
+        organizationId: null,
+        actorUserId: String(found.user.id),
+        actorRole: found.user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'user',
+        resourceId: String(found.user.id),
+        metadata: { reason: `account_${found.user.accountStatus}` },
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      'This account is not yet activated. Please open the activation link sent to your email to set your password.',
+    );
+  }
 
   if (!found || !found.credential) {
     await verifyDummyPassword(input.password);
@@ -630,6 +658,30 @@ export async function requestPasswordReset(input: {
         requestId: input.requestId,
       })
       .catch(() => undefined);
+
+    const memberships = await getUserMemberships(found.user.id).catch(() => []);
+    const primaryMembershipOrgId = memberships[0]
+      ? Number(memberships[0].organizationId)
+      : null;
+
+    await dispatchRegistrationEmailNotification({
+      organizationId: primaryMembershipOrgId,
+      userId: found.user.id,
+      eventType: 'password.reset_requested',
+      recipientEmail: found.user.email,
+      subject: `M2 Report Password Reset Request${found.user.assignedUid ? ` (${found.user.assignedUid})` : ''}`,
+      bodyText: buildM2PasswordResetEmailBody({
+        recipientName: found.user.displayName,
+        assignedUid: found.user.assignedUid ?? null,
+        resetUrl: buildPasswordResetUrl(rawResetToken),
+        expiresAt,
+      }),
+      assignedUid: found.user.assignedUid ?? null,
+      metadata: {
+        loginId: found.user.loginId ?? null,
+        expiresAt: expiresAt.toISOString(),
+      },
+    }).catch(() => undefined);
   }
 
   // Non-enumerating response: never confirm whether account exists or expose tokens

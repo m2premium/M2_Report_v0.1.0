@@ -545,25 +545,23 @@ export default function SyncJobsView({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200">
+      <section className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-mono text-slate-500">
-            MODULE 011 · SYNC & BACKGROUND JOBS
-          </p>
-          <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             Offline Synchronization & Job Queue
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Monitor device offline queues, resolve sync reviews or conflicts cleanly, and track durable background jobs.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <div
-            className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold ${
+            data-header-badge="true"
+            className={`min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border-[1.5px] text-xs font-semibold ${
               isOnline
-                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                : 'bg-amber-50 text-amber-900 border-amber-200'
+                ? 'bg-white/95 text-[#03152B] border-[#1677D2]'
+                : 'bg-amber-100 text-amber-950 border-amber-500'
             }`}
           >
             {isOnline ? (
@@ -578,7 +576,7 @@ export default function SyncJobsView({
             type="button"
             disabled={!isOnline}
             onClick={() => void loadServerSyncAndJobs()}
-            className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold disabled:opacity-50"
           >
             <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Refresh</span>
@@ -647,16 +645,13 @@ export default function SyncJobsView({
       {/* Primary Section Tabs */}
       <nav
         aria-label="Sync and Jobs sections"
-        className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-slate-200"
+        className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-blue-200"
       >
         <button
           type="button"
+          aria-selected={sectionTab === 'sync'}
           onClick={() => setSectionTab('sync')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
-            sectionTab === 'sync'
-              ? 'bg-blue-700 text-white'
-              : 'text-slate-700 hover:bg-slate-100'
-          }`}
+          className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0"
         >
           <UploadCloud className="w-4 h-4" aria-hidden="true" />
           <span>
@@ -666,12 +661,9 @@ export default function SyncJobsView({
 
         <button
           type="button"
+          aria-selected={sectionTab === 'jobs'}
           onClick={() => setSectionTab('jobs')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
-            sectionTab === 'jobs'
-              ? 'bg-blue-700 text-white'
-              : 'text-slate-700 hover:bg-slate-100'
-          }`}
+          className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0"
         >
           <Layers className="w-4 h-4" aria-hidden="true" />
           <span>Background Jobs ({jobsPage?.total ?? 0})</span>
@@ -811,10 +803,8 @@ export default function SyncJobsView({
                             </span>
                           </div>
 
-                          <p className="text-xs font-mono text-slate-500 break-all">
-                            {op ? `${op.operationId} · ${op.operationType} · ` : ''}
-                            {item.formCode} v{item.formVersionNumber} · Retries:{' '}
-                            {item.retryCount}
+                          <p className="text-xs text-slate-500">
+                            {item.formCode} · Retries: {item.retryCount}
                             {item.nextRetryAt
                               ? ` · Next Retry: ${new Date(
                                   item.nextRetryAt,
@@ -1327,13 +1317,13 @@ export default function SyncJobsView({
           aria-modal="true"
           aria-label="Resolve Collect Sync Conflict"
         >
-          <div className="w-full max-w-2xl rounded-xl bg-white border border-slate-200 p-6 space-y-4 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
+          <div className="m2-blue-card w-full max-w-2xl rounded-xl bg-white border-[1.5px] overflow-hidden shadow-2xl">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 className="text-base font-bold">
                   Sync Conflict — {conflictModalDraft.title}
                 </h3>
-                <p className="text-xs text-slate-600 mt-1">
+                <p className="text-xs opacity-90 mt-1">
                   {conflictModalDraft.conflictDetails?.reason ??
                     conflictModalDraft.lastError}
                 </p>
@@ -1341,11 +1331,13 @@ export default function SyncJobsView({
               <button
                 type="button"
                 onClick={() => setConflictModalDraft(null)}
-                className="p-1 text-slate-500"
+                aria-label="Close conflict dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="p-6 space-y-4">
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50 space-y-2">
@@ -1413,8 +1405,9 @@ export default function SyncJobsView({
                 }
                 className="min-h-[40px] px-4 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800"
               >
-                Upgrade to Latest & Sync
+                Upgrade to Latest &amp; Sync
               </button>
+            </div>
             </div>
           </div>
         </div>

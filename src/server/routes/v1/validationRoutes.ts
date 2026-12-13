@@ -19,6 +19,7 @@ import {
   requirePermission,
   resolveTenantContext,
 } from '../../middleware/auth.ts';
+import { extractTrustedClientIp } from '../../services/securityUtils.ts';
 import {
   BANK_DIRECTORY,
   cancelValidationJob,
@@ -165,16 +166,7 @@ function parsePositiveIntParam(value: string, label: string): number {
   return num;
 }
 
-function extractClientIp(req: {
-  ip?: string;
-  headers: Record<string, unknown>;
-}): string | null {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip ?? null;
-}
+const extractClientIp = extractTrustedClientIp;
 
 export function createValidationRouter(): Router {
   const router = Router();

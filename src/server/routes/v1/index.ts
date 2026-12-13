@@ -67,16 +67,21 @@ import {
   auditLogger,
   authorizationService,
 } from '../../services/platformServices.ts';
+import { checkDatabaseHealth } from '../../services/monitoringEngine.ts';
 import {
   buildActivationUrl,
   buildM2ActivationEmailBody,
   dispatchRegistrationEmailNotification,
 } from '../../services/registrationNotificationService.ts';
+import { extractTrustedClientIp } from '../../services/securityUtils.ts';
 import { createAnalysisRouter } from './analysisRoutes.ts';
+import { createAttendanceGpsRouter } from './attendanceGpsRoutes.ts';
 import { createBillingRouter } from './billingRoutes.ts';
 import { createCollectRouter } from './collectRoutes.ts';
+import { createM2SkinRouter } from './m2SkinRoutes.ts';
 import { createPersonnelRouter } from './personnelRoutes.ts';
 import { createReportingRouter } from './reportingRoutes.ts';
+import { createSecurityRouter } from './securityRoutes.ts';
 import { createStorageAndExportRouter } from './storageRoutes.ts';
 import { createSubmissionWorkflowRouter } from './submissionRoutes.ts';
 import { createSyncJobsRouter } from './syncJobsRoutes.ts';
@@ -323,13 +328,7 @@ function mapOrganizationDomainError(err: unknown): never {
   throw err;
 }
 
-function extractClientIp(req: { ip?: string; headers: Record<string, unknown> }): string | null {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip ?? null;
-}
+const extractClientIp = extractTrustedClientIp;
 
 export interface V1RouterOptions {
   loginLimiter?: SlidingWindowRateLimiter;
@@ -355,14 +354,28 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
       windowMs: env.authRateLimitWindowMs,
     });
 
-  router.get('/health', (req, res) => {
-    const registryValidation = validateModuleRegistry();
-    return sendSuccess(req, res, {
-      status: registryValidation.valid ? 'operational' : 'degraded',
-      apiVersion: APP_CONFIG.defaultApiVersion,
-      registryValid: registryValidation.valid,
-      databaseConfigured: env.isDatabaseConfigured,
-    });
+  router.get('/health', async (req, res, next) => {
+    try {
+      const registryValidation = validateModuleRegistry();
+      const dbHealth = await checkDatabaseHealth();
+      const status =
+        !registryValidation.valid || dbHealth.status === 'FAILED'
+          ? 'degraded'
+          : dbHealth.status === 'WARNING'
+            ? 'warning'
+            : 'operational';
+      return sendSuccess(req, res, {
+        status,
+        apiVersion: APP_CONFIG.defaultApiVersion,
+        registryValid: registryValidation.valid,
+        databaseConfigured: env.isDatabaseConfigured,
+        databaseStatus: dbHealth.status,
+        databaseLatencyMs: dbHealth.latencyMs,
+        uptimeSeconds: Math.floor(process.uptime()),
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   router.get('/meta', (req, res) => {
@@ -1621,6 +1634,15 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
 
   // --- Personnel Credentials & Protected Bank Details ---
   router.use(createPersonnelRouter());
+
+  // --- Independent Attendance & GPS Module ---
+  router.use(createAttendanceGpsRouter());
+
+  // --- M2 Skin: Global Application Theme Engine ---
+  router.use(createM2SkinRouter());
+
+  // --- Module 012: Security, Audit & Monitoring Engine ---
+  router.use(createSecurityRouter());
 
   return router;
 }

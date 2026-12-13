@@ -40,55 +40,23 @@ interface ActivationConfirmedState {
   role: 'org_admin' | 'org_user';
 }
 
-const PORTAL_THEME = {
-  super_admin: {
-    pageBg: 'bg-gradient-to-br from-blue-50 via-slate-50 to-blue-100/80',
-    iconBadge:
-      'bg-blue-700 border-blue-950/60 shadow-[0_10px_25px_-5px_rgba(29,78,216,0.45)]',
-    card: 'border-blue-600 shadow-[0_24px_55px_-10px_rgba(29,78,216,0.42)]',
-    topBar: 'bg-gradient-to-r from-blue-500 via-blue-600 to-blue-700',
-    primaryBtn:
-      'bg-blue-700 hover:bg-blue-800 border-blue-950/60 shadow-[0_12px_28px_-5px_rgba(29,78,216,0.48)] focus-visible:outline-blue-700',
-    secondaryBtn:
-      'text-blue-900 hover:text-blue-950 bg-blue-50 hover:bg-blue-100 border-blue-600 shadow-[0_10px_22px_-5px_rgba(29,78,216,0.35)] focus-visible:outline-blue-700',
-    linkText: 'text-blue-700 hover:text-blue-900 focus-visible:outline-blue-700',
-    inputFocus: 'focus:ring-blue-700',
-  },
-  team_admin: {
-    pageBg: 'bg-gradient-to-br from-purple-50 via-slate-50 to-purple-100/75',
-    iconBadge:
-      'bg-purple-700 border-purple-950/60 shadow-[0_10px_25px_-5px_rgba(126,34,206,0.45)]',
-    card: 'border-purple-600 shadow-[0_24px_55px_-10px_rgba(126,34,206,0.42)]',
-    topBar: 'bg-gradient-to-r from-purple-500 via-violet-600 to-purple-700',
-    primaryBtn:
-      'bg-purple-700 hover:bg-purple-800 border-purple-950/60 shadow-[0_12px_28px_-5px_rgba(126,34,206,0.48)] focus-visible:outline-purple-700',
-    secondaryBtn:
-      'text-purple-900 hover:text-purple-950 bg-purple-50 hover:bg-purple-100 border-purple-600 shadow-[0_10px_22px_-5px_rgba(126,34,206,0.35)] focus-visible:outline-purple-700',
-    linkText:
-      'text-purple-700 hover:text-purple-900 focus-visible:outline-purple-700',
-    inputFocus: 'focus:ring-purple-700',
-  },
-  user: {
-    pageBg: 'bg-gradient-to-br from-amber-50 via-slate-50 to-yellow-100/75',
-    iconBadge:
-      'bg-amber-600 border-amber-950/60 shadow-[0_10px_25px_-5px_rgba(217,119,6,0.45)]',
-    card: 'border-amber-500 shadow-[0_24px_55px_-10px_rgba(217,119,6,0.42)]',
-    topBar: 'bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600',
-    primaryBtn:
-      'bg-amber-700 hover:bg-amber-800 border-amber-950/60 shadow-[0_12px_28px_-5px_rgba(217,119,6,0.48)] focus-visible:outline-amber-700',
-    secondaryBtn:
-      'text-amber-900 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 border-amber-600 shadow-[0_10px_22px_-5px_rgba(217,119,6,0.35)] focus-visible:outline-amber-700',
-    linkText:
-      'text-amber-800 hover:text-amber-950 focus-visible:outline-amber-700',
-    inputFocus: 'focus:ring-amber-600',
-  },
+const UNIFIED_LOGIN_THEME = {
+  pageBg: 'bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)]',
+  topBar: 'm2-gradient-section-header',
+  iconBadge:
+    'bg-[image:var(--m2-grad-primary)] text-[var(--m2-btn-text)] border-[1.5px] border-[var(--m2-border-strong)] shadow-[var(--m2-shadow-btn)]',
+  card: 'm2-blue-card border-[1.5px] border-[var(--m2-border-subtle)] shadow-[var(--m2-shadow-card)]',
+  inputFocus: 'focus:ring-[var(--m2-border-focus)]',
+  uidText: 'text-[var(--m2-text-accent)]',
 } as const;
 
 export function LoginView({
   portal = 'organization',
+  initialAccessScope = 'team_admin',
   onCancel,
 }: {
   portal?: LoginPortal;
+  initialAccessScope?: 'team_admin' | 'user';
   onCancel?: () => void;
 }) {
   const {
@@ -119,7 +87,7 @@ export function LoginView({
   const [bootstrapRequired, setBootstrapRequired] = useState(false);
 
   const [orgAccessScope, setOrgAccessScope] = useState<'team_admin' | 'user'>(
-    'team_admin',
+    initialAccessScope,
   );
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [bootstrapEmail, setBootstrapEmail] = useState('');
@@ -180,6 +148,10 @@ export function LoginView({
   }, [apiClient, isSuperAdminPortal]);
 
   useEffect(() => {
+    setOrgAccessScope(initialAccessScope);
+  }, [initialAccessScope]);
+
+  useEffect(() => {
     setErrorMessage(null);
     setSuccessMessage(null);
     clearSessionAlerts();
@@ -198,6 +170,9 @@ export function LoginView({
       .then((res) => {
         if (active) {
           setInvitePreview(res.data);
+          setOrgAccessScope(
+            res.data.invitedRole === 'org_admin' ? 'team_admin' : 'user',
+          );
           setErrorMessage(null);
           if (res.data.displayName) {
             setDisplayName(res.data.displayName);
@@ -440,20 +415,16 @@ export function LoginView({
   };
 
   const displayError = errorMessage || sessionError;
-  const theme = isSuperAdminPortal
-    ? PORTAL_THEME.super_admin
-    : orgAccessScope === 'team_admin'
-      ? PORTAL_THEME.team_admin
-      : PORTAL_THEME.user;
+  const theme = UNIFIED_LOGIN_THEME;
 
   return (
     <div
       className={`min-h-dvh flex flex-col justify-center px-4 py-3 sm:py-4 sm:px-6 ${theme.pageBg}`}
     >
       <div className="w-full max-w-md mx-auto space-y-3 sm:space-y-4">
-        <div className="text-center space-y-1.5">
+        <div className="text-center space-y-2">
           <div
-            className={`mx-auto w-10 h-10 rounded-xl text-white border-[3px] flex items-center justify-center ${theme.iconBadge}`}
+            className={`mx-auto w-10 h-10 rounded-xl flex items-center justify-center ${theme.iconBadge}`}
           >
             {isSuperAdminPortal ? (
               <Shield className="w-4 h-4" aria-hidden="true" />
@@ -461,16 +432,16 @@ export function LoginView({
               <Lock className="w-4 h-4" aria-hidden="true" />
             )}
           </div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-xl font-bold tracking-tight text-[var(--m2-text-primary)]">
             {isSuperAdminPortal ? 'M2 Report Super Admin' : 'M2 Report'}
           </h1>
         </div>
 
         <div
-          className={`bg-white border-[5px] rounded-2xl overflow-hidden ${theme.card}`}
+          className={`bg-white border rounded-2xl overflow-hidden ${theme.card}`}
         >
-          <div className={`h-1.5 w-full ${theme.topBar}`} />
-          <div className="p-4 sm:p-5 space-y-3.5">
+          <div className="h-2.5 w-full bg-[image:var(--m2-grad-surface)] border-b border-[var(--m2-border-subtle)]" aria-hidden="true" />
+          <div className="p-5 sm:p-6 space-y-4">
             {sessionExpiredMessage ? (
               <div
                 role="alert"
@@ -513,26 +484,26 @@ export function LoginView({
             {isSuperAdminPortal &&
             bootstrapRequired &&
             (mode === 'login' || mode === 'bootstrap') ? (
-              <div className="flex items-center gap-1 p-1 bg-blue-50 border-2 border-blue-200 rounded-lg">
+              <div
+                role="tablist"
+                aria-label="Super Admin portal mode"
+                className="flex items-center gap-1.5 p-1 bg-[var(--m2-bg-subtle)] border border-[var(--m2-border-subtle)] rounded-lg"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={mode === 'login'}
                   onClick={() => switchMode('login')}
-                  className={`flex-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md border-2 transition-colors whitespace-nowrap ${
-                    mode === 'login'
-                      ? 'bg-white text-blue-900 border-blue-600 shadow-[0_4px_12px_-3px_rgba(29,78,216,0.32)]'
-                      : 'text-blue-700 border-transparent hover:text-blue-900'
-                  }`}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Sign In
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={mode === 'bootstrap'}
                   onClick={() => switchMode('bootstrap')}
-                  className={`flex-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md border-2 transition-colors whitespace-nowrap ${
-                    mode === 'bootstrap'
-                      ? 'bg-white text-blue-900 border-blue-600 shadow-[0_4px_12px_-3px_rgba(29,78,216,0.32)]'
-                      : 'text-blue-700 border-transparent hover:text-blue-900'
-                  }`}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Initial Setup
                 </button>
@@ -554,11 +525,7 @@ export function LoginView({
                     setErrorMessage(null);
                     clearSessionAlerts();
                   }}
-                  className={`m2-tactile-btn min-h-[46px] px-3 py-2 rounded-xl border-[3px] text-xs font-extrabold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-purple-700 ${
-                    orgAccessScope === 'team_admin'
-                      ? 'bg-purple-700 text-white border-purple-950 shadow-[0_10px_22px_-4px_rgba(126,34,206,0.52)]'
-                      : 'bg-purple-50 text-purple-900 border-purple-500 shadow-[0_6px_14px_-4px_rgba(126,34,206,0.28)] hover:bg-purple-100'
-                  }`}
+                  className="m2-tactile-btn min-h-[42px] px-3 py-2 rounded-lg text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>A. TEAM ADMIN</span>
@@ -572,11 +539,7 @@ export function LoginView({
                     setErrorMessage(null);
                     clearSessionAlerts();
                   }}
-                  className={`m2-tactile-btn min-h-[46px] px-3 py-2 rounded-xl border-[3px] text-xs font-extrabold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-700 ${
-                    orgAccessScope === 'user'
-                      ? 'bg-amber-600 text-white border-amber-950 shadow-[0_10px_22px_-4px_rgba(217,119,6,0.52)]'
-                      : 'bg-amber-50 text-amber-900 border-amber-500 shadow-[0_6px_14px_-4px_rgba(217,119,6,0.28)] hover:bg-amber-100'
-                  }`}
+                  className="m2-tactile-btn min-h-[42px] px-3 py-2 rounded-lg text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>B. USER</span>
@@ -620,7 +583,7 @@ export function LoginView({
                     <button
                       type="button"
                       onClick={() => switchMode('reset_request')}
-                      className={`text-xs font-medium rounded ${theme.linkText}`}
+                      className="px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer"
                     >
                       Forgot Password?
                     </button>
@@ -640,7 +603,7 @@ export function LoginView({
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-800 rounded-md focus-visible:outline-2 focus-visible:outline-blue-700"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md"
                     >
                       {showPassword ? (
                         <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -654,7 +617,7 @@ export function LoginView({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className={`m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 border-[4px] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 ${theme.primaryBtn}`}
+                  className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {submitting ? 'Signing in...' : 'Sign In'}
                 </button>
@@ -674,14 +637,14 @@ export function LoginView({
                   >
                     Login ID
                   </label>
-                  <input
-                    id="bootstrap-login-id"
-                    type="text"
-                    value={bootstrapLoginId}
-                    onChange={(e) => setBootstrapLoginId(e.target.value)}
-                    placeholder="superadmin"
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-                  />
+                    <input
+                      id="bootstrap-login-id"
+                      type="text"
+                      value={bootstrapLoginId}
+                      onChange={(e) => setBootstrapLoginId(e.target.value)}
+                      placeholder="superadmin"
+                      className={`w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
+                    />
                 </div>
 
                 <div>
@@ -699,7 +662,7 @@ export function LoginView({
                     value={bootstrapEmail}
                     onChange={(e) => setBootstrapEmail(e.target.value)}
                     placeholder="admin@organization.com"
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    className={`w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
                   />
                 </div>
 
@@ -717,7 +680,7 @@ export function LoginView({
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="Super Admin"
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    className={`w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
                   />
                 </div>
 
@@ -737,13 +700,13 @@ export function LoginView({
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Min 10 chars, upper, lower, number"
-                      className="w-full min-h-[42px] pl-3.5 pr-12 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                      className={`w-full min-h-[42px] pl-3.5 pr-12 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((prev) => !prev)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-800 rounded-md focus-visible:outline-2 focus-visible:outline-blue-700"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md"
                     >
                       {showPassword ? (
                         <EyeOff className="w-4 h-4" aria-hidden="true" />
@@ -757,7 +720,7 @@ export function LoginView({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className={`m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 border-[4px] rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 ${PORTAL_THEME.super_admin.primaryBtn}`}
+                  className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {submitting ? 'Creating...' : 'Create Super Admin'}
                 </button>
@@ -792,7 +755,7 @@ export function LoginView({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className={`m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 border-[4px] rounded-lg ${theme.primaryBtn}`}
+                  className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {submitting ? 'Submitting...' : 'Request Reset'}
                 </button>
@@ -801,14 +764,14 @@ export function LoginView({
                   <button
                     type="button"
                     onClick={() => switchMode('login')}
-                    className="font-medium text-slate-600 hover:text-slate-900"
+                    className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
                   >
                     Back to Sign In
                   </button>
                   <button
                     type="button"
                     onClick={() => switchMode('reset_confirm')}
-                    className={`font-medium ${theme.linkText}`}
+                    className="px-2.5 py-1 rounded-md font-medium cursor-pointer"
                   >
                     Enter Reset Token
                   </button>
@@ -829,230 +792,44 @@ export function LoginView({
                   >
                     Reset token
                   </label>
-                  <input
-                    id="reset-token"
-                    type="text"
-                    required
-                    value={resetToken}
-                    onChange={(e) => setResetToken(e.target.value)}
-                    placeholder="Paste reset token"
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="reset-new-password"
-                    className="block text-sm font-medium text-slate-700 mb-1"
-                  >
-                    New password
-                  </label>
-                  <div className="relative">
                     <input
-                      id="reset-new-password"
-                      type={showNewPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      required
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Min 10 chars, upper, lower, number"
-                      className="w-full min-h-[42px] pl-3.5 pr-12 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPassword((prev) => !prev)}
-                      aria-label={
-                        showNewPassword ? 'Hide password' : 'Show password'
-                      }
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-800 rounded-md"
-                    >
-                      {showNewPassword ? (
-                        <EyeOff className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-4 h-4" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="reset-confirm-password"
-                    className="block text-sm font-medium text-slate-700 mb-1"
-                  >
-                    Confirm new password
-                  </label>
-                  <input
-                    id="reset-confirm-password"
-                    type={showNewPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    value={confirmResetPassword}
-                    onChange={(e) => setConfirmResetPassword(e.target.value)}
-                    placeholder="Re-enter new password"
-                    className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className={`m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 border-[4px] rounded-lg ${theme.primaryBtn}`}
-                >
-                  {submitting ? 'Updating...' : 'Update Password'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => switchMode('login')}
-                  className={`w-full text-xs font-medium border-[3px] rounded-lg py-2 transition-colors ${theme.secondaryBtn}`}
-                >
-                  Back to Sign In
-                </button>
-              </form>
-            ) : null}
-
-            {mode === 'accept_invite' ? (
-              activationConfirmed ? (
-                <div className="space-y-4">
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2 text-xs text-emerald-950">
-                    <p className="text-sm font-bold text-emerald-900">
-                      Account Activated &amp; Password Set
-                    </p>
-                    <p>
-                      Organization:{' '}
-                      <span className="font-semibold">
-                        {activationConfirmed.organizationName}
-                      </span>
-                    </p>
-                    {activationConfirmed.assignedUid ? (
-                      <p>
-                        Assigned UID:{' '}
-                        <span className="font-mono text-sm font-bold bg-white px-2 py-0.5 rounded border border-emerald-200">
-                          {activationConfirmed.assignedUid}
-                        </span>
-                      </p>
-                    ) : null}
-                    <p>
-                      Email:{' '}
-                      <span className="font-medium">
-                        {activationConfirmed.email}
-                      </span>
-                    </p>
-                    <p className="text-emerald-800 pt-1">
-                      You can sign in using your Assigned UID or email address.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const idToUse =
-                        activationConfirmed.assignedUid ||
-                        activationConfirmed.loginId ||
-                        activationConfirmed.email;
-                      setLoginIdentifier(idToUse);
-                      setOrgAccessScope(
-                        activationConfirmed.role === 'org_admin'
-                          ? 'team_admin'
-                          : 'user',
-                      );
-                      setActivationConfirmed(null);
-                      setMode('login');
-                      if (window.location.pathname !== '/login') {
-                        window.history.replaceState(null, '', '/login');
-                      }
-                    }}
-                    className={`m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white border-[4px] rounded-lg ${theme.primaryBtn}`}
-                  >
-                    Return to M2 Report Login
-                  </button>
-                </div>
-              ) : (
-                <form
-                  onSubmit={(e) => void handleAcceptInviteSubmit(e)}
-                  className="space-y-3.5"
-                  noValidate
-                >
-                  {invitePreview ? (
-                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-700 space-y-1">
-                      <p>
-                        Organization:{' '}
-                        <span className="font-semibold text-slate-900">
-                          {invitePreview.organizationName}
-                        </span>
-                      </p>
-                      {invitePreview.assignedUid ? (
-                        <p>
-                          Generated UID:{' '}
-                          <span className="font-mono font-bold text-blue-900">
-                            {invitePreview.assignedUid}
-                          </span>
-                        </p>
-                      ) : null}
-                      <p>
-                        Email:{' '}
-                        <span className="font-medium text-slate-900">
-                          {invitePreview.email}
-                        </span>
-                      </p>
-                      <p>
-                        Role:{' '}
-                        <span className="font-medium text-slate-900">
-                          {invitePreview.invitedRole === 'org_admin'
-                            ? 'Team Admin'
-                            : 'User'}
-                        </span>
-                      </p>
-                    </div>
-                  ) : null}
-
-                  <div>
-                    <label
-                      htmlFor="invite-display-name"
-                      className="block text-sm font-medium text-slate-700 mb-1"
-                    >
-                      Name
-                    </label>
-                    <input
-                      id="invite-display-name"
+                      id="reset-token"
                       type="text"
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Full name"
-                      className={`w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
+                      required
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
+                      placeholder="Paste reset token"
+                      className={`w-full min-h-[42px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
                     />
                   </div>
 
                   <div>
                     <label
-                      htmlFor="invite-password-input"
+                      htmlFor="reset-new-password"
                       className="block text-sm font-medium text-slate-700 mb-1"
                     >
-                      {invitePreview?.requiresNewPassword === false
-                        ? 'Password'
-                        : 'Create Password'}
+                      New password
                     </label>
                     <div className="relative">
                       <input
-                        id="invite-password-input"
-                        type={showInvitePassword ? 'text' : 'password'}
+                        id="reset-new-password"
+                        type={showNewPassword ? 'text' : 'password'}
                         autoComplete="new-password"
                         required
-                        value={invitePassword}
-                        onChange={(e) => setInvitePassword(e.target.value)}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
                         placeholder="Min 10 chars, upper, lower, number"
                         className={`w-full min-h-[42px] pl-3.5 pr-12 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
                       />
                       <button
                         type="button"
-                        onClick={() => setShowInvitePassword((prev) => !prev)}
+                        onClick={() => setShowNewPassword((prev) => !prev)}
                         aria-label={
-                          showInvitePassword ? 'Hide password' : 'Show password'
+                          showNewPassword ? 'Hide password' : 'Show password'
                         }
-                        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-800 rounded-md"
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md"
                       >
-                        {showInvitePassword ? (
+                        {showNewPassword ? (
                           <EyeOff className="w-4 h-4" aria-hidden="true" />
                         ) : (
                           <Eye className="w-4 h-4" aria-hidden="true" />
@@ -1063,68 +840,254 @@ export function LoginView({
 
                   <div>
                     <label
-                      htmlFor="invite-confirm-password-input"
+                      htmlFor="reset-confirm-password"
                       className="block text-sm font-medium text-slate-700 mb-1"
                     >
-                      Confirm Password
+                      Confirm new password
                     </label>
                     <input
-                      id="invite-confirm-password-input"
-                      type={showInvitePassword ? 'text' : 'password'}
+                      id="reset-confirm-password"
+                      type={showNewPassword ? 'text' : 'password'}
                       autoComplete="new-password"
                       required
-                      value={inviteConfirmPassword}
-                      onChange={(e) => setInviteConfirmPassword(e.target.value)}
-                      placeholder="Re-enter password"
+                      value={confirmResetPassword}
+                      onChange={(e) => setConfirmResetPassword(e.target.value)}
+                      placeholder="Re-enter new password"
                       className={`w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
                     />
                   </div>
 
-                  <ul className="text-[11px] text-slate-600 space-y-0.5 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
-                    <li className={invitePassword.length >= 10 ? 'text-emerald-700 font-medium' : ''}>
-                      • At least 10 characters
-                    </li>
-                    <li
-                      className={
-                        /[A-Z]/.test(invitePassword) &&
-                        /[a-z]/.test(invitePassword) &&
-                        /[0-9]/.test(invitePassword)
-                          ? 'text-emerald-700 font-medium'
-                          : ''
-                      }
-                    >
-                      • Uppercase letter, lowercase letter, and digit
-                    </li>
-                    <li
-                      className={
-                        invitePassword.length > 0 &&
-                        invitePassword === inviteConfirmPassword
-                          ? 'text-emerald-700 font-medium'
-                          : ''
-                      }
-                    >
-                      • Passwords match
-                    </li>
-                  </ul>
-
                   <button
                     type="submit"
                     disabled={submitting}
-                    className={`m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60 border-[4px] rounded-lg ${theme.primaryBtn}`}
+                    className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
                   >
-                    {submitting ? 'Activating...' : 'Activate Account & Set Password'}
+                    {submitting ? 'Updating...' : 'Update Password'}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => switchMode('login')}
-                    className={`w-full text-xs font-medium border-[3px] rounded-lg py-2 transition-colors ${theme.secondaryBtn}`}
+                    className="w-full text-xs font-medium rounded-lg py-2 transition-colors cursor-pointer"
                   >
-                    Return to M2 Report Login
+                    Back to Sign In
                   </button>
                 </form>
-              )
-            ) : null}
+              ) : null}
+
+              {mode === 'accept_invite' ? (
+                activationConfirmed ? (
+                  <div className="space-y-4">
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2 text-xs text-emerald-950">
+                      <p className="text-sm font-bold text-emerald-900">
+                        Account Activated &amp; Password Set
+                      </p>
+                      <p>
+                        Organization:{' '}
+                        <span className="font-semibold">
+                          {activationConfirmed.organizationName}
+                        </span>
+                      </p>
+                      {activationConfirmed.assignedUid ? (
+                        <p>
+                          Assigned UID:{' '}
+                          <span className="font-mono text-sm font-bold bg-white px-2 py-0.5 rounded border border-emerald-200">
+                            {activationConfirmed.assignedUid}
+                          </span>
+                        </p>
+                      ) : null}
+                      <p>
+                        Email:{' '}
+                        <span className="font-medium">
+                          {activationConfirmed.email}
+                        </span>
+                      </p>
+                      <p className="text-emerald-800 pt-1">
+                        You can sign in using your Assigned UID or email address.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idToUse =
+                          activationConfirmed.assignedUid ||
+                          activationConfirmed.loginId ||
+                          activationConfirmed.email;
+                        setLoginIdentifier(idToUse);
+                        setOrgAccessScope(
+                          activationConfirmed.role === 'org_admin'
+                            ? 'team_admin'
+                            : 'user',
+                        );
+                        setActivationConfirmed(null);
+                        setMode('login');
+                        if (window.location.pathname !== '/login') {
+                          window.history.replaceState(null, '', '/login');
+                        }
+                      }}
+                      className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg cursor-pointer"
+                    >
+                      Return to M2 Report Login
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(e) => void handleAcceptInviteSubmit(e)}
+                    className="space-y-3.5"
+                    noValidate
+                  >
+                    {invitePreview ? (
+                      <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-700 space-y-1">
+                        <p>
+                          Organization:{' '}
+                          <span className="font-semibold text-slate-900">
+                            {invitePreview.organizationName}
+                          </span>
+                        </p>
+                        {invitePreview.assignedUid ? (
+                          <p>
+                            Generated UID:{' '}
+                            <span className={`font-mono font-bold ${theme.uidText}`}>
+                              {invitePreview.assignedUid}
+                            </span>
+                          </p>
+                        ) : null}
+                        <p>
+                          Email:{' '}
+                          <span className="font-medium text-slate-900">
+                            {invitePreview.email}
+                          </span>
+                        </p>
+                        <p>
+                          Role:{' '}
+                          <span className="font-medium text-slate-900">
+                            {invitePreview.invitedRole === 'org_admin'
+                              ? 'Team Admin'
+                              : 'User'}
+                          </span>
+                        </p>
+                      </div>
+                    ) : null}
+
+                    <div>
+                      <label
+                        htmlFor="invite-display-name"
+                        className="block text-sm font-medium text-slate-700 mb-1"
+                      >
+                        Name
+                      </label>
+                      <input
+                        id="invite-display-name"
+                        type="text"
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Full name"
+                        className={`w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="invite-password-input"
+                        className="block text-sm font-medium text-slate-700 mb-1"
+                      >
+                        {invitePreview?.requiresNewPassword === false
+                          ? 'Password'
+                          : 'Create Password'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="invite-password-input"
+                          type={showInvitePassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          required
+                          value={invitePassword}
+                          onChange={(e) => setInvitePassword(e.target.value)}
+                          placeholder="Min 10 chars, upper, lower, number"
+                          className={`w-full min-h-[42px] pl-3.5 pr-12 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowInvitePassword((prev) => !prev)}
+                          aria-label={
+                            showInvitePassword ? 'Hide password' : 'Show password'
+                          }
+                          className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md"
+                        >
+                          {showInvitePassword ? (
+                            <EyeOff className="w-4 h-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="w-4 h-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="invite-confirm-password-input"
+                        className="block text-sm font-medium text-slate-700 mb-1"
+                      >
+                        Confirm Password
+                      </label>
+                      <input
+                        id="invite-confirm-password-input"
+                        type={showInvitePassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        required
+                        value={inviteConfirmPassword}
+                        onChange={(e) => setInviteConfirmPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className={`w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
+                      />
+                    </div>
+
+                    <ul className="text-[11px] text-slate-600 space-y-0.5 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                      <li className={invitePassword.length >= 10 ? 'text-emerald-700 font-medium' : ''}>
+                        • At least 10 characters
+                      </li>
+                      <li
+                        className={
+                          /[A-Z]/.test(invitePassword) &&
+                          /[a-z]/.test(invitePassword) &&
+                          /[0-9]/.test(invitePassword)
+                            ? 'text-emerald-700 font-medium'
+                            : ''
+                        }
+                      >
+                        • Uppercase letter, lowercase letter, and digit
+                      </li>
+                      <li
+                        className={
+                          invitePassword.length > 0 &&
+                          invitePassword === inviteConfirmPassword
+                            ? 'text-emerald-700 font-medium'
+                            : ''
+                        }
+                      >
+                        • Passwords match
+                      </li>
+                    </ul>
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
+                    >
+                      {submitting ? 'Activating...' : 'Activate Account & Set Password'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="w-full text-xs font-medium rounded-lg py-2 transition-colors cursor-pointer"
+                    >
+                      Return to M2 Report Login
+                    </button>
+                  </form>
+                )
+              ) : null}
           </div>
         </div>
 
@@ -1133,7 +1096,7 @@ export function LoginView({
             <button
               type="button"
               onClick={onCancel}
-              className={`m2-tactile-btn inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 text-sm font-semibold border-[3px] rounded-xl whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 ${theme.secondaryBtn}`}
+              className="m2-tactile-btn inline-flex items-center justify-center gap-2 min-h-[42px] px-5 py-2 text-sm font-semibold rounded-xl whitespace-nowrap cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Return to description page</span>

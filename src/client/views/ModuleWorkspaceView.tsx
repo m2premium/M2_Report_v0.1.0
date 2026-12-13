@@ -11,37 +11,33 @@ export function ModuleWorkspaceView({
   onBack: () => void;
   onOpenWorkspace?: () => void;
 }) {
-  const { effectiveRole, activeMembership } = usePlatform();
-  const isSuperAdmin = effectiveRole === 'super_admin';
+  const { activeMembership } = usePlatform();
 
   return (
     <div className="space-y-6">
       <button
         type="button"
         onClick={onBack}
-        className="min-h-[40px] inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-blue-700 rounded-lg px-2 -ml-2"
+        className="min-h-[40px] inline-flex items-center gap-2 text-sm font-semibold rounded-lg px-3.5 py-2"
       >
         <ArrowLeft className="w-4 h-4" aria-hidden="true" />
         <span>Back to Modules</span>
       </button>
 
-      <section className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-6 border-b border-slate-100">
+      <section className="m2-blue-card bg-white border-[1.5px] rounded-2xl overflow-hidden space-y-6">
+        <header className="m2-gradient-header border-b-[1.5px] border-[#1677D2] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
               {module.displayName}
             </h1>
-            <p className="mt-2 text-sm sm:text-base text-slate-600 max-w-2xl">
+            <p className="mt-1.5 text-xs sm:text-sm max-w-2xl">
               {module.description}
             </p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
             <span
-              className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap shrink-0 ${
-                module.status === 'operational'
-                  ? 'text-emerald-700'
-                  : 'text-slate-700'
-              }`}
+              data-header-badge="true"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F58A8] border border-[#1677D2] text-xs font-semibold text-white whitespace-nowrap shrink-0"
             >
               {module.status === 'operational' ? (
                 <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
@@ -51,22 +47,22 @@ export function ModuleWorkspaceView({
               <span>
                 {module.status === 'operational'
                   ? 'Active'
-                  : 'Foundation Ready'}
+                  : 'Preparing'}
               </span>
             </span>
             {onOpenWorkspace && module.status === 'operational' ? (
               <button
                 type="button"
                 onClick={onOpenWorkspace}
-                className="min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
+                className="min-h-[40px] px-4 py-2 text-sm font-semibold rounded-lg transition-colors"
               >
                 Open Workspace
               </button>
             ) : null}
           </div>
-        </div>
+        </header>
 
-        <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 text-sm">
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-sm px-6 sm:px-8 pb-6 sm:pb-8">
           <div>
             <dt className="text-slate-500 font-medium">Organization</dt>
             <dd className="mt-1 font-semibold text-slate-900">
@@ -75,57 +71,24 @@ export function ModuleWorkspaceView({
                 : 'Platform'}
             </dd>
           </div>
-
-          {isSuperAdmin ? (
-            <>
-              <div>
-                <dt className="text-slate-500 font-medium">Supported Platforms</dt>
-                <dd className="mt-1 text-slate-900 capitalize">
-                  {module.supportedPlatforms.join(' · ')}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 font-medium">Version</dt>
-                <dd className="mt-1 font-mono tabular-nums text-slate-900">
-                  v{module.version}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 font-medium">API Namespace</dt>
-                <dd className="mt-1 font-mono text-slate-900">
-                  {module.apiNamespace}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 font-medium">Dependencies</dt>
-                <dd className="mt-1 font-mono text-slate-900">
-                  {module.dependencies.length > 0
-                    ? module.dependencies.join(', ')
-                    : 'None'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 font-medium">
-                  Required Permissions
-                </dt>
-                <dd className="mt-1 font-mono text-slate-900">
-                  {module.requiredPermissions.join(', ')}
-                </dd>
-              </div>
-            </>
-          ) : null}
+          <div>
+            <dt className="text-slate-500 font-medium">Workspace Status</dt>
+            <dd className="mt-1 font-semibold text-slate-900">
+              {module.status === 'operational' ? 'Active' : 'Preparing'}
+            </dd>
+          </div>
         </dl>
 
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-5">
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 mx-6 sm:mx-8 mb-6 sm:mb-8">
           <h2 className="text-sm font-semibold text-slate-900">
-            Module Readiness
+            Workspace Summary
           </h2>
           <p className="mt-1 text-sm text-slate-600">
             {module.id === 'm2-core'
-              ? 'Core authentication, multi-tenant organization isolation, role-based access control, and structured audit logging are active.'
+              ? 'Account access, organization management, and security controls are active.'
               : module.status === 'operational'
-                ? `${module.displayName} is active and integrated with organization permissions, storage, exports, and approval workflows.`
-                : 'This module is registered in the authoritative platform registry with server-side tenant and permission boundaries established. Full workflow capabilities will be enabled in its dedicated release.'}
+                ? `${module.displayName} is active and ready for daily work.`
+                : 'This workspace is being prepared for your organization.'}
           </p>
         </div>
       </section>

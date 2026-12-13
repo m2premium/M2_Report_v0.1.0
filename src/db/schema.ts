@@ -20,6 +20,10 @@ import type {
   AnalysisStatisticalSummary,
 } from '../shared/types/analysis.ts';
 import type {
+  GeoJsonMultiPolygonCoordinates,
+  GeoJsonPolygonCoordinates,
+} from '../shared/types/attendanceGps.ts';
+import type {
   CollectAttachmentRef,
   CollectConflictDetails,
   CollectFormSchema,
@@ -130,6 +134,7 @@ export const authSessions = pgTable(
       { onDelete: 'set null' },
     ),
     authMethod: text('auth_method').notNull().default('password'), // password | firebase
+    accessScope: text('access_scope'), // super_admin | team_admin | user
     ipAddress: text('ip_address'),
     userAgent: text('user_agent'),
     expiresAt: timestamp('expires_at').notNull(),
@@ -266,6 +271,10 @@ export const auditEvents = pgTable(
     resourceId: text('resource_id'),
     metadata: jsonb('metadata').$type<Record<string, unknown>>(),
     requestId: text('request_id'),
+    ipSummary: text('ip_summary'),
+    deviceSummary: text('device_summary'),
+    previousHash: text('previous_hash'),
+    eventHash: text('event_hash'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
@@ -372,6 +381,8 @@ export const organizationAuditEvents = pgTable(
     targetId: text('target_id'),
     details: jsonb('details').$type<Record<string, unknown>>(),
     requestId: text('request_id'),
+    previousHash: text('previous_hash'),
+    eventHash: text('event_hash'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
@@ -2782,5 +2793,630 @@ export const personnelProfilesRelations = relations(
   }),
 );
 
+// --- Independent Attendance & GPS & Geofencing Module Tables ---
 
+export const lgaBoundaries = pgTable(
+  'lga_boundaries',
+  {
+    id: serial('id').primaryKey(),
+    lgaCode: text('lga_code').notNull(),
+    stateCode: text('state_code').notNull(),
+    stateName: text('state_name').notNull(),
+    lgaName: text('lga_name').notNull(),
+    lgaNormalized: text('lga_normalized').notNull(),
+    geometryType: text('geometry_type').notNull(), // Polygon | MultiPolygon
+    coordinatesJson: jsonb('coordinates_json')
+      .$type<GeoJsonPolygonCoordinates | GeoJsonMultiPolygonCoordinates>()
+      .notNull(),
+    boundingBox: jsonb('bounding_box')
+      .$type<[number, number, number, number]>()
+      .notNull(), // [southLat, northLat, westLng, eastLng]
+    vertexCount: integer('vertex_count').notNull().default(0),
+    sourceName: text('source_name').notNull(),
+    boundaryReference: text('boundary_reference').notNull(),
+    status: text('status').notNull().default('ACTIVE'), // ACTIVE | INCOMPLETE
+    importedByUserId: integer('imported_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('lga_boundaries_code_unique_idx').on(table.lgaCode),
+    index('lga_boundaries_state_idx').on(table.stateName, table.lgaNormalized),
+  ],
+);
+
+export const organizationAttendancePolicies = pgTable(
+  'organization_attendance_policies',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    defaultLgaCode: text('default_lga_code'),
+    defaultStateName: text('default_state_name'),
+    defaultLgaName: text('default_lga_name'),
+    maxGpsAccuracyMeters: integer('max_gps_accuracy_meters')
+      .notNull()
+      .default(150),
+    expectedClockInTime: text('expected_clock_in_time'), // HH:mm
+    maxSpeedKmh: integer('max_speed_kmh').notNull().default(250),
+    requireExplicitConsent: boolean('require_explicit_consent')
+      .notNull()
+      .default(true),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('org_attendance_policies_org_unique_idx').on(
+      table.organizationId,
+    ),
+  ],
+);
+
+export const userLgaAssignments = pgTable(
+  'user_lga_assignments',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    lgaCode: text('lga_code').notNull(),
+    stateName: text('state_name').notNull(),
+    lgaName: text('lga_name').notNull(),
+    notes: text('notes'),
+    assignedByUserId: integer('assigned_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    assignedAt: timestamp('assigned_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('user_lga_assignments_org_user_unique_idx').on(
+      table.organizationId,
+      table.userId,
+    ),
+    index('user_lga_assignments_lga_idx').on(table.lgaCode),
+  ],
+);
+
+export const gpsCaptureLogs = pgTable(
+  'gps_capture_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    latitude: doublePrecision('latitude').notNull(),
+    longitude: doublePrecision('longitude').notNull(),
+    latitudeEncrypted: text('latitude_encrypted'),
+    longitudeEncrypted: text('longitude_encrypted'),
+    accuracyMeters: doublePrecision('accuracy_meters'),
+    lgaCode: text('lga_code'),
+    lgaName: text('lga_name').notNull(),
+    lgaNormalized: text('lga_normalized').notNull(),
+    townName: text('town_name'),
+    stateName: text('state_name'),
+    countryCode: text('country_code'),
+    displayAddress: text('display_address').notNull(),
+    boundingBox: jsonb('bounding_box').$type<
+      [number, number, number, number] | null
+    >(),
+    resolutionSource: text('resolution_source').notNull().default('polygon_geofence'),
+    purpose: text('purpose').notNull().default('gps_capture'),
+    verificationStatus: text('verification_status')
+      .notNull()
+      .default('VERIFIED_IN_LGA'),
+    capturedAt: timestamp('captured_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('gps_capture_logs_org_user_idx').on(
+      table.organizationId,
+      table.userId,
+      table.capturedAt,
+    ),
+  ],
+);
+
+export const attendanceSessions = pgTable(
+  'attendance_sessions',
+  {
+    id: serial('id').primaryKey(),
+    attendanceRef: text('attendance_ref'),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    workDate: text('work_date').notNull(), // YYYY-MM-DD
+    status: text('status').notNull().default('CLOCKED_IN'), // CLOCKED_IN | CLOCKED_OUT | ADMIN_OVERRIDE
+    clockInAt: timestamp('clock_in_at').defaultNow().notNull(),
+    expectedClockOutAt: timestamp('expected_clock_out_at'),
+    clockOutAt: timestamp('clock_out_at'),
+    targetShiftSeconds: integer('target_shift_seconds').notNull().default(28800), // 8 hours/day
+    workedSeconds: integer('worked_seconds').notNull().default(0),
+    clockInLatitude: doublePrecision('clock_in_latitude').notNull(),
+    clockInLongitude: doublePrecision('clock_in_longitude').notNull(),
+    clockInLatitudeEncrypted: text('clock_in_latitude_encrypted'),
+    clockInLongitudeEncrypted: text('clock_in_longitude_encrypted'),
+    clockInAccuracyMeters: doublePrecision('clock_in_accuracy_meters'),
+    clockInGpsStatus: text('clock_in_gps_status')
+      .notNull()
+      .default('VERIFIED_IN_LGA'),
+    clockInLgaCode: text('clock_in_lga_code'),
+    clockInLga: text('clock_in_lga').notNull(),
+    clockInLgaNormalized: text('clock_in_lga_normalized').notNull(),
+    clockInTown: text('clock_in_town'),
+    clockInState: text('clock_in_state'),
+    clockInCountryCode: text('clock_in_country_code'),
+    clockInDisplayAddress: text('clock_in_display_address'),
+    clockInBoundingBox: jsonb('clock_in_bounding_box').$type<
+      [number, number, number, number] | null
+    >(),
+    clockInBoundaryRef: text('clock_in_boundary_ref'),
+    clockInResolutionSource: text('clock_in_resolution_source')
+      .notNull()
+      .default('polygon_geofence'),
+    clockOutLatitude: doublePrecision('clock_out_latitude'),
+    clockOutLongitude: doublePrecision('clock_out_longitude'),
+    clockOutLatitudeEncrypted: text('clock_out_latitude_encrypted'),
+    clockOutLongitudeEncrypted: text('clock_out_longitude_encrypted'),
+    clockOutAccuracyMeters: doublePrecision('clock_out_accuracy_meters'),
+    clockOutGpsStatus: text('clock_out_gps_status').default('PENDING'),
+    clockOutLgaCode: text('clock_out_lga_code'),
+    clockOutLga: text('clock_out_lga'),
+    clockOutLgaNormalized: text('clock_out_lga_normalized'),
+    clockOutTown: text('clock_out_town'),
+    clockOutState: text('clock_out_state'),
+    clockOutDisplayAddress: text('clock_out_display_address'),
+    clockOutBoundaryRef: text('clock_out_boundary_ref'),
+    isLateArrival: boolean('is_late_arrival').notNull().default(false),
+    lateMinutes: integer('late_minutes').notNull().default(0),
+    overrideApplied: boolean('override_applied').notNull().default(false),
+    overrideReason: text('override_reason'),
+    overrideByUserId: integer('override_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    overrideAt: timestamp('override_at'),
+    consentGranted: boolean('consent_granted').notNull().default(true),
+    consentTimestamp: timestamp('consent_timestamp'),
+    lastBlockedClockOutAt: timestamp('last_blocked_clock_out_at'),
+    lastBlockedClockOutLga: text('last_blocked_clock_out_lga'),
+    lastBlockedClockOutReason: text('last_blocked_clock_out_reason'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('attendance_org_user_date_idx').on(
+      table.organizationId,
+      table.userId,
+      table.workDate,
+    ),
+    index('attendance_org_status_idx').on(
+      table.organizationId,
+      table.status,
+      table.clockInAt,
+    ),
+    index('attendance_ref_idx').on(table.attendanceRef),
+  ],
+);
+
+export const attendanceExceptions = pgTable(
+  'attendance_exceptions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    sessionId: integer('session_id').references(() => attendanceSessions.id, {
+      onDelete: 'set null',
+    }),
+    eventType: text('event_type').notNull(),
+    operationalStatus: text('operational_status').notNull(),
+    lgaCode: text('lga_code'),
+    lgaName: text('lga_name'),
+    message: text('message').notNull(),
+    accuracyMeters: doublePrecision('accuracy_meters'),
+    latitudeEncrypted: text('latitude_encrypted'),
+    longitudeEncrypted: text('longitude_encrypted'),
+    metadata: jsonb('metadata').$type<Record<string, unknown> | null>(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('attendance_exceptions_org_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+    index('attendance_exceptions_user_idx').on(
+      table.organizationId,
+      table.userId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const attendanceIdempotencyKeys = pgTable(
+  'attendance_idempotency_keys',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    action: text('action').notNull(), // clock_in | clock_out
+    idempotencyKey: text('idempotency_key').notNull(),
+    sessionId: integer('session_id').references(() => attendanceSessions.id, {
+      onDelete: 'set null',
+    }),
+    responsePayload: jsonb('response_payload').$type<Record<string, unknown>>(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('attendance_idempotency_unique_idx').on(
+      table.organizationId,
+      table.userId,
+      table.action,
+      table.idempotencyKey,
+    ),
+  ],
+);
+
+export const lgaBoundariesRelations = relations(lgaBoundaries, ({ one }) => ({
+  importedBy: one(users, {
+    fields: [lgaBoundaries.importedByUserId],
+    references: [users.id],
+  }),
+}));
+
+export const organizationAttendancePoliciesRelations = relations(
+  organizationAttendancePolicies,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [organizationAttendancePolicies.organizationId],
+      references: [organizations.id],
+    }),
+    updatedBy: one(users, {
+      fields: [organizationAttendancePolicies.updatedByUserId],
+      references: [users.id],
+    }),
+  }),
+);
+
+export const userLgaAssignmentsRelations = relations(
+  userLgaAssignments,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [userLgaAssignments.organizationId],
+      references: [organizations.id],
+    }),
+    user: one(users, {
+      fields: [userLgaAssignments.userId],
+      references: [users.id],
+    }),
+    assignedBy: one(users, {
+      fields: [userLgaAssignments.assignedByUserId],
+      references: [users.id],
+    }),
+  }),
+);
+
+export const gpsCaptureLogsRelations = relations(gpsCaptureLogs, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [gpsCaptureLogs.organizationId],
+    references: [organizations.id],
+  }),
+  user: one(users, {
+    fields: [gpsCaptureLogs.userId],
+    references: [users.id],
+  }),
+}));
+
+export const attendanceSessionsRelations = relations(
+  attendanceSessions,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [attendanceSessions.organizationId],
+      references: [organizations.id],
+    }),
+    user: one(users, {
+      fields: [attendanceSessions.userId],
+      references: [users.id],
+    }),
+    overrideBy: one(users, {
+      fields: [attendanceSessions.overrideByUserId],
+      references: [users.id],
+    }),
+  }),
+);
+
+export const attendanceExceptionsRelations = relations(
+  attendanceExceptions,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [attendanceExceptions.organizationId],
+      references: [organizations.id],
+    }),
+    user: one(users, {
+      fields: [attendanceExceptions.userId],
+      references: [users.id],
+    }),
+    session: one(attendanceSessions, {
+      fields: [attendanceExceptions.sessionId],
+      references: [attendanceSessions.id],
+    }),
+  }),
+);
+
+export const attendanceIdempotencyKeysRelations = relations(
+  attendanceIdempotencyKeys,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [attendanceIdempotencyKeys.organizationId],
+      references: [organizations.id],
+    }),
+    user: one(users, {
+      fields: [attendanceIdempotencyKeys.userId],
+      references: [users.id],
+    }),
+    session: one(attendanceSessions, {
+      fields: [attendanceIdempotencyKeys.sessionId],
+      references: [attendanceSessions.id],
+    }),
+  }),
+);
+
+// M2 Skin: Authoritative Global Application Theme Engine tables
+
+export const m2GlobalThemes = pgTable('m2_global_themes', {
+  id: serial('id').primaryKey(),
+  singletonKey: text('singleton_key').notNull().unique().default('global'),
+  activeThemeId: text('active_theme_id').notNull().default('arctic_white'),
+  previousThemeId: text('previous_theme_id'),
+  lastValidThemeId: text('last_valid_theme_id').notNull().default('arctic_white'),
+  revision: integer('revision').notNull().default(1),
+  status: text('status').notNull().default('DEFAULT'),
+  updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  updatedByEmail: text('updated_by_email'),
+  updatedByRole: text('updated_by_role'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const m2ThemeHistory = pgTable(
+  'm2_theme_history',
+  {
+    id: serial('id').primaryKey(),
+    themeId: text('theme_id').notNull(),
+    previousThemeId: text('previous_theme_id'),
+    action: text('action').notNull(), // PUBLISHED | RESET_TO_DEFAULT | ROLLED_BACK
+    revision: integer('revision').notNull(),
+    actorUserId: integer('actor_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    actorEmail: text('actor_email'),
+    actorRole: text('actor_role'),
+    reason: text('reason'),
+    snapshotJson: jsonb('snapshot_json').$type<Record<string, unknown> | null>(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('m2_theme_history_created_idx').on(table.createdAt)],
+);
+
+export const m2ThemeAdminGrants = pgTable('m2_theme_admin_grants', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  grantedByUserId: integer('granted_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const m2GlobalThemesRelations = relations(m2GlobalThemes, ({ one }) => ({
+  updatedBy: one(users, {
+    fields: [m2GlobalThemes.updatedByUserId],
+    references: [users.id],
+  }),
+}));
+
+export const m2ThemeHistoryRelations = relations(m2ThemeHistory, ({ one }) => ({
+  actor: one(users, {
+    fields: [m2ThemeHistory.actorUserId],
+    references: [users.id],
+  }),
+}));
+
+export const m2ThemeAdminGrantsRelations = relations(
+  m2ThemeAdminGrants,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [m2ThemeAdminGrants.userId],
+      references: [users.id],
+    }),
+    grantedBy: one(users, {
+      fields: [m2ThemeAdminGrants.grantedByUserId],
+      references: [users.id],
+    }),
+  }),
+);
+
+// Module 012: Security, Audit & Monitoring Engine tables
+
+export const securityAlerts = pgTable(
+  'security_alerts',
+  {
+    id: serial('id').primaryKey(),
+    alertCode: text('alert_code').notNull(),
+    severity: text('severity').notNull().default('WARNING'), // INFO | WARNING | HIGH | CRITICAL
+    category: text('category').notNull(), // auth | rbac | tenant | job | sync | export | email | storage | database | update | retention | config
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    targetUserId: integer('target_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    status: text('status').notNull().default('OPEN'), // OPEN | ACKNOWLEDGED | RESOLVED
+    dedupeKey: text('dedupe_key').notNull(),
+    occurrenceCount: integer('occurrence_count').notNull().default(1),
+    sourceRef: text('source_ref'),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    emailDispatched: boolean('email_dispatched').notNull().default(false),
+    emailDispatchStatus: text('email_dispatch_status'), // SENT | FAILED | REQUIRES_CONFIGURATION | NOT_APPLICABLE
+    acknowledgedByUserId: integer('acknowledged_by_user_id').references(
+      () => users.id,
+      { onDelete: 'set null' },
+    ),
+    acknowledgedAt: timestamp('acknowledged_at'),
+    resolvedByUserId: integer('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resolvedAt: timestamp('resolved_at'),
+    lastOccurredAt: timestamp('last_occurred_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('security_alerts_status_severity_idx').on(
+      table.status,
+      table.severity,
+      table.lastOccurredAt,
+    ),
+    index('security_alerts_org_status_idx').on(
+      table.organizationId,
+      table.status,
+      table.lastOccurredAt,
+    ),
+    index('security_alerts_dedupe_status_idx').on(table.dedupeKey, table.status),
+  ],
+);
+
+export const platformBackups = pgTable(
+  'platform_backups',
+  {
+    id: serial('id').primaryKey(),
+    backupCode: text('backup_code').notNull(),
+    backupType: text('backup_type').notNull().default('MANUAL'), // PRE_UPDATE | MANUAL | SCHEDULED
+    triggerModuleId: text('trigger_module_id'),
+    triggeredByUserId: integer('triggered_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    manifestSnapshot: jsonb('manifest_snapshot')
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    tableCounts: jsonb('table_counts')
+      .$type<Record<string, number>>()
+      .notNull(),
+    checksumSha256: text('checksum_sha256').notNull(),
+    status: text('status').notNull().default('CREATED'), // CREATED | VERIFIED | RESTORE_TESTED | FAILED
+    restoreTestedAt: timestamp('restore_tested_at'),
+    restoreTestPassed: boolean('restore_test_passed'),
+    restoreTestDetails: jsonb('restore_test_details').$type<
+      Record<string, unknown>
+    >(),
+    notes: text('notes'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('platform_backups_code_idx').on(table.backupCode),
+    index('platform_backups_status_created_idx').on(table.status, table.createdAt),
+  ],
+);
+
+export const dataRetentionRuns = pgTable(
+  'data_retention_runs',
+  {
+    id: serial('id').primaryKey(),
+    runCode: text('run_code').notNull(),
+    scope: text('scope').notNull().default('platform'), // platform | organization
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    triggeredByUserId: integer('triggered_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    dryRun: boolean('dry_run').notNull().default(false),
+    status: text('status').notNull().default('COMPLETED'), // COMPLETED | FAILED
+    purgedSessions: integer('purged_sessions').notNull().default(0),
+    purgedResetTokens: integer('purged_reset_tokens').notNull().default(0),
+    purgedExpiredInvites: integer('purged_expired_invites').notNull().default(0),
+    purgedUploadSessions: integer('purged_upload_sessions').notNull().default(0),
+    purgedExpiredExports: integer('purged_expired_exports').notNull().default(0),
+    purgedVerificationRecords: integer('purged_verification_records')
+      .notNull()
+      .default(0),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('data_retention_runs_code_idx').on(table.runCode),
+    index('data_retention_runs_org_created_idx').on(
+      table.organizationId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const securityAlertsRelations = relations(securityAlerts, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [securityAlerts.organizationId],
+    references: [organizations.id],
+  }),
+  targetUser: one(users, {
+    fields: [securityAlerts.targetUserId],
+    references: [users.id],
+  }),
+  acknowledgedBy: one(users, {
+    fields: [securityAlerts.acknowledgedByUserId],
+    references: [users.id],
+  }),
+  resolvedBy: one(users, {
+    fields: [securityAlerts.resolvedByUserId],
+    references: [users.id],
+  }),
+}));
+
+export const platformBackupsRelations = relations(platformBackups, ({ one }) => ({
+  triggeredBy: one(users, {
+    fields: [platformBackups.triggeredByUserId],
+    references: [users.id],
+  }),
+}));
+
+export const dataRetentionRunsRelations = relations(
+  dataRetentionRuns,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [dataRetentionRuns.organizationId],
+      references: [organizations.id],
+    }),
+    triggeredBy: one(users, {
+      fields: [dataRetentionRuns.triggeredByUserId],
+      references: [users.id],
+    }),
+  }),
+);
 

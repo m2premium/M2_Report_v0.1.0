@@ -341,15 +341,15 @@ export default function VerificationView() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
             Geo-Biometric Security
           </h1>
-          <p className="mt-0.5 text-xs sm:text-sm text-slate-600">
+          <p className="mt-1 text-xs sm:text-sm">
             Consent-based Face Capture & GPS Authorization ·{' '}
             {principal?.assignedUid ? (
-              <span className="font-mono font-semibold text-slate-800">
+              <span className="font-mono font-semibold text-[#03152B]">
                 UID: {principal.assignedUid}
               </span>
             ) : null}
@@ -357,7 +357,10 @@ export default function VerificationView() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span className="px-2.5 py-1 text-xs font-mono font-bold rounded-md bg-amber-50 border border-amber-300 text-amber-900">
+          <span
+            data-header-badge="true"
+            className="px-3 py-1.5 text-xs font-mono font-bold rounded-lg bg-[#0F58A8] border border-[#0A3E78] text-white shadow-xs"
+          >
             FACE CAPTURE ONLY · NOT VERIFIED
           </span>
         </div>

@@ -10,7 +10,10 @@ export type ModuleId =
   | 'm2-collect'
   | 'm2-analysis'
   | 'm2-reporting'
-  | 'm2-sync-jobs';
+  | 'm2-sync-jobs'
+  | 'm2-attendance-gps'
+  | 'm2-skin'
+  | 'm2-security';
 
 export type ModuleStatus = 'operational' | 'foundation_ready' | 'disabled';
 
@@ -230,6 +233,60 @@ export const AUTHORITATIVE_MODULES: readonly ModuleDefinition[] = [
     lifecycleState: 'active',
     supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
     routePath: '/sync-jobs',
+  },
+  {
+    id: 'm2-attendance-gps',
+    displayName: 'Attendance & GPS',
+    version: '0.12.0',
+    schemaVersion: 12,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['012_attendance_and_gps_module'],
+    description:
+      'Independent GPS coordinate capture and daily 8-hour attendance tracking with LGA-locked clock-out verification.',
+    status: 'operational',
+    dependencies: ['m2-core'],
+    requiredPermissions: ['module:attendance_gps:access'],
+    apiNamespace: '/api/v1/attendance-gps',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/attendance-gps',
+  },
+  {
+    id: 'm2-skin',
+    displayName: 'M2 Skin',
+    version: '1.0.0',
+    schemaVersion: 13,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['013_m2_skin_global_theme_engine'],
+    description:
+      'Centralized global application theme engine managing authoritative presets, live preview, rollback, and real-time multi-session theme synchronization.',
+    status: 'operational',
+    dependencies: ['m2-core'],
+    requiredPermissions: ['module:skin:access'],
+    apiNamespace: '/api/v1/m2-skin',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/modules/skin',
+  },
+  {
+    id: 'm2-security',
+    displayName: 'Security & Monitoring',
+    version: '0.12.0',
+    schemaVersion: 14,
+    minCoreVersion: '0.1.0',
+    compatibleApiVersions: ['v1'],
+    migrationKeys: ['014_security_audit_and_monitoring_engine'],
+    description:
+      'Central security enforcement, tamper-evident audit logging, real-time system health monitoring, security alerts, backup verification, and data retention controls.',
+    status: 'operational',
+    dependencies: ['m2-core', 'm2-users'],
+    requiredPermissions: ['module:security:access'],
+    apiNamespace: '/api/v1/security',
+    lifecycleState: 'active',
+    supportedPlatforms: ['web', 'android', 'ios', 'tablet'],
+    routePath: '/security',
   },
 ] as const;
 

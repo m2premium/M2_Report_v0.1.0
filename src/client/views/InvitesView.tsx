@@ -266,12 +266,12 @@ export default function InvitesView() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Invites</h1>
-        <p className="mt-1 text-sm text-slate-600">
+      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6">
+        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Invites</h1>
+        <p className="mt-1 text-xs sm:text-sm text-blue-100">
           Issue single-use invitation tokens and track acceptance or expiry.
         </p>
-      </div>
+      </header>
 
       {banner ? (
         <SuccessBanner message={banner} onDismiss={() => setBanner(null)} />

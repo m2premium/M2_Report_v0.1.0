@@ -352,13 +352,12 @@ export default function CollectView() {
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200">
+      <section className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-mono text-slate-500">MODULE 008 · M2 COLLECT</p>
-          <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             Field Data Collection
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Capture offline-resilient records with nested repeats, GPS, and attachments, then sync to Organization Admin approval and exports.
           </p>
         </div>
@@ -367,7 +366,7 @@ export default function CollectView() {
           type="button"
           disabled={!isOnline || checkingUpdates}
           onClick={() => void handleManualUpdateCheck()}
-          className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 disabled:opacity-50"
+          className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
         >
           <RefreshCw
             className={`w-4 h-4 ${checkingUpdates ? 'animate-spin' : ''}`}
@@ -384,16 +383,13 @@ export default function CollectView() {
       {/* Navigation Tabs */}
       <nav
         aria-label="M2 Collect sections"
-        className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-slate-200"
+        className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-blue-200"
       >
         <button
           type="button"
+          aria-selected={activeTab === 'capture'}
           onClick={() => setActiveTab('capture')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-            activeTab === 'capture'
-              ? 'bg-blue-700 text-white'
-              : 'text-slate-700 hover:bg-slate-100'
-          }`}
+          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
         >
           <ClipboardList className="w-4 h-4" />
           <span>Capture & Forms</span>
@@ -401,12 +397,9 @@ export default function CollectView() {
 
         <button
           type="button"
+          aria-selected={activeTab === 'offline'}
           onClick={() => setActiveTab('offline')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-            activeTab === 'offline'
-              ? 'bg-blue-700 text-white'
-              : 'text-slate-700 hover:bg-slate-100'
-          }`}
+          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
         >
           <CloudDownload className="w-4 h-4" />
           <span>
@@ -416,12 +409,9 @@ export default function CollectView() {
 
         <button
           type="button"
+          aria-selected={activeTab === 'queue'}
           onClick={() => setActiveTab('queue')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-            activeTab === 'queue'
-              ? 'bg-blue-700 text-white'
-              : 'text-slate-700 hover:bg-slate-100'
-          }`}
+          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
         >
           <UploadCloud className="w-4 h-4" />
           <span>Sync Queue ({waitingCount})</span>
@@ -429,12 +419,9 @@ export default function CollectView() {
 
         <button
           type="button"
+          aria-selected={activeTab === 'records'}
           onClick={() => setActiveTab('records')}
-          className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-            activeTab === 'records'
-              ? 'bg-blue-700 text-white'
-              : 'text-slate-700 hover:bg-slate-100'
-          }`}
+          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
         >
           <Database className="w-4 h-4" />
           <span>Records & Submit</span>
@@ -443,12 +430,9 @@ export default function CollectView() {
         {isAdmin ? (
           <button
             type="button"
+            aria-selected={activeTab === 'manage'}
             onClick={() => setActiveTab('manage')}
-            className={`min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-              activeTab === 'manage'
-                ? 'bg-blue-700 text-white'
-                : 'text-slate-700 hover:bg-slate-100'
-            }`}
+            className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
           >
             <Settings2 className="w-4 h-4" />
             <span>Manage Forms & Sources</span>
@@ -551,8 +535,7 @@ export default function CollectView() {
                     >
                       <div>
                         <p className="text-xs font-mono text-slate-500">
-                          {item.formCode} · v{item.currentVersionNumber} ·{' '}
-                          {item.sourceType.toUpperCase()}
+                          {item.formCode} · {item.sourceType.toUpperCase()}
                         </p>
                         <h3 className="mt-1 text-base font-semibold text-slate-900">
                           {item.title}

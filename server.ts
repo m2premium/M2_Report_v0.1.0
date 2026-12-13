@@ -3,14 +3,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
+import { SlidingWindowRateLimiter } from './src/server/auth/rateLimiter.ts';
 import { getServerEnv } from './src/server/config/env.ts';
 import {
   NotFoundError,
+  RateLimitError,
   errorHandlerMiddleware,
 } from './src/server/errors/AppError.ts';
 import { createLogger } from './src/server/logging/logger.ts';
 import { requestContextMiddleware } from './src/server/middleware/auth.ts';
 import { createV1Router } from './src/server/routes/v1/index.ts';
+import {
+  extractTrustedClientIp,
+  iframeSafeSecurityHeadersMiddleware,
+} from './src/server/services/securityUtils.ts';
 import { startSubscriptionLifecycleScheduler } from './src/server/services/subscriptionService.ts';
 import { startForwardingQueueScheduler } from './src/server/services/submissionWorkflowService.ts';
 import { startStorageAndExportScheduler } from './src/server/services/storageService.ts';
@@ -36,7 +42,9 @@ export async function createServerApp() {
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', env.trustProxyHops);
 
+  app.use(iframeSafeSecurityHeadersMiddleware);
   app.use(requestContextMiddleware);
   app.use(
     express.json({
@@ -47,6 +55,23 @@ export async function createServerApp() {
     }),
   );
 
+  const globalApiLimiter = new SlidingWindowRateLimiter({
+    maxAttempts: env.apiRateLimitMax,
+    windowMs: env.apiRateLimitWindowMs,
+  });
+
+  app.use('/api/v1', (req, res, next) => {
+    const clientIp = extractTrustedClientIp(req) ?? 'unknown';
+    const check = globalApiLimiter.consume(`api:${clientIp}`);
+    res.setHeader('X-RateLimit-Limit', String(env.apiRateLimitMax));
+    res.setHeader('X-RateLimit-Remaining', String(check.remaining));
+    if (!check.allowed) {
+      next(new RateLimitError(check.retryAfterSeconds));
+      return;
+    }
+    next();
+  });
+
   app.use('/api/v1', createV1Router());
 
   app.use('/api', (req, _res, next) => {
@@ -56,7 +81,29 @@ export async function createServerApp() {
   if (env.nodeEnv !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
+      plugins: [
+        {
+          name: 'disable-hmr-client-websocket',
+          enforce: 'post',
+          transform(code, id) {
+            if (
+              id.endsWith('/dist/client/client.mjs') ||
+              id.endsWith('\\dist\\client\\client.mjs')
+            ) {
+              return code
+                .replaceAll('await wsTransport.connect(handlers);', 'return;')
+                .replaceAll('await wsTransport.disconnect();', 'return;')
+                .replace('wsTransport.send(data);', 'return Promise.resolve();');
+            }
+            return null;
+          },
+        },
+      ],
       appType: 'spa',
     });
     app.use(vite.middlewares);

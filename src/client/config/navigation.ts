@@ -1,3 +1,4 @@
+import type { ModuleId } from '../../shared/registry/moduleRegistry.ts';
 import type { PlatformRole } from '../../shared/types/tenant.ts';
 
 export type NavViewId =
@@ -12,6 +13,7 @@ export type NavViewId =
   | 'payments'
   | 'modules'
   | 'activity'
+  | 'notifications'
   | 'queue'
   | 'my_submissions'
   | 'submission_history'
@@ -22,231 +24,339 @@ export type NavViewId =
   | 'analysis'
   | 'reports'
   | 'sync_jobs'
+  | 'attendance_gps'
+  | 'skin'
+  | 'security'
   | 'organizations'
   | 'roles'
   | 'team'
   | 'verification'
   | 'personnel'
+  | 'settings'
+  | 'help'
   | 'audit';
+
+export type NavSectionId =
+  | 'core'
+  | 'workspace'
+  | 'administration'
+  | 'account';
 
 export interface NavItem {
   readonly id: NavViewId;
   readonly path: string;
   readonly label: string;
   readonly description: string;
+  readonly section: NavSectionId;
+  readonly moduleId?: ModuleId;
+}
+
+export interface NavSectionGroup {
+  readonly id: NavSectionId;
+  readonly title: string;
+  readonly items: readonly NavItem[];
 }
 
 const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
   overview: {
     id: 'overview',
     path: '/overview',
-    label: 'Overview',
-    description: 'Workspace summary and active modules',
+    label: 'Dashboard',
+    description: 'Workspace summary, live analytics, and module launcher',
+    section: 'core',
   },
-  users: {
-    id: 'users',
-    path: '/org/users',
-    label: 'Users',
-    description: 'Organization users, status, and seat usage',
+  validation: {
+    id: 'validation',
+    path: '/modules/validation',
+    label: 'M2 Validation',
+    description: 'Validate bank accounts in Excel workbooks and resolve errors',
+    section: 'core',
+    moduleId: 'm2-validation',
   },
-  invites: {
-    id: 'invites',
-    path: '/org/invites',
-    label: 'Invites',
-    description: 'User invitations and expiration tracking',
+  collect: {
+    id: 'collect',
+    path: '/modules/collect',
+    label: 'M2 Collect',
+    description: 'Offline-capable field data collection, form sync, and approval routing',
+    section: 'core',
+    moduleId: 'm2-collect',
   },
-  permissions: {
-    id: 'permissions',
-    path: '/org/permissions',
-    label: 'Permissions',
-    description: 'Granular module and action permissions',
+  analysis: {
+    id: 'analysis',
+    path: '/modules/analysis',
+    label: 'M2 Analysis',
+    description: 'Dynamic pivot tables, multi-field filters, statistical summaries, and chart reports',
+    section: 'core',
+    moduleId: 'm2-analysis',
   },
-  org_profile: {
-    id: 'org_profile',
-    path: '/org/profile',
-    label: 'Organization Profile',
-    description: 'Organization profile, settings, and members',
+  reports: {
+    id: 'reports',
+    path: '/reports',
+    label: 'Reports',
+    description: 'Role-scoped unified reporting, saved reports, and scheduled exports',
+    section: 'core',
+    moduleId: 'm2-reporting',
   },
-  subscription: {
-    id: 'subscription',
-    path: '/org/subscription',
-    label: 'Subscription',
-    description: 'Current plan, expiry date, approval status, and renewal',
+  sync_jobs: {
+    id: 'sync_jobs',
+    path: '/sync-jobs',
+    label: 'Synchronization',
+    description: 'Offline synchronization queue recovery and persistent background jobs monitor',
+    section: 'core',
+    moduleId: 'm2-sync-jobs',
   },
-  plans: {
-    id: 'plans',
-    path: '/plans',
-    label: 'Plans',
-    description: 'Subscription plans, pricing, and limits',
+  attendance_gps: {
+    id: 'attendance_gps',
+    path: '/attendance-gps',
+    label: 'Attendance & GPS',
+    description: 'Independent GPS coordinate capture, daily 8-hour attendance clock-in, and LGA-locked clock-out',
+    section: 'core',
+    moduleId: 'm2-attendance-gps',
   },
-  billing: {
-    id: 'billing',
-    path: '/billing',
-    label: 'Billing',
-    description: 'Subscription approvals, renewals, and lifecycle status',
+  skin: {
+    id: 'skin',
+    path: '/modules/skin',
+    label: 'M2 Skin',
+    description: 'Centralized global theme presets, live preview, and real-time synchronization',
+    section: 'core',
+    moduleId: 'm2-skin',
   },
-  payments: {
-    id: 'payments',
-    path: '/payments',
-    label: 'Payments',
-    description: 'Payment transactions, verification status, and receipts',
+  security: {
+    id: 'security',
+    path: '/security',
+    label: 'Security & Monitoring',
+    description: 'Security monitoring, active sessions, alerts, audit integrity, and data retention',
+    section: 'core',
+    moduleId: 'm2-security',
   },
   modules: {
     id: 'modules',
     path: '/modules',
-    label: 'Modules',
-    description: 'Validation, Collect, and Analysis foundations',
-  },
-  activity: {
-    id: 'activity',
-    path: '/activity',
-    label: 'My Activity & Sessions',
-    description: 'Personal account sessions and recent activity',
+    label: 'All Modules',
+    description: 'Browse authorized platform modules and capabilities',
+    section: 'workspace',
   },
   queue: {
     id: 'queue',
     path: '/org/queue',
-    label: 'Review',
+    label: 'Review Queue',
     description: 'Review and approve organization submissions',
+    section: 'workspace',
   },
   my_submissions: {
     id: 'my_submissions',
     path: '/org/submissions',
     label: 'My Submissions',
     description: 'Create, submit, and track your task submissions',
+    section: 'workspace',
   },
   submission_history: {
     id: 'submission_history',
     path: '/org/submissions/history',
-    label: 'History',
+    label: 'Submission History',
     description: 'Completed approval decisions and forwarding status',
+    section: 'workspace',
   },
   files: {
     id: 'files',
     path: '/org/files',
     label: 'Files',
     description: 'Upload, download, share, and manage organization files',
+    section: 'workspace',
   },
   exports: {
     id: 'exports',
     path: '/org/exports',
     label: 'Exports',
     description: 'Generate Excel, CSV, and formatted PDF exports',
-  },
-  validation: {
-    id: 'validation',
-    path: '/modules/validation',
-    label: 'Validation',
-    description: 'Validate bank accounts in Excel workbooks and resolve errors',
-  },
-  collect: {
-    id: 'collect',
-    path: '/modules/collect',
-    label: 'Collect',
-    description: 'Offline-capable field data collection, form sync, and approval routing',
-  },
-  analysis: {
-    id: 'analysis',
-    path: '/modules/analysis',
-    label: 'Analysis',
-    description: 'Dynamic pivot tables, multi-field filters, statistical summaries, and chart reports',
-  },
-  reports: {
-    id: 'reports',
-    path: '/reports',
-    label: 'Reports',
-    description: 'Role-scoped unified reporting, dashboards, saved reports, and scheduled exports',
-  },
-  sync_jobs: {
-    id: 'sync_jobs',
-    path: '/sync-jobs',
-    label: 'Sync & Jobs',
-    description: 'Offline synchronization queue recovery and persistent background jobs monitor',
-  },
-  organizations: {
-    id: 'organizations',
-    path: '/organizations',
-    label: 'Organizations',
-    description: 'Manage tenant workspaces and seat limits',
-  },
-  roles: {
-    id: 'roles',
-    path: '/admin/roles',
-    label: 'Roles & Access',
-    description: 'Manage platform roles and permission assignments',
-  },
-  team: {
-    id: 'team',
-    path: '/org/team',
-    label: 'Team & Limits',
-    description: 'Organization seats and subscription status',
+    section: 'workspace',
   },
   verification: {
     id: 'verification',
     path: '/org/verification',
     label: 'Geo-Biometric',
     description: 'Consent-backed face capture and GPS authorization',
+    section: 'workspace',
   },
-  personnel: {
-    id: 'personnel',
-    path: '/personnel',
-    label: 'Personnel Credentials',
-    description: 'Profile registry, modification, financial details, and security reset',
+  organizations: {
+    id: 'organizations',
+    path: '/organizations',
+    label: 'Organizations',
+    description: 'Manage tenant workspaces and seat limits',
+    section: 'administration',
+  },
+  users: {
+    id: 'users',
+    path: '/org/users',
+    label: 'Users',
+    description: 'Organization users, status, and seat usage',
+    section: 'administration',
+  },
+  invites: {
+    id: 'invites',
+    path: '/org/invites',
+    label: 'Invites',
+    description: 'User invitations and expiration tracking',
+    section: 'administration',
+  },
+  permissions: {
+    id: 'permissions',
+    path: '/org/permissions',
+    label: 'Permissions',
+    description: 'Granular module and action permissions',
+    section: 'administration',
+  },
+  org_profile: {
+    id: 'org_profile',
+    path: '/org/profile',
+    label: 'Organization Profile',
+    description: 'Organization profile, settings, and members',
+    section: 'administration',
+  },
+  team: {
+    id: 'team',
+    path: '/org/team',
+    label: 'Team & Limits',
+    description: 'Organization seats and subscription status',
+    section: 'administration',
+  },
+  roles: {
+    id: 'roles',
+    path: '/admin/roles',
+    label: 'Roles & Access',
+    description: 'Manage platform roles and permission assignments',
+    section: 'administration',
+  },
+  plans: {
+    id: 'plans',
+    path: '/plans',
+    label: 'Plans',
+    description: 'Subscription plans, pricing, and limits',
+    section: 'administration',
+  },
+  billing: {
+    id: 'billing',
+    path: '/billing',
+    label: 'Billing',
+    description: 'Subscription approvals, renewals, and lifecycle status',
+    section: 'administration',
+  },
+  subscription: {
+    id: 'subscription',
+    path: '/org/subscription',
+    label: 'Subscription',
+    description: 'Current plan, expiry date, approval status, and renewal',
+    section: 'administration',
+  },
+  payments: {
+    id: 'payments',
+    path: '/payments',
+    label: 'Payments',
+    description: 'Payment transactions, verification status, and receipts',
+    section: 'administration',
   },
   audit: {
     id: 'audit',
     path: '/audit',
     label: 'Audit Trail',
     description: 'Verified security and access audit events',
+    section: 'administration',
+  },
+  activity: {
+    id: 'activity',
+    path: '/activity',
+    label: 'My Activities',
+    description: 'Personal account sessions, permissions, and recent activity',
+    section: 'account',
+  },
+  notifications: {
+    id: 'notifications',
+    path: '/notifications',
+    label: 'Notifications',
+    description: 'Workflow updates, registration alerts, and sync notices',
+    section: 'account',
+  },
+  personnel: {
+    id: 'personnel',
+    path: '/personnel',
+    label: 'User Profile',
+    description: 'Personnel credentials, profile modification, financial details, and security',
+    section: 'account',
+  },
+  settings: {
+    id: 'settings',
+    path: '/settings',
+    label: 'Settings',
+    description: 'Account security, active sessions, and workspace preferences',
+    section: 'account',
+  },
+  help: {
+    id: 'help',
+    path: '/help',
+    label: 'Help & Support',
+    description: 'Module workflows, documentation, and role access guidance',
+    section: 'account',
   },
 };
 
 const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
   super_admin: [
     'overview',
+    'validation',
+    'collect',
+    'analysis',
+    'reports',
+    'sync_jobs',
+    'attendance_gps',
+    'skin',
+    'security',
+    'modules',
+    'files',
+    'exports',
+    'verification',
     'organizations',
     'users',
+    'roles',
     'plans',
     'billing',
     'payments',
-    'validation',
-    'collect',
-    'analysis',
-    'reports',
-    'sync_jobs',
-    'files',
-    'exports',
-    'roles',
-    'modules',
-    'verification',
-    'personnel',
     'audit',
     'activity',
+    'notifications',
+    'personnel',
+    'settings',
+    'help',
   ],
   org_admin: [
     'overview',
-    'users',
-    'invites',
-    'permissions',
-    'org_profile',
-    'subscription',
-    'plans',
-    'payments',
-    'team',
     'validation',
     'collect',
     'analysis',
     'reports',
     'sync_jobs',
+    'attendance_gps',
+    'skin',
+    'security',
     'queue',
     'submission_history',
     'files',
     'exports',
-    'modules',
     'verification',
-    'personnel',
+    'modules',
+    'users',
+    'invites',
+    'permissions',
+    'org_profile',
+    'team',
+    'subscription',
+    'plans',
+    'payments',
     'audit',
     'activity',
+    'notifications',
+    'personnel',
+    'settings',
+    'help',
   ],
   org_user: [
     'overview',
@@ -255,14 +365,19 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'analysis',
     'reports',
     'sync_jobs',
+    'attendance_gps',
+    'skin',
+    'security',
     'my_submissions',
     'submission_history',
     'files',
     'exports',
-    'modules',
     'verification',
-    'personnel',
     'activity',
+    'notifications',
+    'personnel',
+    'settings',
+    'help',
   ],
 };
 
@@ -270,32 +385,62 @@ const ROLE_CUSTOM_LABELS: Partial<
   Record<PlatformRole, Partial<Record<NavViewId, string>>>
 > = {
   super_admin: {
-    overview: 'Platform Overview',
-    users: 'Users',
-    reports: 'Unified Reports',
-    modules: 'Modules',
     audit: 'Audit Trail',
+    security: 'Security & Monitoring',
   },
   org_admin: {
-    overview: 'Overview',
-    reports: 'Unified Reports',
     audit: 'Activity Log',
+    security: 'Security Center',
   },
   org_user: {
-    overview: 'Overview',
-    reports: 'My Reports',
-    modules: 'Modules',
-    activity: 'My Activity',
+    security: 'Account Security',
   },
 };
 
-export function getNavigationForRole(role: PlatformRole): readonly NavItem[] {
+const SECTION_META: readonly { id: NavSectionId; title: string }[] = [
+  { id: 'core', title: 'Modules' },
+  { id: 'workspace', title: 'Operations' },
+  { id: 'administration', title: 'Administration' },
+  { id: 'account', title: 'Account & Support' },
+];
+
+export function getNavItemById(id: NavViewId, role?: PlatformRole): NavItem {
+  const base = ALL_NAV_ITEMS[id];
+  if (!role) return base;
+  const custom = ROLE_CUSTOM_LABELS[role]?.[id];
+  return custom ? { ...base, label: custom } : base;
+}
+
+export function getNavigationForRole(
+  role: PlatformRole,
+  authorizedModuleIds?: ReadonlySet<ModuleId>,
+): readonly NavItem[] {
   const allowed = ROLE_VIEW_ALLOWLIST[role];
   const labels = ROLE_CUSTOM_LABELS[role] ?? {};
-  return allowed.map((id) => ({
-    ...ALL_NAV_ITEMS[id],
-    label: labels[id] ?? ALL_NAV_ITEMS[id].label,
-  }));
+  return allowed
+    .filter((id) => {
+      if (!authorizedModuleIds || role !== 'org_user') {
+        return true;
+      }
+      const modId = ALL_NAV_ITEMS[id].moduleId;
+      return !modId || authorizedModuleIds.has(modId);
+    })
+    .map((id) => ({
+      ...ALL_NAV_ITEMS[id],
+      label: labels[id] ?? ALL_NAV_ITEMS[id].label,
+    }));
+}
+
+export function getGroupedNavigationForRole(
+  role: PlatformRole,
+  authorizedModuleIds?: ReadonlySet<ModuleId>,
+): readonly NavSectionGroup[] {
+  const flat = getNavigationForRole(role, authorizedModuleIds);
+  return SECTION_META.map((sec) => ({
+    id: sec.id,
+    title: sec.title,
+    items: flat.filter((item) => item.section === sec.id),
+  })).filter((group) => group.items.length > 0);
 }
 
 export function canRoleAccessView(role: PlatformRole, view: NavViewId): boolean {

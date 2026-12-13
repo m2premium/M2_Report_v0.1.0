@@ -293,13 +293,13 @@ export function SyncQueuePanel({
           aria-modal="true"
           aria-label="Resolve Collect Sync Conflict"
         >
-          <div className="w-full max-w-2xl rounded-xl bg-white border border-slate-200 p-6 space-y-4 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
+          <div className="m2-blue-card w-full max-w-2xl rounded-xl bg-white border-[1.5px] overflow-hidden shadow-2xl">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 className="text-base font-bold">
                   Sync Conflict Detected — {conflictModalDraft.title}
                 </h3>
-                <p className="text-xs text-slate-600 mt-1">
+                <p className="text-xs opacity-90 mt-1">
                   {conflictModalDraft.conflictDetails?.reason ??
                     conflictModalDraft.lastError}
                 </p>
@@ -307,11 +307,14 @@ export function SyncQueuePanel({
               <button
                 type="button"
                 onClick={() => setConflictModalDraft(null)}
-                className="p-1 text-slate-500"
+                aria-label="Close sync conflict dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div className="p-6 space-y-4">
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50 space-y-2">
@@ -400,6 +403,7 @@ export function SyncQueuePanel({
               >
                 Upgrade to Latest & Sync
               </button>
+            </div>
             </div>
           </div>
         </div>

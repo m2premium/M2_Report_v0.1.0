@@ -728,21 +728,23 @@ export function FormsManagerPanel({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={(e) => void handleCreateSource(e)}
-            className="w-full max-w-lg rounded-xl bg-white border border-slate-200 p-6 space-y-4 shadow-xl"
+            className="m2-blue-card w-full max-w-lg rounded-xl bg-white border-[1.5px] overflow-hidden shadow-xl"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">
                 Connect External Form Server
               </h3>
               <button
                 type="button"
                 onClick={() => setShowSourceModal(false)}
-                className="p-1 text-slate-500 hover:text-slate-900"
+                aria-label="Close connect source dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
+            <div className="p-6 space-y-4">
             <div className="space-y-3 text-sm">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -886,6 +888,7 @@ export function FormsManagerPanel({
                 {busy ? 'Testing...' : 'Save & Test Connection'}
               </button>
             </div>
+            </div>
           </form>
         </div>
       ) : null}
@@ -895,20 +898,23 @@ export function FormsManagerPanel({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={(e) => void handleImportFromConnectedSource(e)}
-            className="w-full max-w-md rounded-xl bg-white border border-slate-200 p-6 space-y-4 shadow-xl"
+            className="m2-blue-card w-full max-w-md rounded-xl bg-white border-[1.5px] overflow-hidden shadow-xl"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">
                 Fetch Form from {importFromSource.name}
               </h3>
               <button
                 type="button"
                 onClick={() => setImportFromSource(null)}
-                className="p-1 text-slate-500"
+                aria-label="Close fetch form dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div className="p-6 space-y-4">
 
             {remoteFormsList.length > 0 ? (
               <div className="space-y-1.5">
@@ -969,6 +975,7 @@ export function FormsManagerPanel({
                 {busy ? 'Importing...' : 'Import Form'}
               </button>
             </div>
+            </div>
           </form>
         </div>
       ) : null}
@@ -978,20 +985,23 @@ export function FormsManagerPanel({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={(e) => void handleSchemaFileImport(e)}
-            className="w-full max-w-lg rounded-xl bg-white border border-slate-200 p-6 space-y-4 shadow-xl"
+            className="m2-blue-card w-full max-w-lg rounded-xl bg-white border-[1.5px] overflow-hidden shadow-xl"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">
                 Import Form Schema (XLSForm / XML / JSON)
               </h3>
               <button
                 type="button"
                 onClick={() => setShowSchemaImportModal(false)}
-                className="p-1 text-slate-500"
+                aria-label="Close schema import dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div className="p-6 space-y-4">
 
             <div className="space-y-3 text-sm">
               <div>
@@ -1078,6 +1088,7 @@ export function FormsManagerPanel({
                 {busy ? 'Importing...' : 'Import & Publish'}
               </button>
             </div>
+            </div>
           </form>
         </div>
       ) : null}
@@ -1087,20 +1098,23 @@ export function FormsManagerPanel({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={(e) => void handleSaveAssignments(e)}
-            className="w-full max-w-md rounded-xl bg-white border border-slate-200 p-6 space-y-4 shadow-xl"
+            className="m2-blue-card w-full max-w-md rounded-xl bg-white border-[1.5px] overflow-hidden shadow-xl"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">
                 Assign Users — {assignModalForm.title}
               </h3>
               <button
                 type="button"
                 onClick={() => setAssignModalForm(null)}
-                className="p-1 text-slate-500"
+                aria-label="Close assign users dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div className="p-6 space-y-4">
 
             <label className="flex items-center gap-2 text-sm font-medium text-slate-800">
               <input
@@ -1161,6 +1175,7 @@ export function FormsManagerPanel({
                 Save Assignments
               </button>
             </div>
+            </div>
           </form>
         </div>
       ) : null}
@@ -1168,20 +1183,22 @@ export function FormsManagerPanel({
       {/* Version History Modal */}
       {versionsModal ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-lg rounded-xl bg-white border border-slate-200 p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
+          <div className="m2-blue-card w-full max-w-lg rounded-xl bg-white border-[1.5px] overflow-hidden shadow-xl">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">
                 Version History — {versionsModal.form.title}
               </h3>
               <button
                 type="button"
                 onClick={() => setVersionsModal(null)}
-                className="p-1 text-slate-500"
+                aria-label="Close version history dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
+            <div className="p-6 space-y-4">
             <ul className="divide-y divide-slate-100 max-h-72 overflow-y-auto text-xs">
               {versionsModal.versions.map((ver) => (
                 <li key={ver.id} className="py-3 space-y-1">
@@ -1201,6 +1218,7 @@ export function FormsManagerPanel({
                 </li>
               ))}
             </ul>
+            </div>
           </div>
         </div>
       ) : null}

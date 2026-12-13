@@ -29,7 +29,7 @@ import {
 } from '../src/shared/registry/moduleRegistry.ts';
 
 describe('Module 000: Authoritative Module Registry', () => {
-  it('registers Core, Users, Approval, Storage, Validation, Collect, Analysis, Reporting, and Sync/Jobs with valid metadata', () => {
+  it('registers Core, Users, Approval, Storage, Validation, Collect, Analysis, Reporting, Sync/Jobs, and Attendance & GPS with valid metadata', () => {
     const modules = getAuthoritativeModules();
     expect(modules.map((m) => m.id)).toEqual([
       'm2-core',
@@ -41,6 +41,9 @@ describe('Module 000: Authoritative Module Registry', () => {
       'm2-analysis',
       'm2-reporting',
       'm2-sync-jobs',
+      'm2-attendance-gps',
+      'm2-skin',
+      'm2-security',
     ]);
 
     const validation = validateModuleRegistry(modules);
@@ -62,8 +65,8 @@ describe('Module 000: Authoritative Module Registry', () => {
     expect(getModuleById('m2-storage')?.apiNamespace).toBe(
       '/api/v1/org/files',
     );
-    expect(getModulesForRole('super_admin')).toHaveLength(9);
-    expect(getModulesForRole('org_admin')).toHaveLength(9);
+    expect(getModulesForRole('super_admin')).toHaveLength(12);
+    expect(getModulesForRole('org_admin')).toHaveLength(12);
     expect(getModulesForRole('org_user').map((m) => m.id)).toEqual([
       'm2-core',
       'm2-approval',
@@ -73,6 +76,9 @@ describe('Module 000: Authoritative Module Registry', () => {
       'm2-analysis',
       'm2-reporting',
       'm2-sync-jobs',
+      'm2-attendance-gps',
+      'm2-skin',
+      'm2-security',
     ]);
   });
 });
@@ -198,6 +204,9 @@ describe('Module 000: Versioned API Client & Express v1 Foundation', () => {
       'm2-analysis',
       'm2-reporting',
       'm2-sync-jobs',
+      'm2-attendance-gps',
+      'm2-skin',
+      'm2-security',
     ]);
   });
 

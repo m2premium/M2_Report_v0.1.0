@@ -442,7 +442,7 @@ export default function ReportingView() {
       });
       setActiveExportJob(res.data.exportJob);
       setNotice(
-        `Export ${res.data.exportJob.exportCode} (${format.toUpperCase()}) generated via Module 006.`,
+        `Export ${res.data.exportJob.exportCode} (${format.toUpperCase()}) generated.`,
       );
     } catch (err) {
       setError(
@@ -516,22 +516,18 @@ export default function ReportingView() {
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200">
+      <section className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-slate-500">
-            Module 010 · Unified Reporting Engine
-            {metadata?.timezone ? ` · ${metadata.timezone}` : ''}
-          </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
             {effectiveRole === 'org_user' ? 'My Reports' : 'Unified Reports'}
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-xs sm:text-sm">
             Generate live, role-scoped reports across Validation, Collect, Approval, Analysis, and Sync workflows.
           </p>
         </div>
 
         <div
-          className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0"
+          className="inline-flex items-center gap-1.5 p-1.5 bg-white/85 border-[1.5px] border-[#1677D2] rounded-xl shrink-0"
           role="tablist"
           aria-label="Reporting workspace tabs"
         >
@@ -547,13 +543,8 @@ export default function ReportingView() {
               type="button"
               role="tab"
               aria-selected={tab === item.id}
-              data-role-plain="true"
               onClick={() => setTab(item.id)}
-              className={`px-3.5 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                tab === item.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {item.label}
             </button>
@@ -579,24 +570,16 @@ export default function ReportingView() {
                     <button
                       key={cat.id}
                       type="button"
-                      data-role-plain="true"
+                      aria-pressed={selected}
                       onClick={() => {
                         setCategory(cat.id);
                         setModuleFilter(cat.defaultModule);
                         setPage(1);
                       }}
-                      className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
-                        selected
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50/70 text-slate-900 border-slate-200 hover:bg-slate-100'
-                      }`}
+                      className="text-left p-3.5 rounded-xl border transition-colors cursor-pointer"
                     >
                       <p className="text-xs font-semibold truncate">{cat.label}</p>
-                      <p
-                        className={`mt-1 text-xs line-clamp-2 ${
-                          selected ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
+                      <p className="mt-1 text-xs line-clamp-2 opacity-85">
                         {cat.description}
                       </p>
                     </button>
@@ -615,13 +598,9 @@ export default function ReportingView() {
                   <button
                     key={p.id}
                     type="button"
-                    data-role-plain="true"
+                    aria-pressed={preset === p.id}
                     onClick={() => setPreset(p.id)}
-                    className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      preset === p.id
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
+                    className="min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {p.label}
                   </button>
@@ -871,7 +850,7 @@ export default function ReportingView() {
 
               {needsOrgSelectionForExport ? (
                 <p className="text-xs text-amber-700">
-                  Select a specific organization scope above (or switch to an active workspace) to generate downloadable files in Module 006.
+                  Select a specific organization scope above (or switch to an active workspace) to generate downloadable files.
                 </p>
               ) : null}
             </div>

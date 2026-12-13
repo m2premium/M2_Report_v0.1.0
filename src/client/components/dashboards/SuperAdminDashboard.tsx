@@ -6,9 +6,11 @@ import { AnalysisChartCanvas } from '../AnalysisChartCanvas.tsx';
 export function SuperAdminDashboard({
   data,
   onNavigate,
+  showFooterPanels = true,
 }: {
   data: SuperAdminDashboardData;
   onNavigate: (view: NavViewId) => void;
+  showFooterPanels?: boolean;
 }) {
   const kpiCards = [
     { label: 'Total Organizations', value: data.kpis.totalOrganizations, tone: 'text-slate-900' },
@@ -53,26 +55,26 @@ export function SuperAdminDashboard({
 
       {/* Subscription Overview & Pending Organization Approvals */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Subscription Status Overview
-              </h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('billing')}
-                className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Open Billing
-              </button>
-            </div>
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+          <div className="m2-gradient-section-header px-5 py-3.5 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold">
+              Subscription Status Overview
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('billing')}
+              className="px-2.5 py-1 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open Billing
+            </button>
+          </div>
+          <div className="p-5 flex-1">
             {data.subscriptionStatusOverview.length === 0 ? (
-              <p className="py-6 text-xs text-slate-500">
+              <p className="py-4 text-xs text-slate-500">
                 No subscription records yet.
               </p>
             ) : (
-              <ul className="divide-y divide-slate-100 mt-1 text-xs">
+              <ul className="divide-y divide-slate-100 text-xs">
                 {data.subscriptionStatusOverview.map((row) => (
                   <li
                     key={row.status}
@@ -92,14 +94,14 @@ export function SuperAdminDashboard({
         </div>
 
         <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-slate-900">
+          <div className="m2-gradient-section-header px-5 py-3.5 flex items-center justify-between gap-3">
+            <h2 className="text-sm font-bold">
               Pending Organization Approvals
             </h2>
             <button
               type="button"
               onClick={() => onNavigate('organizations')}
-              className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-1 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer"
             >
               Manage Organizations
             </button>
@@ -171,77 +173,81 @@ export function SuperAdminDashboard({
       </section>
 
       {/* Quick Shortcuts & Recent Platform Activity */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <h2 className="text-sm font-semibold text-slate-900 pb-2 border-b border-slate-100">
-            Quick Navigation
-          </h2>
-          <div className="space-y-2">
-            {data.shortcuts.map((shortcut) => (
-              <button
-                key={shortcut.id}
-                type="button"
-                onClick={() => onNavigate(shortcut.targetView as NavViewId)}
-                className="w-full text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-slate-100 flex items-center justify-between gap-3 transition-colors cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 truncate">
-                    {shortcut.label}
-                  </p>
-                  <p className="text-xs text-slate-500 truncate mt-0.5">
-                    {shortcut.description}
-                  </p>
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Recent Platform Activities
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('audit')}
-              className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              View Audit Trail
-            </button>
-          </div>
-          {data.recentActivities.length === 0 ? (
-            <p className="p-5 text-xs text-slate-500">
-              No platform activities recorded in the selected date range.
-            </p>
-          ) : (
-            <ul className="divide-y divide-slate-100 text-xs">
-              {data.recentActivities.map((item) => (
-                <li
-                  key={item.id}
-                  className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+      {showFooterPanels ? (
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="m2-gradient-section-header px-5 py-3.5">
+              <h2 className="text-sm font-bold">
+                Quick Navigation
+              </h2>
+            </div>
+            <div className="p-5 space-y-2">
+              {data.shortcuts.map((shortcut) => (
+                <button
+                  key={shortcut.id}
+                  type="button"
+                  onClick={() => onNavigate(shortcut.targetView as NavViewId)}
+                  className="w-full text-left p-3 rounded-lg flex items-center justify-between gap-3 transition-colors cursor-pointer"
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-mono font-medium text-slate-900 truncate">
-                      {item.action}
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate">
+                      {shortcut.label}
                     </p>
-                    <p className="text-slate-500 truncate">
-                      {item.actorLabel}
-                      {item.organizationName ? ` · ${item.organizationName}` : ''}
-                      {' · '}
-                      {item.summary}
+                    <p className="text-xs opacity-85 truncate mt-0.5">
+                      {shortcut.description}
                     </p>
                   </div>
-                  <span className="font-mono tabular-nums text-slate-500 shrink-0">
-                    {new Date(item.createdAt).toLocaleString()}
-                  </span>
-                </li>
+                  <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </button>
               ))}
-            </ul>
-          )}
-        </div>
-      </section>
+            </div>
+          </div>
+
+          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="m2-gradient-section-header px-5 py-3.5 flex items-center justify-between gap-3">
+              <h2 className="text-sm font-bold">
+                Recent Platform Activities
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('audit')}
+                className="px-2.5 py-1 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                View Audit Trail
+              </button>
+            </div>
+            {data.recentActivities.length === 0 ? (
+              <p className="p-5 text-xs text-slate-500">
+                No platform activities recorded in the selected date range.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 text-xs">
+                {data.recentActivities.map((item) => (
+                  <li
+                    key={item.id}
+                    className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-mono font-medium text-slate-900 truncate">
+                        {item.action}
+                      </p>
+                      <p className="text-slate-500 truncate">
+                        {item.actorLabel}
+                        {item.organizationName ? ` · ${item.organizationName}` : ''}
+                        {' · '}
+                        {item.summary}
+                      </p>
+                    </div>
+                    <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                      {new Date(item.createdAt).toLocaleString()}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

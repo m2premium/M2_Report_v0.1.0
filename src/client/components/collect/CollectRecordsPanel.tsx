@@ -350,20 +350,21 @@ export function CollectRecordsPanel({
           aria-modal="true"
           aria-label="Inspect Collected Record"
         >
-          <div className="w-full max-w-xl h-full bg-white shadow-2xl border-l border-slate-200 flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="w-full max-w-xl h-full bg-white shadow-2xl border-l-[1.5px] border-[#1677D2] flex flex-col">
+            <div className="m2-gradient-section-header px-5 py-4 flex items-center justify-between gap-3">
               <div>
-                <p className="text-xs font-mono text-slate-500">
+                <p className="text-xs font-mono opacity-90">
                   {detailRecord.recordCode} · {detailRecord.approvalStatus}
                 </p>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 className="text-base font-bold">
                   {detailRecord.title}
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailRecord(null)}
-                className="p-2 text-slate-500 hover:bg-slate-100 rounded-lg"
+                aria-label="Close record inspection drawer"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>

@@ -539,12 +539,12 @@ export default function OrganizationsView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             Organizations Governance
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Register organizations, manage statuses, assign Team Admins, and review activity history.
           </p>
         </div>
@@ -552,11 +552,11 @@ export default function OrganizationsView() {
         <button
           type="button"
           onClick={() => setShowCreateForm((v) => !v)}
-          className="min-h-[44px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           {showCreateForm ? 'Close Registration Form' : 'Register Organization'}
         </button>
-      </div>
+      </header>
 
       {successMessage ? (
         <SuccessBanner
@@ -1457,12 +1457,12 @@ export default function OrganizationsView() {
 
               {/* Members & Organization Audit History */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-slate-900">
+                <div className="m2-blue-card border-[1.5px] rounded-xl overflow-hidden">
+                  <div className="m2-gradient-section-header px-4 py-3 flex items-center justify-between">
+                    <h3 className="text-sm font-bold">
                       Organization Members
                     </h3>
-                    <span className="text-xs font-mono tabular-nums text-slate-500">
+                    <span className="text-xs font-mono tabular-nums font-semibold">
                       {selectedProfile.userCount} active
                     </span>
                   </div>
@@ -1495,9 +1495,9 @@ export default function OrganizationsView() {
                   )}
                 </div>
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
-                    <h3 className="text-sm font-semibold text-slate-900">
+                <div className="m2-blue-card border-[1.5px] rounded-xl overflow-hidden">
+                  <div className="m2-gradient-section-header px-4 py-3">
+                    <h3 className="text-sm font-bold">
                       Organization Audit History
                     </h3>
                   </div>
@@ -1539,13 +1539,13 @@ export default function OrganizationsView() {
       ) : null}
 
       {/* Centralized Registration Notification Engine Audit & Delivery Control */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <section className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-hidden">
+        <div className="m2-gradient-section-header px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-bold">
               Registration Notification Engine
             </h2>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs opacity-90">
               Audited onboarding, activation, first login, and password change lifecycle events.
             </p>
           </div>

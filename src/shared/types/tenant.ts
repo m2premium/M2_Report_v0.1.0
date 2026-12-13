@@ -39,6 +39,8 @@ export type PermissionKey =
   | 'platform:plans:manage'
   | 'platform:subscriptions:manage'
   | 'platform:storage:manage'
+  | 'platform:theme:manage'
+  | 'platform:security:manage'
   | 'org:read'
   | 'org:manage'
   | 'org:settings:manage'
@@ -47,6 +49,7 @@ export type PermissionKey =
   | 'org:invites:manage'
   | 'org:permissions:manage'
   | 'org:audit:read'
+  | 'org:security:read'
   | 'org:billing:read'
   | 'org:billing:manage'
   | 'org:submissions:review'
@@ -63,7 +66,10 @@ export type PermissionKey =
   | 'module:collect:access'
   | 'module:analysis:access'
   | 'module:reporting:access'
-  | 'module:sync_jobs:access';
+  | 'module:sync_jobs:access'
+  | 'module:attendance_gps:access'
+  | 'module:skin:access'
+  | 'module:security:access';
 
 export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly PermissionKey[]>> = {
   super_admin: [
@@ -75,6 +81,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'platform:plans:manage',
     'platform:subscriptions:manage',
     'platform:storage:manage',
+    'platform:theme:manage',
+    'platform:security:manage',
     'org:read',
     'org:manage',
     'org:settings:manage',
@@ -83,6 +91,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'org:invites:manage',
     'org:permissions:manage',
     'org:audit:read',
+    'org:security:read',
     'org:billing:read',
     'org:billing:manage',
     'org:submissions:review',
@@ -100,6 +109,9 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:analysis:access',
     'module:reporting:access',
     'module:sync_jobs:access',
+    'module:attendance_gps:access',
+    'module:skin:access',
+    'module:security:access',
   ],
   org_admin: [
     'org:read',
@@ -110,6 +122,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'org:invites:manage',
     'org:permissions:manage',
     'org:audit:read',
+    'org:security:read',
     'org:billing:read',
     'org:billing:manage',
     'org:submissions:review',
@@ -127,6 +140,9 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:analysis:access',
     'module:reporting:access',
     'module:sync_jobs:access',
+    'module:attendance_gps:access',
+    'module:skin:access',
+    'module:security:access',
   ],
   org_user: [
     'org:read',
@@ -141,6 +157,9 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:analysis:access',
     'module:reporting:access',
     'module:sync_jobs:access',
+    'module:attendance_gps:access',
+    'module:skin:access',
+    'module:security:access',
   ],
 };
 
@@ -888,7 +907,8 @@ export type ExportSourceModuleId =
   | 'm2-validation'
   | 'm2-collect'
   | 'm2-analysis'
-  | 'm2-reporting';
+  | 'm2-reporting'
+  | 'm2-attendance-gps';
 
 export type ExportResourceType =
   | 'approved_submissions'
@@ -899,7 +919,8 @@ export type ExportResourceType =
   | 'collect_form_records'
   | 'analysis_summaries'
   | 'analysis_pivot_report'
-  | 'unified_report';
+  | 'unified_report'
+  | 'attendance_report';
 
 export interface StoragePolicyRecord {
   readonly id: string;

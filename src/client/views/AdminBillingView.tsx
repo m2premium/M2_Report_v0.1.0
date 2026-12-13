@@ -196,12 +196,12 @@ export default function AdminBillingView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-4">
+      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             {mode === 'payments' ? 'Payments' : 'Billing'}
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             {mode === 'payments'
               ? 'Verified payment references, gateway status, and downloadable receipts.'
               : 'Review verified payments, approve subscriptions, and monitor renewals.'}
@@ -212,11 +212,11 @@ export default function AdminBillingView({
           type="button"
           disabled={busyId === 'sweep'}
           onClick={() => void handleRunSweep()}
-          className="min-h-[44px] sm:min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0"
+          className="min-h-[44px] sm:min-h-[40px] px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0"
         >
           {busyId === 'sweep' ? 'Checking...' : 'Run 24h Sweep'}
         </button>
-      </div>
+      </header>
 
       {overview?.providerMode === 'sandbox_development' ? (
         <div className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded-lg text-xs">

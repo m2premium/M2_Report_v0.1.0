@@ -822,15 +822,15 @@ export function FormBuilderModal({
       aria-modal="true"
       aria-label="M2 Collect Visual Form Builder"
     >
-      <div className="w-full max-w-4xl max-h-[92vh] bg-white rounded-xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+      <div className="m2-blue-card w-full max-w-4xl max-h-[92vh] bg-white rounded-xl border-[1.5px] shadow-2xl flex flex-col overflow-hidden">
+        <div className="m2-gradient-section-header px-5 py-4 flex items-center justify-between gap-4">
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">
+            <h2 className="text-lg font-bold">
               {mode === 'new_version'
                 ? `Publish New Version — ${initialForm?.title}`
                 : 'Visual Form Builder'}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs opacity-90 mt-0.5">
               Design sections, nested repeat groups, skip logic, GPS, and attachment fields.
             </p>
           </div>
@@ -838,7 +838,7 @@ export function FormBuilderModal({
             type="button"
             onClick={onClose}
             aria-label="Close builder"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
           >
             <X className="w-5 h-5" />
           </button>

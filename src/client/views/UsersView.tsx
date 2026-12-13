@@ -3,7 +3,6 @@ import { Plus, Search } from 'lucide-react';
 import type { PaginatedResult } from '../../shared/types/common.ts';
 import type {
   AccountStatus,
-  ModuleUpdateStatusRecord,
   OrgUsersDashboardSummary,
   Organization,
   OrganizationMemberRecord,
@@ -20,11 +19,6 @@ import {
 } from '../components/StateViews.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
 
-interface UpdateStatusPayload {
-  coreVersion: string;
-  modules: ModuleUpdateStatusRecord[];
-}
-
 export default function UsersView() {
   const { apiClient, effectiveRole, activeOrganizationId, principal } =
     usePlatform();
@@ -38,9 +32,6 @@ export default function UsersView() {
     useState<PlatformUserStatistics | null>(null);
   const [platformUsers, setPlatformUsers] =
     useState<PaginatedResult<UserSummaryRecord> | null>(null);
-  const [updateStatus, setUpdateStatus] = useState<UpdateStatusPayload | null>(
-    null,
-  );
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('');
@@ -99,23 +90,17 @@ export default function UsersView() {
     setError(null);
     try {
       if (isSuperAdmin) {
-        const [statsRes, rolesRes, updatesRes, orgsRes] = await Promise.all([
+        const [statsRes, rolesRes, orgsRes] = await Promise.all([
           apiClient.get<PlatformUserStatistics>('/admin/users/stats'),
           apiClient.get<{ users: PaginatedResult<UserSummaryRecord> }>(
             `/admin/roles?page=${page}&limit=12`,
           ),
-          apiClient
-            .get<UpdateStatusPayload>('/admin/updates/status')
-            .catch(() => null),
           apiClient
             .get<PaginatedResult<Organization>>('/organizations?limit=50')
             .catch(() => null),
         ]);
         setPlatformStats(statsRes.data);
         setPlatformUsers(rolesRes.data.users);
-        if (updatesRes) {
-          setUpdateStatus(updatesRes.data);
-        }
         if (orgsRes) {
           setAdminOrgs(orgsRes.data.items);
           setTeamAdminOrgId(
@@ -465,10 +450,10 @@ export default function UsersView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Users</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Users</h1>
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             {isSuperAdmin
               ? 'Platform user oversight and organization accounts.'
               : 'Manage organization members, account status, and seat limits.'}
@@ -480,7 +465,7 @@ export default function UsersView() {
             <button
               type="button"
               onClick={() => setShowTeamAdminForm((prev) => !prev)}
-              className="min-h-[42px] px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+              className="min-h-[42px] px-4 py-2 text-sm font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>{showTeamAdminForm ? 'Close Team Admin Form' : 'Create Team Admin'}</span>
@@ -491,14 +476,14 @@ export default function UsersView() {
             <button
               type="button"
               onClick={() => setShowAddForm((prev) => !prev)}
-              className="min-h-[42px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+              className="min-h-[42px] px-4 py-2 text-sm font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>{showAddForm ? 'Close Form' : 'Add User'}</span>
             </button>
           ) : null}
         </div>
-      </div>
+      </header>
 
       {banner ? (
         <SuccessBanner message={banner} onDismiss={() => setBanner(null)} />
@@ -1336,9 +1321,9 @@ export default function UsersView() {
       {/* Super Admin Global User Governance & Update Compatibility */}
       {isSuperAdmin && platformUsers ? (
         <section className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200">
-              <h2 className="text-base font-semibold text-slate-900">
+          <div className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-hidden">
+            <div className="m2-gradient-section-header px-5 py-3.5">
+              <h2 className="text-base font-bold">
                 Platform User Accounts
               </h2>
             </div>
@@ -1464,43 +1449,6 @@ export default function UsersView() {
             </div>
           </div>
 
-          {updateStatus ? (
-            <details className="bg-white border border-slate-200 rounded-xl p-5 text-sm">
-              <summary className="cursor-pointer font-semibold text-slate-900 select-none">
-                System Compatibility (Core v{updateStatus.coreVersion})
-              </summary>
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-slate-600">
-                      <th className="py-2 pr-4">Module</th>
-                      <th className="py-2 pr-4">Version</th>
-                      <th className="py-2 pr-4">Schema</th>
-                      <th className="py-2">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {updateStatus.modules.map((mod) => (
-                      <tr key={mod.moduleId}>
-                        <td className="py-2 pr-4 font-medium text-slate-900">
-                          {mod.displayName}
-                        </td>
-                        <td className="py-2 pr-4 font-mono tabular-nums">
-                          {mod.installedVersion}
-                        </td>
-                        <td className="py-2 pr-4 font-mono tabular-nums">
-                          v{mod.schemaVersion}
-                        </td>
-                        <td className="py-2 capitalize text-emerald-700">
-                          {mod.status} ({mod.compatible ? 'compatible' : 'check'})
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          ) : null}
         </section>
       ) : null}
     </div>

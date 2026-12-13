@@ -32,6 +32,8 @@ function normalizeRole(value: string): PlatformRole {
 function normalizeStatus(value: string): AccountStatus {
   if (
     value === 'active' ||
+    value === 'invited' ||
+    value === 'pending_activation' ||
     value === 'locked' ||
     value === 'suspended' ||
     value === 'disabled'

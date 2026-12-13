@@ -83,6 +83,10 @@ const ServerEnvSchema = z.object({
   EMAIL_FROM: z.string().optional().default(''),
   TEMP_CREDENTIAL_TTL_HOURS: z.coerce.number().min(1).max(720).default(48),
   COLLECT_ALLOWED_EXTERNAL_HOSTS: z.string().optional().default(''),
+  UPDATE_MANIFEST_SIGNING_SECRET: z.string().optional().default(''),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
+  API_RATE_LIMIT_MAX: z.coerce.number().int().min(20).max(5000).default(240),
+  API_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3600000).default(60000),
 });
 
 export interface ServerEnvironment {
@@ -138,6 +142,10 @@ export interface ServerEnvironment {
   readonly isEmailProviderConfigured: boolean;
   readonly tempCredentialTtlHours: number;
   readonly collectAllowedExternalHosts: readonly string[];
+  readonly updateManifestSigningSecret: string;
+  readonly trustProxyHops: number;
+  readonly apiRateLimitMax: number;
+  readonly apiRateLimitWindowMs: number;
 }
 
 let cachedEnv: ServerEnvironment | null = null;
@@ -252,6 +260,10 @@ export function getServerEnv(): ServerEnvironment {
     collectAllowedExternalHosts: data.COLLECT_ALLOWED_EXTERNAL_HOSTS.split(',')
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean),
+    updateManifestSigningSecret: data.UPDATE_MANIFEST_SIGNING_SECRET.trim(),
+    trustProxyHops: data.TRUST_PROXY_HOPS,
+    apiRateLimitMax: data.API_RATE_LIMIT_MAX,
+    apiRateLimitWindowMs: data.API_RATE_LIMIT_WINDOW_MS,
   };
 
   return cachedEnv;

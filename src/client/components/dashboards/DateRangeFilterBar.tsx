@@ -67,13 +67,9 @@ export function DateRangeFilterBar({
               <button
                 key={opt.id}
                 type="button"
-                data-role-plain="true"
+                aria-pressed={active}
                 onClick={() => onChange({ ...filters, preset: opt.id })}
-                className={`min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
-                }`}
+                className="min-h-[36px] px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {opt.label}
               </button>

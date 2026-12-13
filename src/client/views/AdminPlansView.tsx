@@ -167,10 +167,10 @@ export default function AdminPlansView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-4">
+      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Plans</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Plans</h1>
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Configure subscription pricing, durations, user limits, and module access.
           </p>
         </div>
@@ -178,11 +178,11 @@ export default function AdminPlansView() {
         <button
           type="button"
           onClick={() => (showForm ? setShowForm(false) : handleOpenCreate())}
-          className="min-h-[44px] sm:min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="min-h-[44px] sm:min-h-[40px] px-4 py-2 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           {showForm ? 'Close Form' : 'Create Plan'}
         </button>
-      </div>
+      </header>
 
       {error ? <ErrorState message={error} /> : null}
       {notice ? (

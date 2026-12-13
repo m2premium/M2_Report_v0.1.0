@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, ilike, inArray, or, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   mapOrganizationRow,
@@ -8,24 +8,30 @@ import {
 import {
   auditEvents,
   organizationAuditEvents,
+  organizationMemberPermissions,
   organizationMemberships,
   organizationSettings,
   organizations,
   roleDefinitions,
   userCredentials,
+  userInvitations,
   userRoleAssignments,
   users,
 } from './schema.ts';
 import {
+  generateOpaqueToken,
   generateTemporaryPassword,
   hashPassword,
+  hashToken,
   validatePasswordStrength,
 } from '../server/auth/password.ts';
 import { getServerEnv } from '../server/config/env.ts';
+import { ValidationError } from '../server/errors/AppError.ts';
 import {
   allocateNextMemberUidTx,
   deriveOrgPrefixFromCode,
   reserveOrganizationUidTx,
+  updateOrganizationPrefixTx,
 } from '../server/services/uidService.ts';
 import type {
   AuditResultStatus,
@@ -33,24 +39,26 @@ import type {
   OrganizationAuditEventRecord,
   PaginatedResult,
 } from '../shared/types/common.ts';
-import type {
-  AccountStatus,
-  Organization,
-  OrganizationAdminSummary,
-  OrganizationDashboardData,
-  OrganizationMemberRecord,
-  OrganizationMemberRole,
-  OrganizationProfileDetails,
-  OrganizationSettings,
-  OrganizationStatus,
-  OrganizationType,
-  PlatformRole,
+import {
+  ALL_GRANULAR_PERMISSIONS,
+  type AccountStatus,
+  type Organization,
+  type OrganizationAdminSummary,
+  type OrganizationDashboardData,
+  type OrganizationMemberRecord,
+  type OrganizationMemberRole,
+  type OrganizationProfileDetails,
+  type OrganizationSettings,
+  type OrganizationStatus,
+  type OrganizationType,
+  type PlatformRole,
 } from '../shared/types/tenant.ts';
 
 export class OrganizationDomainError extends Error {
   public readonly reason:
     | 'DUPLICATE_CODE'
     | 'DUPLICATE_SLUG'
+    | 'DUPLICATE_PREFIX'
     | 'INITIAL_ADMIN_NOT_FOUND'
     | 'INITIAL_ADMIN_INACTIVE'
     | 'TARGET_USER_NOT_FOUND'
@@ -88,6 +96,8 @@ function normalizeMemberRole(value: string): OrganizationMemberRole {
 function normalizeAccountStatus(value: string): AccountStatus {
   if (
     value === 'active' ||
+    value === 'invited' ||
+    value === 'pending_activation' ||
     value === 'locked' ||
     value === 'suspended' ||
     value === 'disabled'
@@ -201,12 +211,17 @@ export async function registerOrganizationWithInitialAdmin(input: {
   initialAdminLoginId?: string | null;
   initialAdminPassword?: string | null;
   issueTemporaryPassword?: boolean;
+  sendActivationInvite?: boolean;
   actorUserId: number;
 }): Promise<{
   organization: Organization;
   primaryAdmin: OrganizationAdminSummary;
   initialAdminCreatedNew: boolean;
   temporaryPassword?: string;
+  activationRequired: boolean;
+  rawInviteToken?: string;
+  inviteExpiresAt?: string;
+  invitationId?: string;
   verifiedTenantAccess: {
     organizationId: string;
     userId: string;
@@ -220,25 +235,34 @@ export async function registerOrganizationWithInitialAdmin(input: {
   const resolvedPrefix = deriveOrgPrefixFromCode(normalizedCode, input.orgPrefix);
   const env = getServerEnv();
 
+  const useActivationInviteFlow = Boolean(
+    input.sendActivationInvite &&
+      !input.issueTemporaryPassword &&
+      (!input.initialAdminPassword || !input.initialAdminPassword.trim()),
+  );
+
   let generatedTempPassword: string | undefined;
   let passwordHashToProvision: string | null = null;
   const shouldUseTempPass = Boolean(
-    input.issueTemporaryPassword ||
-      (input.createInitialAdmin && !input.initialAdminPassword),
+    !useActivationInviteFlow &&
+      (input.issueTemporaryPassword ||
+        (input.createInitialAdmin && !input.initialAdminPassword)),
   );
 
-  if (input.initialAdminPassword && input.initialAdminPassword.trim().length > 0) {
-    const strength = validatePasswordStrength(input.initialAdminPassword);
-    if (!strength.valid) {
-      throw new OrganizationDomainError(
-        'INVALID_INITIAL_ADMIN_DATA',
-        strength.errors.join(' '),
-      );
+  if (!useActivationInviteFlow) {
+    if (input.initialAdminPassword && input.initialAdminPassword.trim().length > 0) {
+      const strength = validatePasswordStrength(input.initialAdminPassword);
+      if (!strength.valid) {
+        throw new OrganizationDomainError(
+          'INVALID_INITIAL_ADMIN_DATA',
+          strength.errors.join(' '),
+        );
+      }
+      passwordHashToProvision = await hashPassword(input.initialAdminPassword);
+    } else if (shouldUseTempPass || input.createInitialAdmin) {
+      generatedTempPassword = generateTemporaryPassword(14);
+      passwordHashToProvision = await hashPassword(generatedTempPassword);
     }
-    passwordHashToProvision = await hashPassword(input.initialAdminPassword);
-  } else if (shouldUseTempPass || input.createInitialAdmin) {
-    generatedTempPassword = generateTemporaryPassword(14);
-    passwordHashToProvision = await hashPassword(generatedTempPassword);
   }
 
   try {
@@ -271,6 +295,21 @@ export async function registerOrganizationWithInitialAdmin(input: {
         );
       }
 
+      const prefixLockKey = `m2_uid_prefix_${resolvedPrefix}`;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${prefixLockKey}))`);
+      const [existingByPrefix] = await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.orgPrefix, resolvedPrefix))
+        .limit(1);
+
+      if (existingByPrefix) {
+        throw new OrganizationDomainError(
+          'DUPLICATE_PREFIX',
+          `An organization with UID prefix "${resolvedPrefix}" already exists.`,
+        );
+      }
+
       const reservedOrgUid = await reserveOrganizationUidTx(tx, {
         prefix: resolvedPrefix,
       });
@@ -300,7 +339,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
           .limit(1);
         adminUser = adminRows[0];
 
-        if (!adminUser && !input.createInitialAdmin && !passwordHashToProvision) {
+        if (!adminUser && !input.createInitialAdmin && !passwordHashToProvision && !useActivationInviteFlow) {
           throw new OrganizationDomainError(
             'INITIAL_ADMIN_NOT_FOUND',
             'Initial Organization Admin account was not found. Register or select an existing active user account.',
@@ -354,6 +393,9 @@ export async function registerOrganizationWithInitialAdmin(input: {
         .returning();
 
       let finalOrg = insertedOrg;
+      let rawInviteToken: string | undefined;
+      let inviteExpiresAtIso: string | undefined;
+      let invitationId: string | undefined;
 
       if (!adminUser) {
         const targetEmail = (
@@ -376,12 +418,6 @@ export async function registerOrganizationWithInitialAdmin(input: {
           );
         }
 
-        const hashToStore =
-          passwordHashToProvision ??
-          (await hashPassword(
-            (generatedTempPassword = generateTemporaryPassword(14)),
-          ));
-
         const [createdAdmin] = await tx
           .insert(users)
           .values({
@@ -391,23 +427,53 @@ export async function registerOrganizationWithInitialAdmin(input: {
             email: targetEmail,
             displayName: input.initialAdminName?.trim() || 'Company Admin',
             platformRole: 'org_admin',
-            accountStatus: 'active',
+            accountStatus: useActivationInviteFlow ? 'pending_activation' : 'active',
           })
           .returning();
 
-        const tempExpiresAt = new Date(
-          now.getTime() + env.tempCredentialTtlHours * 3600 * 1000,
-        );
+        if (!useActivationInviteFlow) {
+          const hashToStore =
+            passwordHashToProvision ??
+            (await hashPassword(
+              (generatedTempPassword = generateTemporaryPassword(14)),
+            ));
+          const tempExpiresAt = new Date(
+            now.getTime() + env.tempCredentialTtlHours * 3600 * 1000,
+          );
 
-        await tx.insert(userCredentials).values({
-          userId: createdAdmin.id,
-          passwordHash: hashToStore,
-          algorithm: 'scrypt',
-          failedAttempts: 0,
-          mustChangePassword: shouldUseTempPass || Boolean(generatedTempPassword),
-          tempPasswordExpiresAt:
-            shouldUseTempPass || generatedTempPassword ? tempExpiresAt : null,
-        });
+          await tx.insert(userCredentials).values({
+            userId: createdAdmin.id,
+            passwordHash: hashToStore,
+            algorithm: 'scrypt',
+            failedAttempts: 0,
+            mustChangePassword: shouldUseTempPass || Boolean(generatedTempPassword),
+            tempPasswordExpiresAt:
+              shouldUseTempPass || generatedTempPassword ? tempExpiresAt : null,
+          });
+        } else {
+          rawInviteToken = generateOpaqueToken(32);
+          const tokenHash = hashToken(rawInviteToken);
+          const inviteExpiresAt = new Date(now.getTime() + 72 * 3600 * 1000);
+          inviteExpiresAtIso = inviteExpiresAt.toISOString();
+          const [insertedInvite] = await tx
+            .insert(userInvitations)
+            .values({
+              organizationId: insertedOrg.id,
+              email: targetEmail,
+              displayName: createdAdmin.displayName,
+              invitedRole: 'org_admin',
+              initialPermissions: [...ALL_GRANULAR_PERMISSIONS],
+              tokenHash,
+              assignedUid: allocated.assignedUid,
+              status: 'PENDING',
+              invitedByUserId: input.actorUserId,
+              expiresAt: inviteExpiresAt,
+              lastSentAt: now,
+              resendCount: 0,
+            })
+            .returning();
+          invitationId = String(insertedInvite.id);
+        }
 
         const [orgWithPrimary] = await tx
           .update(organizations)
@@ -418,6 +484,9 @@ export async function registerOrganizationWithInitialAdmin(input: {
         adminUser = createdAdmin;
         initialAdminCreatedNew = true;
       }
+
+      const initialMembershipStatus =
+        initialAdminCreatedNew && useActivationInviteFlow ? 'invited' : 'active';
 
       await tx.insert(organizationSettings).values({
         organizationId: finalOrg.id,
@@ -430,7 +499,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
           organizationId: finalOrg.id,
           userId: adminUser.id,
           role: 'org_admin',
-          status: 'active',
+          status: initialMembershipStatus,
         })
         .onConflictDoUpdate({
           target: [
@@ -439,7 +508,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
           ],
           set: {
             role: 'org_admin',
-            status: 'active',
+            status: initialMembershipStatus,
           },
         });
 
@@ -468,6 +537,30 @@ export async function registerOrganizationWithInitialAdmin(input: {
         });
       }
 
+      for (const permCode of ALL_GRANULAR_PERMISSIONS) {
+        await tx
+          .insert(organizationMemberPermissions)
+          .values({
+            organizationId: finalOrg.id,
+            userId: adminUser.id,
+            permissionCode: permCode,
+            granted: true,
+            updatedByUserId: input.actorUserId,
+          })
+          .onConflictDoUpdate({
+            target: [
+              organizationMemberPermissions.organizationId,
+              organizationMemberPermissions.userId,
+              organizationMemberPermissions.permissionCode,
+            ],
+            set: {
+              granted: true,
+              updatedByUserId: input.actorUserId,
+              updatedAt: now,
+            },
+          });
+      }
+
       // Verify persisted membership in the transaction
       const [verifiedMembership] = await tx
         .select()
@@ -476,7 +569,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
           and(
             eq(organizationMemberships.organizationId, finalOrg.id),
             eq(organizationMemberships.userId, adminUser.id),
-            eq(organizationMemberships.status, 'active'),
+            eq(organizationMemberships.status, initialMembershipStatus),
           ),
         )
         .limit(1);
@@ -499,7 +592,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
         email: adminUser.email,
         displayName: adminUser.displayName,
         role: 'org_admin',
-        status: 'active',
+        status: initialMembershipStatus === 'invited' ? 'invited' : 'active',
       };
 
       return {
@@ -511,6 +604,10 @@ export async function registerOrganizationWithInitialAdmin(input: {
         primaryAdmin,
         initialAdminCreatedNew,
         temporaryPassword: generatedTempPassword,
+        activationRequired: Boolean(rawInviteToken),
+        rawInviteToken,
+        inviteExpiresAt: inviteExpiresAtIso,
+        invitationId,
         verifiedTenantAccess: {
           organizationId: String(finalOrg.id),
           userId: String(adminUser.id),
@@ -904,48 +1001,61 @@ export async function updateOrganizationDetails(input: {
   country?: string | null;
   organizationType?: OrganizationType;
   subscriptionReference?: string | null;
+  orgPrefix?: string | null;
 }): Promise<Organization | null> {
   try {
-    const updates: Partial<typeof organizations.$inferInsert> = {
-      updatedAt: new Date(),
-    };
+    return await db.transaction(async (tx) => {
+      if (input.orgPrefix !== undefined && input.orgPrefix !== null && input.orgPrefix.trim().length > 0) {
+        await updateOrganizationPrefixTx(tx, {
+          organizationId: input.organizationId,
+          newPrefix: input.orgPrefix,
+        });
+      }
 
-    if (input.name !== undefined) updates.name = input.name.trim();
-    if (input.contactEmail !== undefined) {
-      updates.contactEmail = input.contactEmail
-        ? input.contactEmail.trim().toLowerCase()
-        : null;
-    }
-    if (input.contactPhone !== undefined) {
-      updates.contactPhone = input.contactPhone ? input.contactPhone.trim() : null;
-    }
-    if (input.address !== undefined) {
-      updates.address = input.address ? input.address.trim() : null;
-    }
-    if (input.country !== undefined) {
-      updates.country = input.country ? input.country.trim() : null;
-    }
-    if (input.organizationType !== undefined) {
-      updates.organizationType = input.organizationType;
-    }
-    if (input.subscriptionReference !== undefined) {
-      updates.subscriptionReference = input.subscriptionReference
-        ? input.subscriptionReference.trim()
-        : null;
-    }
+      const updates: Partial<typeof organizations.$inferInsert> = {
+        updatedAt: new Date(),
+      };
 
-    const updated = await db
-      .update(organizations)
-      .set(updates)
-      .where(eq(organizations.id, input.organizationId))
-      .returning();
+      if (input.name !== undefined) updates.name = input.name.trim();
+      if (input.contactEmail !== undefined) {
+        updates.contactEmail = input.contactEmail
+          ? input.contactEmail.trim().toLowerCase()
+          : null;
+      }
+      if (input.contactPhone !== undefined) {
+        updates.contactPhone = input.contactPhone ? input.contactPhone.trim() : null;
+      }
+      if (input.address !== undefined) {
+        updates.address = input.address ? input.address.trim() : null;
+      }
+      if (input.country !== undefined) {
+        updates.country = input.country ? input.country.trim() : null;
+      }
+      if (input.organizationType !== undefined) {
+        updates.organizationType = input.organizationType;
+      }
+      if (input.subscriptionReference !== undefined) {
+        updates.subscriptionReference = input.subscriptionReference
+          ? input.subscriptionReference.trim()
+          : null;
+      }
 
-    if (updated.length === 0) {
-      return null;
-    }
+      const updated = await tx
+        .update(organizations)
+        .set(updates)
+        .where(eq(organizations.id, input.organizationId))
+        .returning();
 
-    return mapOrganizationRow(updated[0]);
+      if (updated.length === 0) {
+        return null;
+      }
+
+      return mapOrganizationRow(updated[0]);
+    });
   } catch (error) {
+    if (error instanceof OrganizationDomainError || error instanceof ValidationError) {
+      throw error;
+    }
     throw new Error('Failed to update organization details.', { cause: error });
   }
 }

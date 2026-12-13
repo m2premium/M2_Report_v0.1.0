@@ -9,14 +9,19 @@ import { ModuleCard } from './client/components/ModuleCard.tsx';
 import { ErrorState, LoadingState } from './client/components/StateViews.tsx';
 import {
   canRoleAccessView,
+  getNavItemById,
   pathnameForView,
   viewFromPathname,
   type NavViewId,
 } from './client/config/navigation.ts';
 import {
+  M2GlobalThemeProvider,
+} from './client/context/M2GlobalThemeProvider.tsx';
+import {
   PlatformProvider,
   usePlatform,
 } from './client/context/PlatformContext.tsx';
+import { recordRecentModuleAccess } from './client/lib/recentModules.ts';
 import { OverviewView } from './client/views/OverviewView.tsx';
 
 const OrganizationsView = lazy(
@@ -70,49 +75,59 @@ const ReportingView = lazy(
 const SyncJobsView = lazy(
   () => import('./client/views/SyncJobsView.tsx'),
 );
+const AttendanceGpsView = lazy(
+  () => import('./client/views/AttendanceGpsView.tsx'),
+);
 const VerificationView = lazy(
   () => import('./client/views/VerificationView.tsx'),
 );
 const PersonnelCredentialsView = lazy(
   () => import('./client/views/PersonnelCredentialsView.tsx'),
 );
+const NotificationsView = lazy(
+  () => import('./client/views/NotificationsView.tsx'),
+);
+const SettingsView = lazy(
+  () => import('./client/views/SettingsView.tsx'),
+);
+const HelpSupportView = lazy(
+  () => import('./client/views/HelpSupportView.tsx'),
+);
+const M2SkinView = lazy(() => import('./client/views/M2SkinView.tsx'));
 
 const LANDING_PILLARS = [
   {
-    number: '01',
     title: 'Validation',
-    description: 'Check, correct, and verify records.',
+    description: 'Verify and fix records.',
     icon: ShieldCheck,
+    topBarClass: 'bg-[image:var(--m2-grad-surface)]',
     cardClass:
-      'bg-gradient-to-b from-amber-50/95 via-white to-white border-[5px] border-amber-500 shadow-[0_20px_45px_-8px_rgba(180,83,9,0.42)] hover:border-amber-600 hover:shadow-[0_24px_50px_-6px_rgba(180,83,9,0.52)]',
-    topBarClass: 'bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-600',
-    iconBoxClass: 'bg-amber-100 text-amber-700 border-[3px] border-amber-400 shadow-md shadow-amber-900/20',
-    numberClass: 'text-amber-700',
-    titleClass: 'text-amber-950',
+      'm2-blue-card border-[var(--m2-border-subtle)] hover:border-[var(--m2-border-strong)]',
+    iconClass:
+      'bg-[var(--m2-accent-soft)] border-[var(--m2-border-strong)] text-[var(--m2-text-accent)]',
+    arrowClass: 'text-[var(--m2-text-accent)]',
   },
   {
-    number: '02',
     title: 'Collect',
-    description: 'Capture and sync field data.',
+    description: 'Capture field data.',
     icon: ClipboardList,
+    topBarClass: 'bg-[image:var(--m2-grad-surface)]',
     cardClass:
-      'bg-gradient-to-b from-purple-50/95 via-white to-white border-[5px] border-purple-500 shadow-[0_20px_45px_-8px_rgba(107,33,168,0.42)] hover:border-purple-600 hover:shadow-[0_24px_50px_-6px_rgba(107,33,168,0.52)]',
-    topBarClass: 'bg-gradient-to-r from-purple-500 via-violet-500 to-purple-700',
-    iconBoxClass: 'bg-purple-100 text-purple-700 border-[3px] border-purple-400 shadow-md shadow-purple-900/20',
-    numberClass: 'text-purple-700',
-    titleClass: 'text-purple-950',
+      'm2-blue-card border-[var(--m2-border-subtle)] hover:border-[var(--m2-border-strong)]',
+    iconClass:
+      'bg-[var(--m2-accent-soft)] border-[var(--m2-border-strong)] text-[var(--m2-text-accent)]',
+    arrowClass: 'text-[var(--m2-text-accent)]',
   },
   {
-    number: '03',
     title: 'Report',
-    description: 'Review and export structured reports.',
+    description: 'Review and export reports.',
     icon: BarChart3,
+    topBarClass: 'bg-[image:var(--m2-grad-surface)]',
     cardClass:
-      'bg-gradient-to-b from-blue-50/95 via-white to-white border-[5px] border-blue-500 shadow-[0_20px_45px_-8px_rgba(29,78,216,0.42)] hover:border-blue-600 hover:shadow-[0_24px_50px_-6px_rgba(29,78,216,0.52)]',
-    topBarClass: 'bg-gradient-to-r from-blue-500 via-sky-500 to-blue-700',
-    iconBoxClass: 'bg-blue-100 text-blue-700 border-[3px] border-blue-400 shadow-md shadow-blue-900/20',
-    numberClass: 'text-blue-700',
-    titleClass: 'text-blue-950',
+      'm2-blue-card border-[var(--m2-border-subtle)] hover:border-[var(--m2-border-strong)]',
+    iconClass:
+      'bg-[var(--m2-accent-soft)] border-[var(--m2-border-strong)] text-[var(--m2-text-accent)]',
+    arrowClass: 'text-[var(--m2-text-accent)]',
   },
 ] as const;
 
@@ -120,27 +135,33 @@ function UnauthenticatedShell({
   onOpenLogin,
   onOpenSuperAdminLogin,
 }: {
-  onOpenLogin: () => void;
+  onOpenLogin: (initialScope?: 'team_admin' | 'user') => void;
   onOpenSuperAdminLogin: () => void;
 }) {
   const { sessionExpiredMessage } = usePlatform();
 
   return (
-    <div className="h-dvh overflow-y-auto bg-gradient-to-br from-slate-50 via-white to-blue-50/60 text-slate-900 flex flex-col">
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b-[3px] border-blue-500 shadow-[0_6px_20px_-4px_rgba(30,58,138,0.28)] px-4 sm:px-6 py-2.5">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-6">
+    <div className="m2-app-canvas h-dvh overflow-y-auto bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)] flex flex-col">
+      <header className="m2-gradient-header sticky top-0 z-30 border-b-[1.5px]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-6">
           <a
             href="#top"
-            className="m2-tactile-btn min-h-[40px] inline-flex items-center px-4 py-1.5 text-base font-extrabold tracking-tight text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="inline-flex items-center gap-2.5 text-base font-bold tracking-tight text-[var(--m2-navy-text)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)]"
           >
-            M2 Report
+            <span
+              data-header-badge="true"
+              className="w-7 h-7 rounded-lg border text-xs font-bold flex items-center justify-center shrink-0"
+            >
+              M2
+            </span>
+            <span>M2 Report</span>
           </a>
 
           <div className="shrink-0">
             <button
               type="button"
-              onClick={onOpenLogin}
-              className="m2-tactile-btn min-h-[40px] px-5 py-1.5 text-sm font-extrabold text-white bg-blue-700 hover:bg-blue-800 border-[3px] border-blue-950/60 rounded-lg shadow-[0_8px_20px_-4px_rgba(30,58,138,0.45)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+              onClick={() => onOpenLogin('user')}
+              className="m2-tactile-btn min-h-[40px] px-5 py-1.5 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0"
             >
               Sign In
             </button>
@@ -150,7 +171,7 @@ function UnauthenticatedShell({
 
       <main
         id="top"
-        className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-6 flex flex-col justify-center gap-4"
+        className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 flex flex-col justify-center gap-4"
       >
         <h1 className="sr-only">M2 Report</h1>
         {sessionExpiredMessage ? (
@@ -164,7 +185,7 @@ function UnauthenticatedShell({
 
         <section
           aria-label="Core capabilities"
-          className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-6"
+          className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5"
         >
           {LANDING_PILLARS.map((item) => {
             const Icon = item.icon;
@@ -172,34 +193,30 @@ function UnauthenticatedShell({
               <AnchoredTiltButton
                 key={item.title}
                 type="button"
-                onClick={onOpenLogin}
-                className={`group w-full text-left cursor-pointer rounded-2xl border overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${item.cardClass}`}
+                data-card-surface="true"
+                onClick={() =>
+                  onOpenLogin(item.title === 'Collect' ? 'team_admin' : 'user')
+                }
+                className={`group w-full text-left cursor-pointer rounded-2xl overflow-hidden bg-white border-[1.5px] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)] ${item.cardClass}`}
               >
-                <div className={`h-2 w-full ${item.topBarClass}`} />
-                <div className="p-4 sm:p-5 space-y-2.5 sm:space-y-3.5">
-                  <div className="flex items-center justify-between gap-4">
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${item.iconBoxClass}`}
-                    >
-                      <Icon className="w-5 h-5" aria-hidden="true" />
-                    </div>
-                    <span
-                      className={`text-sm font-mono font-semibold tabular-nums ${item.numberClass}`}
-                    >
-                      {item.number}
-                    </span>
+                <div className={`h-1.5 w-full ${item.topBarClass}`} aria-hidden="true" />
+                <div className="p-5 sm:p-6 space-y-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${item.iconClass}`}
+                  >
+                    <Icon className="w-5 h-5" aria-hidden="true" />
                   </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <h2 className={`text-xl sm:text-2xl font-bold tracking-tight ${item.titleClass}`}>
+                      <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
                         {item.title}
                       </h2>
                       <ArrowRight
-                        className={`w-5 h-5 shrink-0 transition-transform duration-200 group-hover:translate-x-1 ${item.numberClass}`}
+                        className={`w-4 h-4 shrink-0 transition-transform duration-200 group-hover:translate-x-1 ${item.arrowClass}`}
                         aria-hidden="true"
                       />
                     </div>
-                    <p className="text-xs sm:text-sm text-slate-700 leading-snug sm:leading-relaxed">
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                       {item.description}
                     </p>
                   </div>
@@ -210,12 +227,28 @@ function UnauthenticatedShell({
         </section>
       </main>
 
-      <footer className="border-t-[2px] border-slate-300 bg-white px-4 sm:px-6 py-2.5 text-xs text-slate-600">
-        <div className="max-w-5xl mx-auto flex items-center justify-between">
+      <footer className="border-t border-[var(--m2-border-subtle)] bg-white/95 px-4 sm:px-6 py-3.5 text-xs text-slate-600 shadow-[var(--m2-shadow-card)]">
+        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onOpenLogin('user')}
+              className="m2-tactile-btn min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              User Login
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenLogin('team_admin')}
+              className="m2-tactile-btn min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              Team Admin Login
+            </button>
+          </div>
           <button
             type="button"
             onClick={onOpenSuperAdminLogin}
-            className="m2-tactile-btn min-h-[40px] px-4 py-1.5 text-xs sm:text-sm font-bold text-blue-900 hover:text-blue-950 bg-blue-50 hover:bg-blue-100 border-[3px] border-blue-600 rounded-lg shadow-[0_8px_20px_-4px_rgba(29,78,216,0.38)] cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="m2-tactile-btn min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer whitespace-nowrap"
           >
             M2 Report Super Admin
           </button>
@@ -239,6 +272,7 @@ function AuthenticatedWorkspace({
     refreshSession,
     modules,
     effectiveRole,
+    activeOrganizationId,
   } = usePlatform();
 
   const [selectedModule, setSelectedModule] =
@@ -246,6 +280,14 @@ function AuthenticatedWorkspace({
 
   const handleNavigate = (view: NavViewId) => {
     setSelectedModule(null);
+    const navMeta = getNavItemById(view, effectiveRole);
+    recordRecentModuleAccess({
+      userId: principal?.userId,
+      organizationId: activeOrganizationId,
+      viewId: view,
+      label: navMeta.label,
+      description: navMeta.description,
+    });
     onSyncRoute(view);
   };
 
@@ -253,7 +295,7 @@ function AuthenticatedWorkspace({
     return (
       <div
         data-role-theme={effectiveRole}
-        className="min-h-screen bg-slate-50 flex items-center justify-center p-6"
+        className="min-h-screen bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)] flex items-center justify-center p-6"
       >
         <div className="max-w-md w-full">
           <LoadingState label="Verifying workspace session..." rows={2} />
@@ -266,7 +308,7 @@ function AuthenticatedWorkspace({
     return (
       <div
         data-role-theme={effectiveRole}
-        className="min-h-screen bg-slate-50 flex items-center justify-center p-6"
+        className="min-h-screen bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)] flex items-center justify-center p-6"
       >
         <div className="max-w-lg w-full">
           <ErrorState
@@ -283,13 +325,21 @@ function AuthenticatedWorkspace({
     return <ChangePasswordGate />;
   }
 
-  const isAuthorizedForView = canRoleAccessView(effectiveRole, requestedView);
   const isSuperAdmin = effectiveRole === 'super_admin';
   const visibleModulesList = isSuperAdmin
     ? modules
     : effectiveRole === 'org_admin'
       ? modules.filter((m) => m.id !== 'm2-core')
       : modules.filter((m) => m.id !== 'm2-core' && m.authorized !== false);
+
+  const authorizedModuleIds = new Set(visibleModulesList.map((m) => m.id));
+  const requestedNavItem = getNavItemById(requestedView, effectiveRole);
+  const isModuleAuthorized =
+    effectiveRole !== 'org_user' ||
+    !requestedNavItem.moduleId ||
+    authorizedModuleIds.has(requestedNavItem.moduleId);
+  const isAuthorizedForView =
+    canRoleAccessView(effectiveRole, requestedView) && isModuleAuthorized;
 
   return (
     <AppShell activeView={requestedView} onNavigate={handleNavigate}>
@@ -323,7 +373,11 @@ function AuthenticatedWorkspace({
                         ? () => handleNavigate('reports')
                         : selectedModule.id === 'm2-sync-jobs'
                           ? () => handleNavigate('sync_jobs')
-                          : undefined
+                          : selectedModule.id === 'm2-attendance-gps'
+                            ? () => handleNavigate('attendance_gps')
+                            : selectedModule.id === 'm2-skin'
+                              ? () => handleNavigate('skin')
+                              : undefined
             }
           />
         ) : requestedView === 'overview' ? (
@@ -339,6 +393,10 @@ function AuthenticatedWorkspace({
                 handleNavigate('reports');
               } else if (mod.id === 'm2-sync-jobs') {
                 handleNavigate('sync_jobs');
+              } else if (mod.id === 'm2-attendance-gps') {
+                handleNavigate('attendance_gps');
+              } else if (mod.id === 'm2-skin') {
+                handleNavigate('skin');
               } else {
                 setSelectedModule(mod);
               }
@@ -353,20 +411,19 @@ function AuthenticatedWorkspace({
           />
         ) : requestedView === 'modules' ? (
           <div className="space-y-6">
-            <div>
-              <h1 className="text-2xl font-bold text-slate-900">
+            <header className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
                 Modules
               </h1>
-              <p className="mt-1 text-sm text-slate-600">
+              <p className="mt-1 text-xs sm:text-sm">
                 Open a module workspace to begin work.
               </p>
-            </div>
+            </header>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {visibleModulesList.map((mod) => (
                 <ModuleCard
                   key={mod.id}
                   module={mod}
-                  showTechnicalDetails={isSuperAdmin}
                   onSelect={(m) => {
                     if (m.id === 'm2-validation') {
                       handleNavigate('validation');
@@ -378,6 +435,10 @@ function AuthenticatedWorkspace({
                       handleNavigate('reports');
                     } else if (m.id === 'm2-sync-jobs') {
                       handleNavigate('sync_jobs');
+                    } else if (m.id === 'm2-attendance-gps') {
+                      handleNavigate('attendance_gps');
+                    } else if (m.id === 'm2-skin') {
+                      handleNavigate('skin');
                     } else {
                       setSelectedModule(m);
                     }
@@ -428,6 +489,10 @@ function AuthenticatedWorkspace({
           <ReportingView />
         ) : requestedView === 'sync_jobs' ? (
           <SyncJobsView onNavigate={handleNavigate} />
+        ) : requestedView === 'attendance_gps' ? (
+          <AttendanceGpsView />
+        ) : requestedView === 'skin' ? (
+          <M2SkinView />
         ) : requestedView === 'users' ? (
           <UsersView />
         ) : requestedView === 'invites' ? (
@@ -444,6 +509,12 @@ function AuthenticatedWorkspace({
           <PersonnelCredentialsView />
         ) : requestedView === 'activity' ? (
           <PersonalActivityView />
+        ) : requestedView === 'notifications' ? (
+          <NotificationsView onNavigate={handleNavigate} />
+        ) : requestedView === 'settings' ? (
+          <SettingsView onNavigate={handleNavigate} />
+        ) : requestedView === 'help' ? (
+          <HelpSupportView onNavigate={handleNavigate} />
         ) : null}
       </Suspense>
     </AppShell>
@@ -471,6 +542,9 @@ function PlatformRouter() {
     }
     return null;
   });
+  const [initialOrgScope, setInitialOrgScope] = useState<'team_admin' | 'user'>(
+    'team_admin',
+  );
   const [requestedView, setRequestedView] = useState<NavViewId>(
     () => viewFromPathname(window.location.pathname) ?? 'overview',
   );
@@ -501,8 +575,20 @@ function PlatformRouter() {
   }, []);
 
   useEffect(() => {
-    if (!isAuthenticated && sessionExpiredMessage) {
-      setAuthPortal((prev) => prev ?? 'organization');
+    if (!isAuthenticated) {
+      if (sessionExpiredMessage) {
+        setAuthPortal((prev) => prev ?? 'organization');
+      }
+      const p = window.location.pathname.replace(/\/+$/, '') || '/';
+      if (
+        p === '/' ||
+        p === '/login' ||
+        p === '/super-admin-login' ||
+        p === '/activate' ||
+        p === '/reset-password'
+      ) {
+        setRequestedView('overview');
+      }
     }
   }, [isAuthenticated, sessionExpiredMessage]);
 
@@ -516,10 +602,11 @@ function PlatformRouter() {
         p === '/activate' ||
         p === '/reset-password'
       ) {
-        window.history.replaceState(null, '', pathnameForView(requestedView));
+        setRequestedView('overview');
+        window.history.replaceState(null, '', pathnameForView('overview'));
       }
     }
-  }, [isAuthenticated, requestedView]);
+  }, [isAuthenticated]);
 
   const navigateToView = (view: NavViewId) => {
     setRequestedView(view);
@@ -531,7 +618,7 @@ function PlatformRouter() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)] flex items-center justify-center p-6">
         <div className="max-w-md w-full">
           <LoadingState label="Initializing M2 Report..." rows={2} />
         </div>
@@ -544,6 +631,7 @@ function PlatformRouter() {
       return (
         <LoginView
           portal={authPortal ?? 'organization'}
+          initialAccessScope={initialOrgScope}
           onCancel={() => {
             setAuthPortal(null);
             if (window.location.pathname !== '/') {
@@ -555,7 +643,8 @@ function PlatformRouter() {
     }
     return (
       <UnauthenticatedShell
-        onOpenLogin={() => {
+        onOpenLogin={(scope = 'user') => {
+          setInitialOrgScope(scope);
           setAuthPortal('organization');
           window.history.pushState(null, '', '/login');
         }}
@@ -578,7 +667,9 @@ function PlatformRouter() {
 export default function App() {
   return (
     <PlatformProvider>
-      <PlatformRouter />
+      <M2GlobalThemeProvider>
+        <PlatformRouter />
+      </M2GlobalThemeProvider>
     </PlatformProvider>
   );
 }

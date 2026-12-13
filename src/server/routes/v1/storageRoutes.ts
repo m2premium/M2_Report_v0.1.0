@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
 import { z } from 'zod';
+import { recordOrganizationAuditEvent } from '../../../db/organizationRepository.ts';
 import {
   listExportJobsPaginated,
   listStoredFilesPaginated,
@@ -25,6 +26,7 @@ import {
   requirePermission,
   resolveTenantContext,
 } from '../../middleware/auth.ts';
+import { extractTrustedClientIp } from '../../services/securityUtils.ts';
 import {
   createExpiringShareLink,
   finalizeChunkedUpload,
@@ -93,6 +95,7 @@ const CreateExportSchema = z.object({
     'm2-collect',
     'm2-analysis',
     'm2-reporting',
+    'm2-attendance-gps',
   ]),
   resourceType: z.enum([
     'approved_submissions',
@@ -104,6 +107,7 @@ const CreateExportSchema = z.object({
     'analysis_summaries',
     'analysis_pivot_report',
     'unified_report',
+    'attendance_report',
   ]),
   format: z.enum(['xlsx', 'csv', 'pdf']),
   title: z.string().trim().min(3).max(140),
@@ -147,16 +151,7 @@ const UpdateStoragePolicySchema = z.object({
   exportRetentionHours: z.coerce.number().int().min(1).max(8760).optional(),
 });
 
-function extractClientIp(req: {
-  ip?: string;
-  headers: Record<string, unknown>;
-}): string | null {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip ?? null;
-}
+const extractClientIp = extractTrustedClientIp;
 
 export interface StorageRouterOptions {
   uploadLimiter?: SlidingWindowRateLimiter;
@@ -885,6 +880,15 @@ export function createStorageAndExportRouter(
           throw new RateLimitError(rateCheck.retryAfterSeconds);
         }
 
+        const normalizedFilters =
+          parsed.data.sourceModuleId === 'm2-attendance-gps'
+            ? {
+                ...(parsed.data.filters ?? {}),
+                actorUserId: Number(principal.userId),
+                actorRole: tenant.effectiveRole,
+              }
+            : parsed.data.filters;
+
         const job = await requestBackgroundExport({
           organizationId: orgId,
           requestedByUserId: Number(principal.userId),
@@ -893,7 +897,7 @@ export function createStorageAndExportRouter(
           resourceType: parsed.data.resourceType as ExportResourceType,
           format: parsed.data.format,
           title: parsed.data.title,
-          filters: parsed.data.filters,
+          filters: normalizedFilters,
           formattingOptions: parsed.data.formattingOptions,
           requestId: req.requestId,
         });
@@ -902,6 +906,24 @@ export function createStorageAndExportRouter(
         setImmediate(() => {
           processExportQueueBatch().catch(() => undefined);
         });
+
+        if (parsed.data.sourceModuleId === 'm2-attendance-gps') {
+          await recordOrganizationAuditEvent({
+            organizationId: orgId,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            action: 'attendance.exported',
+            result: 'success',
+            targetType: 'export_job',
+            targetId: String(job.id),
+            details: {
+              exportCode: job.exportCode,
+              format: job.format,
+              title: job.title,
+            },
+            requestId: req.requestId,
+          }).catch(() => undefined);
+        }
 
         return sendSuccess(req, res, job, 202);
       } catch (err) {

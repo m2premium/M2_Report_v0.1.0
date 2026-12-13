@@ -6,18 +6,16 @@ function formatStatusLabel(status: ModuleDefinition['status']): string {
     return 'Active';
   }
   if (status === 'foundation_ready') {
-    return 'Foundation Ready';
+    return 'Preparing';
   }
   return 'Disabled';
 }
 
 export function ModuleCard({
   module,
-  showTechnicalDetails = false,
   onSelect,
 }: {
   module: ModuleDefinition;
-  showTechnicalDetails?: boolean;
   onSelect?: (module: ModuleDefinition) => void;
 }) {
   const isOperational = module.status === 'operational';
@@ -46,31 +44,15 @@ export function ModuleCard({
         <p className="mt-2 text-sm text-slate-600 leading-relaxed">
           {module.description}
         </p>
-
-        {showTechnicalDetails ? (
-          <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
-            <span>v{module.version}</span>
-            <span aria-hidden="true">·</span>
-            <span>{module.apiNamespace}</span>
-            <span aria-hidden="true">·</span>
-            <span>{module.lifecycleState}</span>
-          </div>
-        ) : null}
       </div>
 
       {onSelect ? (
         <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
-          {showTechnicalDetails ? (
-            <span className="text-xs text-slate-500">
-              {module.supportedPlatforms.length} supported platforms
-            </span>
-          ) : (
-            <span className="text-xs text-slate-500">Ready</span>
-          )}
+          <span className="text-xs text-slate-500">Ready</span>
           <button
             type="button"
             onClick={() => onSelect(module)}
-            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-blue-800 hover:text-blue-900 hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+            className="min-h-[44px] sm:min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <span>Open</span>
             <ArrowRight className="w-4 h-4" aria-hidden="true" />

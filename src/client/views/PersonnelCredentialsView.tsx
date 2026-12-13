@@ -529,18 +529,21 @@ export default function PersonnelCredentialsView() {
 
   return (
     <div className="space-y-6">
-      {/* Blue Professional Personnel Credentials Header */}
-      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6">
+      {/* Global Blue-to-White Gradient Personnel Credentials Header */}
+      <header className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
-            <div className="w-12 h-12 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-              <FileBadge2 className="w-6 h-6 text-white" aria-hidden="true" />
+            <div
+              data-header-badge="true"
+              className="w-12 h-12 rounded-xl bg-[#0F58A8] border border-[#0A3E78] text-white flex items-center justify-center shrink-0 shadow-xs"
+            >
+              <FileBadge2 className="w-6 h-6" aria-hidden="true" />
             </div>
             <div>
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
                 Personnel Credentials
               </h1>
-              <p className="mt-1 text-xs sm:text-sm text-blue-100">
+              <p className="mt-1 text-xs sm:text-sm">
                 Authoritative identity registry, profile modification, encrypted
                 bank details, and security controls.
               </p>
@@ -548,11 +551,14 @@ export default function PersonnelCredentialsView() {
           </div>
 
           {profile ? (
-            <div className="bg-blue-800/75 border border-blue-400/40 rounded-xl px-4 py-2.5 text-xs space-y-0.5 shrink-0">
-              <p className="text-blue-200 uppercase tracking-wider text-[11px] font-semibold">
+            <div
+              data-header-uid-card="true"
+              className="bg-white/95 border-[1.5px] border-[#1677D2] rounded-xl px-4 py-2.5 text-xs space-y-0.5 shrink-0 shadow-[0_4px_12px_-4px_rgba(22,119,210,0.28)]"
+            >
+              <p className="text-[#0E335E] uppercase tracking-wider text-[11px] font-semibold">
                 Assigned Personnel UID
               </p>
-              <p className="font-mono text-base font-bold text-white tabular-nums">
+              <p className="font-mono text-base font-bold text-[#03152B] tabular-nums">
                 {profile.assignedUid ?? 'Unassigned'}
               </p>
             </div>
@@ -833,14 +839,14 @@ export default function PersonnelCredentialsView() {
           {activeTab === 'registry' ? (
             <section
               aria-label="Profile Registry"
-              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5"
+              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 overflow-hidden"
             >
-              <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div className="m2-gradient-section-header -mx-5 -mt-5 sm:-mx-6 sm:-mt-6 px-5 py-4 sm:px-6 flex items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-base font-semibold text-slate-900">
+                  <h3 className="text-base font-bold">
                     Section A — Profile Registry
                   </h3>
-                  <p className="text-xs text-slate-600">
+                  <p className="text-xs opacity-90">
                     Read-only authoritative personnel record tied to your assigned UID.
                   </p>
                 </div>
@@ -848,7 +854,7 @@ export default function PersonnelCredentialsView() {
                   <button
                     type="button"
                     onClick={() => setActiveTab('modification')}
-                    className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap"
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap"
                   >
                     Edit Profile
                   </button>
@@ -1004,13 +1010,13 @@ export default function PersonnelCredentialsView() {
           {activeTab === 'modification' ? (
             <section
               aria-label="Profile Modification"
-              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5"
+              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 overflow-hidden"
             >
-              <div className="border-b border-slate-200 pb-3">
-                <h3 className="text-base font-semibold text-slate-900">
+              <div className="m2-gradient-section-header -mx-5 -mt-5 sm:-mx-6 sm:-mt-6 px-5 py-4 sm:px-6">
+                <h3 className="text-base font-bold">
                   Section B — Profile Modification
                 </h3>
-                <p className="text-xs text-slate-600">
+                <p className="text-xs opacity-90">
                   Update permitted personnel fields and profile photo. Assigned UID,
                   organization scope, and role remain strictly locked.
                 </p>
@@ -1270,20 +1276,23 @@ export default function PersonnelCredentialsView() {
           {activeTab === 'financial' ? (
             <section
               aria-label="Financial and Bank Details"
-              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-6"
+              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-6 overflow-hidden"
             >
-              <div className="border-b border-slate-200 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="m2-gradient-section-header -mx-5 -mt-5 sm:-mx-6 sm:-mt-6 px-5 py-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-semibold text-slate-900">
+                  <h3 className="text-base font-bold">
                     Section C — Financial / Bank Details
                   </h3>
-                  <p className="text-xs text-slate-600">
+                  <p className="text-xs opacity-90">
                     Bank account numbers are encrypted at rest with AES-256-GCM and
                     masked by default. Reveal actions are logged in the audit trail.
                   </p>
                 </div>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-blue-50 text-blue-900 border border-blue-200 rounded-lg shrink-0">
-                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span
+                  data-badge="true"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-white/95 text-[#03152B] border border-[#1677D2] rounded-lg shrink-0"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#1677D2]" aria-hidden="true" />
                   <span>Encrypted at Rest</span>
                 </span>
               </div>
@@ -1467,13 +1476,13 @@ export default function PersonnelCredentialsView() {
           {activeTab === 'security' ? (
             <section
               aria-label="Security and Password Reset"
-              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-6"
+              className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-6 overflow-hidden"
             >
-              <div className="border-b border-slate-200 pb-3">
-                <h3 className="text-base font-semibold text-slate-900">
+              <div className="m2-gradient-section-header -mx-5 -mt-5 sm:-mx-6 sm:-mt-6 px-5 py-4 sm:px-6">
+                <h3 className="text-base font-bold">
                   Section D — Security (Reset)
                 </h3>
-                <p className="text-xs text-slate-600">
+                <p className="text-xs opacity-90">
                   Change your password, request an M2 password reset link, and review
                   active sessions and personal security activity.
                 </p>

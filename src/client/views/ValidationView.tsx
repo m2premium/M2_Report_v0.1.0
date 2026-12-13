@@ -644,10 +644,10 @@ export default function ValidationView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">M2 Validation</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">M2 Validation</h1>
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Upload Excel workbooks, verify account records, fix errors, and
             submit approved reports.
           </p>
@@ -1344,21 +1344,22 @@ export default function ValidationView() {
       {/* Edit Record Modal / Drawer */}
       {editRecord ? (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">
+          <div className="m2-blue-card bg-white rounded-xl border-[1.5px] max-w-lg w-full overflow-hidden shadow-xl">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between">
+              <h2 className="text-base font-bold">
                 Edit Row #{editRecord.rowNumber}
               </h2>
               <button
                 type="button"
                 onClick={() => setEditRecord(null)}
-                className="p-1 text-slate-500 hover:text-slate-800"
+                aria-label="Close edit dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveRecordEdit} className="space-y-4">
+            <form onSubmit={handleSaveRecordEdit} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   New Account Number (Leave blank to keep{' '}
@@ -1479,9 +1480,9 @@ export default function ValidationView() {
       {/* History Drawer */}
       {detailBundle || loadingDetail ? (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full p-6 space-y-4 max-h-[85vh] overflow-y-auto shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">
+          <div className="m2-blue-card bg-white rounded-xl border-[1.5px] max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between shrink-0">
+              <h2 className="text-base font-bold">
                 {detailBundle
                   ? `Row #${detailBundle.record.rowNumber} History`
                   : 'Loading History...'}
@@ -1489,12 +1490,14 @@ export default function ValidationView() {
               <button
                 type="button"
                 onClick={() => setDetailBundle(null)}
-                className="p-1 text-slate-500 hover:text-slate-800"
+                aria-label="Close history dialog"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
+            <div className="p-6 overflow-y-auto space-y-4">
             {detailBundle ? (
               <div className="space-y-5 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
@@ -1583,6 +1586,7 @@ export default function ValidationView() {
             ) : (
               <LoadingState label="Fetching history..." rows={3} />
             )}
+            </div>
           </div>
         </div>
       ) : null}

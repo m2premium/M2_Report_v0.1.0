@@ -189,10 +189,10 @@ export default function SubmissionQueueView() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Review</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Review</h1>
+          <p className="mt-1 text-xs sm:text-sm text-blue-100">
             Review, approve, or reject submitted work for{' '}
             {data?.organizationName ?? 'your organization'}.
           </p>
@@ -200,7 +200,7 @@ export default function SubmissionQueueView() {
         <button
           type="button"
           onClick={() => void loadQueue()}
-          className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg self-start sm:self-auto"
+          className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 text-sm font-medium rounded-lg self-start sm:self-auto shrink-0"
         >
           <RefreshCw className="w-4 h-4" aria-hidden="true" />
           Refresh
@@ -344,9 +344,6 @@ export default function SubmissionQueueView() {
                         className={`inline-flex items-center px-2 py-0.5 text-xs font-medium border rounded-md ${getStatusBadgeStyle(item.status)}`}
                       >
                         {formatStatusLabel(item.status)}
-                      </span>
-                      <span className="text-xs font-medium text-slate-500 tabular-nums">
-                        v{item.currentVersion}
                       </span>
                     </div>
 
