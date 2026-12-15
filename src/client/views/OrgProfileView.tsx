@@ -109,7 +109,6 @@ export default function OrgProfileView() {
     try {
       await apiClient.patch<Organization>('/org/profile', {
         name: name.trim(),
-        contactEmail: contactEmail.trim() || null,
         contactPhone: contactPhone.trim() || null,
         country: country.trim() || null,
         address: address.trim() || null,
@@ -178,6 +177,7 @@ export default function OrgProfileView() {
       <header className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <p className="text-xs font-mono font-semibold text-[#0E335E]">
+            {org.orgUid ? `${org.orgUid} · ` : ''}
             {org.code}
           </p>
           <h1 className="mt-1 text-xl sm:text-2xl font-bold tracking-tight">{org.name}</h1>
@@ -209,11 +209,35 @@ export default function OrgProfileView() {
         </div>
       ) : null}
 
-      <section className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Organization Code</p>
+          <p className="text-xs font-medium text-slate-500">Organization UID</p>
           <p className="mt-1.5 font-mono text-base font-semibold text-slate-900">
-            {org.code}
+            {org.orgUid ?? org.code}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            {org.firstLoginCompletedAt
+              ? 'Verified · Permanent UID-only login'
+              : 'Permanent login UID (first login via Org Email)'}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Assigned Work LGA</p>
+          <p className="mt-1.5 text-sm font-semibold text-slate-900 truncate">
+            {org.assignedWorkLgaName
+              ? `${org.assignedWorkLgaName}${org.assignedWorkStateName ? `, ${org.assignedWorkStateName}` : ''}`
+              : 'Not Assigned'}
+          </p>
+          <p
+            className={`mt-0.5 text-[11px] font-medium ${
+              org.geofenceConfigured ? 'text-emerald-700' : 'text-amber-700'
+            }`}
+          >
+            {org.assignedWorkLgaCode
+              ? org.geofenceConfigured
+                ? 'Geofence Polygon Ready'
+                : 'Boundary Not Imported'
+              : 'No Work LGA selected'}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -221,11 +245,8 @@ export default function OrgProfileView() {
           <p className="mt-1.5 font-mono tabular-nums text-base font-semibold text-slate-900">
             {dashboard.userCount}
           </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Organization Admin</p>
-          <p className="mt-1.5 text-sm font-semibold text-slate-900 truncate">
-            {dashboard.primaryAdmin?.email ?? 'Unassigned'}
+          <p className="mt-0.5 text-[11px] text-slate-500 truncate">
+            Admin: {dashboard.primaryAdmin?.email ?? 'Unassigned'}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -242,7 +263,7 @@ export default function OrgProfileView() {
             Permitted Organization Profile
           </h2>
           <p className="mt-1 text-xs text-slate-500">
-            Platform governance fields (code, status, and subscription reference) are controlled by Super Admins.
+            Organization UID, login identity email, Work LGA geofence, lifecycle status, and subscription references are governed by Super Admins.
           </p>
 
           <form
@@ -274,16 +295,19 @@ export default function OrgProfileView() {
                   htmlFor="org-profile-email"
                   className="block text-sm font-medium text-slate-700 mb-1"
                 >
-                  Contact email
+                  Organization login email (immutable)
                 </label>
                 <input
                   id="org-profile-email"
                   type="email"
-                  disabled={isReadOnlyLifecycle}
+                  readOnly
+                  disabled
                   value={contactEmail}
-                  onChange={(e) => setContactEmail(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-600 bg-slate-50 border border-slate-300 rounded-lg cursor-not-allowed"
                 />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Retained as registered contact and first-login identity. Subsequent admin logins use Organization UID + password.
+                </p>
               </div>
 
               <div>

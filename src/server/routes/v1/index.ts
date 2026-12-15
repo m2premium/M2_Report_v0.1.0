@@ -12,8 +12,12 @@ import {
   ALLOWED_STATUS_TRANSITIONS,
   OrganizationDomainError,
   assignOrganizationMemberRole,
+  correctOrganizationEmailIdentity,
+  deleteOrArchiveOrganization,
   getOrganizationDashboardData,
+  getOrganizationDeleteImpact,
   getOrganizationProfileById,
+  listEligibleAdminCandidates,
   listOrganizationAuditEventsPaginated,
   listOrganizationMembersPaginated,
   listOrganizationsAdvancedPaginated,
@@ -22,6 +26,7 @@ import {
   transitionOrganizationStatus,
   updateOrganizationDetails,
   updateOrganizationSettings,
+  updateOrganizationWorkLga,
 } from '../../../db/organizationRepository.ts';
 import {
   getUserMemberships,
@@ -43,6 +48,7 @@ import {
   changePasswordForAuthenticatedUser,
   claimInitialSuperAdmin,
   confirmPasswordReset,
+  dismissOptionalPasswordChangePrompt,
   getBootstrapStatus,
   loginWithPassword,
   logoutCurrentSession,
@@ -67,6 +73,7 @@ import {
   auditLogger,
   authorizationService,
 } from '../../services/platformServices.ts';
+import { listNigeriaLgaDirectory } from '../../services/geofenceService.ts';
 import { checkDatabaseHealth } from '../../services/monitoringEngine.ts';
 import {
   buildActivationUrl,
@@ -106,6 +113,7 @@ const LoginSchema = z
     email: z.string().trim().min(2).max(120).optional(),
     password: z.string().min(1, 'Password is required.').max(128),
     accessScope: z.enum(['super_admin', 'team_admin', 'user']).optional(),
+    loginStage: z.enum(['first_login', 'regular']).optional(),
   })
   .refine((val) => Boolean(val.identifier || val.loginId || val.email), {
     message: 'Please provide your Login ID and password.',
@@ -180,6 +188,8 @@ const OrganizationsFilterQuerySchema = PaginationQuerySchema.extend({
   status: OrganizationStatusEnum.optional(),
   organizationType: OrganizationTypeEnum.optional(),
   country: z.string().trim().max(80).optional(),
+  stateName: z.string().trim().max(80).optional(),
+  assignedWorkLgaCode: z.string().trim().max(24).optional(),
 });
 
 const CreateOrganizationSchema = z.object({
@@ -224,6 +234,10 @@ const CreateOrganizationSchema = z.object({
   contactPhone: z.string().trim().max(40).optional().nullable(),
   address: z.string().trim().max(240).optional().nullable(),
   country: z.string().trim().max(80).optional().nullable(),
+  stateName: z.string().trim().max(80).optional().nullable(),
+  lgaName: z.string().trim().max(80).optional().nullable(),
+  assignedWorkLgaCode: z.string().trim().max(64).optional().nullable(),
+  requireBoundaryConfigured: z.boolean().optional(),
   organizationType: OrganizationTypeEnum.default('enterprise'),
   initialStatus: z.enum(['PENDING', 'ACTIVE']).default('ACTIVE'),
   subscriptionReference: z.string().trim().max(64).optional().nullable(),
@@ -250,6 +264,7 @@ const CreateOrganizationSchema = z.object({
     .optional()
     .nullable(),
   issueTemporaryPassword: z.boolean().optional(),
+  optionalInitialPasswordChange: z.boolean().optional(),
   sendActivationInvite: z.boolean().optional(),
 });
 
@@ -260,6 +275,8 @@ const UpdateOrganizationDetailsSchema = z
     contactPhone: z.string().trim().max(40).optional().nullable(),
     address: z.string().trim().max(240).optional().nullable(),
     country: z.string().trim().max(80).optional().nullable(),
+    stateName: z.string().trim().max(80).optional().nullable(),
+    lgaName: z.string().trim().max(80).optional().nullable(),
     organizationType: OrganizationTypeEnum.optional(),
     subscriptionReference: z.string().trim().max(64).optional().nullable(),
     orgPrefix: z
@@ -273,6 +290,30 @@ const UpdateOrganizationDetailsSchema = z
       .optional(),
   })
   .strict();
+
+const UpdateOrganizationWorkLgaSchema = z.object({
+  assignedWorkLgaCode: z
+    .string()
+    .trim()
+    .min(2, 'Please select a valid Work LGA from the Nigerian LGA registry.')
+    .max(64),
+  requireBoundaryConfigured: z.boolean().optional(),
+});
+
+const EmailCorrectionSchema = z.object({
+  newEmail: z.string().trim().email('Please enter a valid email address.'),
+  syncPrimaryAdminEmail: z.boolean().default(true),
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Provide a brief reason for auditing this email correction.')
+    .max(240),
+});
+
+const DeleteOrganizationSchema = z.object({
+  mode: z.enum(['delete', 'archive']).default('delete'),
+  reason: z.string().trim().max(240).optional(),
+});
 
 const TransitionOrganizationStatusSchema = z.object({
   status: OrganizationStatusEnum,
@@ -313,14 +354,18 @@ function mapOrganizationDomainError(err: unknown): never {
       err.reason === 'DUPLICATE_CODE' ||
       err.reason === 'DUPLICATE_SLUG' ||
       err.reason === 'DUPLICATE_PREFIX' ||
-      err.reason === 'DUPLICATE_INITIAL_ADMIN_LOGIN'
+      err.reason === 'DUPLICATE_CONTACT_EMAIL' ||
+      err.reason === 'DUPLICATE_INITIAL_ADMIN_LOGIN' ||
+      err.reason === 'DELETE_BLOCKED' ||
+      err.reason === 'INVALID_STATUS_TRANSITION'
     ) {
       throw new ConflictError(err.message);
     }
-    if (err.reason === 'INVALID_STATUS_TRANSITION') {
-      throw new ConflictError(err.message);
-    }
-    if (err.reason === 'ORG_NOT_FOUND' || err.reason === 'TARGET_USER_NOT_FOUND') {
+    if (
+      err.reason === 'ORG_NOT_FOUND' ||
+      err.reason === 'ORG_DELETED' ||
+      err.reason === 'TARGET_USER_NOT_FOUND'
+    ) {
       throw new NotFoundError(err.message);
     }
     throw new ValidationError(err.message);
@@ -472,6 +517,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         email: parsed.data.email,
         password: parsed.data.password,
         accessScope: parsed.data.accessScope,
+        loginStage: parsed.data.loginStage,
         ipAddress: clientIp,
         userAgent: req.header('user-agent') ?? null,
         requestId: req.requestId,
@@ -602,6 +648,22 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
       next(err);
     }
   });
+
+  router.post(
+    '/auth/first-login/continue',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        const result = await dismissOptionalPasswordChangePrompt({
+          principal: req.principal!,
+          requestId: req.requestId,
+        });
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.get('/auth/session', requireAuth, async (req, res, next) => {
     try {
@@ -788,6 +850,38 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     },
   );
 
+  router.get(
+    '/admin/users/eligible',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+        const orgIdRaw =
+          typeof req.query.organizationId === 'string'
+            ? Number(req.query.organizationId)
+            : undefined;
+        const organizationId =
+          orgIdRaw && Number.isInteger(orgIdRaw) && orgIdRaw > 0
+            ? orgIdRaw
+            : undefined;
+        const limitRaw =
+          typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+        const limit =
+          Number.isInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 50) : 20;
+
+        const items = await listEligibleAdminCandidates({
+          search: q,
+          organizationId,
+          limit,
+        });
+        return sendSuccess(req, res, { items });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   // --- Module 001: Protected Organization & User Scoped Routes ---
 
   router.get(
@@ -945,6 +1039,8 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         status: parsedQuery.data.status,
         organizationType: parsedQuery.data.organizationType,
         country: parsedQuery.data.country,
+        stateName: parsedQuery.data.stateName,
+        assignedWorkLgaCode: parsedQuery.data.assignedWorkLgaCode,
       });
 
       return sendSuccess(req, res, result);
@@ -990,6 +1086,10 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
             contactPhone: parsed.data.contactPhone ?? null,
             address: parsed.data.address ?? null,
             country: parsed.data.country ?? null,
+            stateName: parsed.data.stateName ?? null,
+            lgaName: parsed.data.lgaName ?? null,
+            assignedWorkLgaCode: parsed.data.assignedWorkLgaCode ?? null,
+            requireBoundaryConfigured: parsed.data.requireBoundaryConfigured,
             organizationType: parsed.data.organizationType,
             initialStatus: parsed.data.initialStatus,
             subscriptionReference: parsed.data.subscriptionReference ?? null,
@@ -1000,6 +1100,8 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
             initialAdminLoginId: parsed.data.initialAdminLoginId ?? null,
             initialAdminPassword: parsed.data.initialAdminPassword ?? null,
             issueTemporaryPassword: parsed.data.issueTemporaryPassword,
+            optionalInitialPasswordChange:
+              parsed.data.optionalInitialPasswordChange,
             sendActivationInvite: parsed.data.sendActivationInvite,
             actorUserId: Number(principal.userId),
           });
@@ -1021,10 +1123,51 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
             orgUid: registered.organization.orgUid ?? null,
             slug: registered.organization.slug,
             status: registered.organization.status,
+            assignedWorkLgaCode:
+              registered.organization.assignedWorkLgaCode ?? null,
+            geofenceConfigured: registered.organization.geofenceConfigured ?? false,
             initialAdminUserId: registered.primaryAdmin.userId,
           },
           requestId: req.requestId,
         }).catch(() => undefined);
+
+        if (registered.organization.orgUid) {
+          await recordOrganizationAuditEvent({
+            organizationId: Number(registered.organization.id),
+            actorUserId: Number(principal.userId),
+            actorRole: principal.platformRole,
+            action: 'organization.uid_generated',
+            result: 'success',
+            targetType: 'organization',
+            targetId: registered.organization.id,
+            details: {
+              orgUid: registered.organization.orgUid,
+              orgPrefix: registered.organization.orgPrefix ?? null,
+            },
+            requestId: req.requestId,
+          }).catch(() => undefined);
+        }
+
+        if (registered.organization.assignedWorkLgaCode) {
+          await recordOrganizationAuditEvent({
+            organizationId: Number(registered.organization.id),
+            actorUserId: Number(principal.userId),
+            actorRole: principal.platformRole,
+            action: 'attendance.work_lga_assigned',
+            result: 'success',
+            targetType: 'organization',
+            targetId: registered.organization.id,
+            details: {
+              assignedWorkLgaCode: registered.organization.assignedWorkLgaCode,
+              assignedWorkStateName:
+                registered.organization.assignedWorkStateName ?? null,
+              assignedWorkLgaName:
+                registered.organization.assignedWorkLgaName ?? null,
+              geofenceConfigured: registered.workLgaGeofenceConfigured,
+            },
+            requestId: req.requestId,
+          }).catch(() => undefined);
+        }
 
         await recordOrganizationAuditEvent({
           organizationId: Number(registered.organization.id),
@@ -1112,6 +1255,33 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
   );
 
   router.get(
+    '/organizations/work-lga-directory',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const stateName =
+          typeof req.query.stateName === 'string'
+            ? req.query.stateName.trim()
+            : undefined;
+        const search =
+          typeof req.query.search === 'string'
+            ? req.query.search.trim()
+            : undefined;
+        const configuredOnly = req.query.configuredOnly === 'true';
+        const directory = await listNigeriaLgaDirectory({
+          stateName,
+          search,
+          configuredOnly,
+        });
+        return sendSuccess(req, res, directory);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
     '/organizations/:organizationId',
     requireAuth,
     resolveTenantContext({ required: true }),
@@ -1141,19 +1311,30 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         const bodyObj =
           req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
 
+        if ('orgUid' in bodyObj) {
+          throw new ValidationError(
+            'Organization UID is permanent and cannot be modified.',
+          );
+        }
+
         if (
           principal.platformRole !== 'super_admin' &&
           ('status' in bodyObj ||
             'code' in bodyObj ||
             'slug' in bodyObj ||
             'orgPrefix' in bodyObj ||
+            'contactEmail' in bodyObj ||
+            'assignedWorkLgaCode' in bodyObj ||
+            'assignedWorkStateName' in bodyObj ||
+            'assignedWorkLgaName' in bodyObj ||
+            'geofenceConfigured' in bodyObj ||
             'subscriptionTier' in bodyObj ||
             'subscriptionStatus' in bodyObj ||
             'seatLimit' in bodyObj ||
             'subscriptionReference' in bodyObj)
         ) {
           throw new AuthorizationError(
-            'Only Super Admins can modify organization UID prefixes, codes, lifecycle status, or subscription references.',
+            'Only Super Admins can modify organization UID, login email, Work LGA geofence, lifecycle status, or subscription references.',
           );
         }
 
@@ -1174,10 +1355,15 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           updated = await updateOrganizationDetails({
             organizationId: orgId,
             name: parsed.data.name,
-            contactEmail: parsed.data.contactEmail,
+            contactEmail:
+              principal.platformRole === 'super_admin'
+                ? parsed.data.contactEmail
+                : undefined,
             contactPhone: parsed.data.contactPhone,
             address: parsed.data.address,
             country: parsed.data.country,
+            stateName: parsed.data.stateName,
+            lgaName: parsed.data.lgaName,
             organizationType: parsed.data.organizationType,
             subscriptionReference:
               principal.platformRole === 'super_admin'
@@ -1211,6 +1397,240 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         }).catch(() => undefined);
 
         return sendSuccess(req, res, updated);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/organizations/:organizationId/work-lga',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const orgIdNum = Number(req.params.organizationId);
+        if (!Number.isInteger(orgIdNum) || orgIdNum <= 0) {
+          throw new ValidationError('Invalid organization identifier.');
+        }
+
+        const parsed = UpdateOrganizationWorkLgaSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Valid Nigerian Work LGA selection is required.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let result;
+        try {
+          result = await updateOrganizationWorkLga({
+            organizationId: orgIdNum,
+            assignedWorkLgaCode: parsed.data.assignedWorkLgaCode,
+            requireBoundaryConfigured: parsed.data.requireBoundaryConfigured,
+            actorUserId: Number(principal.userId),
+          });
+        } catch (domainErr) {
+          mapOrganizationDomainError(domainErr);
+        }
+
+        await recordOrganizationAuditEvent({
+          organizationId: orgIdNum,
+          actorUserId: Number(principal.userId),
+          actorRole: principal.platformRole,
+          action: 'organization.work_lga_updated',
+          result: 'success',
+          targetType: 'organization',
+          targetId: String(orgIdNum),
+          details: {
+            previousWorkLgaCode: result.previousWorkLgaCode,
+            assignedWorkLgaCode: result.organization.assignedWorkLgaCode ?? null,
+            assignedWorkStateName:
+              result.organization.assignedWorkStateName ?? null,
+            assignedWorkLgaName:
+              result.organization.assignedWorkLgaName ?? null,
+            geofenceConfigured: result.geofenceConfigured,
+          },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+
+        await recordOrganizationAuditEvent({
+          organizationId: orgIdNum,
+          actorUserId: Number(principal.userId),
+          actorRole: principal.platformRole,
+          action: 'attendance.work_lga_assigned',
+          result: 'success',
+          targetType: 'organization',
+          targetId: String(orgIdNum),
+          details: {
+            assignedWorkLgaCode: result.organization.assignedWorkLgaCode ?? null,
+            geofenceConfigured: result.geofenceConfigured,
+          },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/organizations/:organizationId/email-correction',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const orgIdNum = Number(req.params.organizationId);
+        if (!Number.isInteger(orgIdNum) || orgIdNum <= 0) {
+          throw new ValidationError('Invalid organization identifier.');
+        }
+
+        const parsed = EmailCorrectionSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Valid correction email and audit reason are required.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let correction;
+        try {
+          correction = await correctOrganizationEmailIdentity({
+            organizationId: orgIdNum,
+            newEmail: parsed.data.newEmail,
+            syncPrimaryAdminEmail: parsed.data.syncPrimaryAdminEmail,
+          });
+        } catch (domainErr) {
+          mapOrganizationDomainError(domainErr);
+        }
+
+        await recordOrganizationAuditEvent({
+          organizationId: orgIdNum,
+          actorUserId: Number(principal.userId),
+          actorRole: principal.platformRole,
+          action: 'organization.email_corrected',
+          result: 'success',
+          targetType: 'organization',
+          targetId: String(orgIdNum),
+          details: {
+            previousEmail: correction.previousEmail,
+            newEmail: correction.newEmail,
+            primaryAdminSynced: correction.primaryAdminSynced,
+            reason: parsed.data.reason,
+          },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+
+        return sendSuccess(req, res, correction);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/organizations/:organizationId/delete-impact',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const orgIdNum = Number(req.params.organizationId);
+        if (!Number.isInteger(orgIdNum) || orgIdNum <= 0) {
+          throw new ValidationError('Invalid organization identifier.');
+        }
+
+        const impact = await getOrganizationDeleteImpact(orgIdNum);
+        if (!impact) {
+          throw new NotFoundError('Organization workspace was not found.');
+        }
+
+        return sendSuccess(req, res, impact);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    '/organizations/:organizationId',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const orgIdNum = Number(req.params.organizationId);
+        if (!Number.isInteger(orgIdNum) || orgIdNum <= 0) {
+          throw new ValidationError('Invalid organization identifier.');
+        }
+
+        const parsed = DeleteOrganizationSchema.safeParse({
+          mode:
+            typeof req.body?.mode === 'string'
+              ? req.body.mode
+              : typeof req.query.mode === 'string'
+                ? req.query.mode
+                : 'delete',
+          reason:
+            typeof req.body?.reason === 'string'
+              ? req.body.reason
+              : typeof req.query.reason === 'string'
+                ? req.query.reason
+                : undefined,
+        });
+
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid organization deletion or archival request.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let outcome;
+        try {
+          outcome = await deleteOrArchiveOrganization({
+            organizationId: orgIdNum,
+            mode: parsed.data.mode,
+            reason: parsed.data.reason ?? null,
+            actorUserId: Number(principal.userId),
+          });
+        } catch (domainErr) {
+          mapOrganizationDomainError(domainErr);
+        }
+
+        await recordOrganizationAuditEvent({
+          organizationId: orgIdNum,
+          actorUserId: Number(principal.userId),
+          actorRole: principal.platformRole,
+          action:
+            outcome.outcome === 'deleted'
+              ? 'organization.deleted'
+              : 'organization.archived',
+          result: 'success',
+          targetType: 'organization',
+          targetId: String(orgIdNum),
+          details: {
+            orgUid: outcome.organization.orgUid ?? null,
+            outcome: outcome.outcome,
+            reason: parsed.data.reason ?? null,
+            protectedRecordCount: outcome.impact.protectedRecordCount,
+          },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+
+        return sendSuccess(req, res, outcome);
       } catch (err) {
         next(err);
       }
@@ -1422,18 +1842,30 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         const bodyObj =
           req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
 
+        if ('orgUid' in bodyObj) {
+          throw new ValidationError(
+            'Organization UID is permanent and cannot be modified.',
+          );
+        }
+
         if (
           principal.platformRole !== 'super_admin' &&
           ('status' in bodyObj ||
             'code' in bodyObj ||
             'slug' in bodyObj ||
+            'orgPrefix' in bodyObj ||
+            'contactEmail' in bodyObj ||
+            'assignedWorkLgaCode' in bodyObj ||
+            'assignedWorkStateName' in bodyObj ||
+            'assignedWorkLgaName' in bodyObj ||
+            'geofenceConfigured' in bodyObj ||
             'subscriptionTier' in bodyObj ||
             'subscriptionStatus' in bodyObj ||
             'seatLimit' in bodyObj ||
             'subscriptionReference' in bodyObj)
         ) {
           throw new AuthorizationError(
-            'Only Super Admins can modify organization codes, lifecycle status, or subscription references.',
+            'Only Super Admins can modify organization UID, login email, Work LGA geofence, lifecycle status, or subscription references.',
           );
         }
 
@@ -1449,19 +1881,29 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         }
 
         const orgId = Number(tenant.organizationId);
-        const updated = await updateOrganizationDetails({
-          organizationId: orgId,
-          name: parsed.data.name,
-          contactEmail: parsed.data.contactEmail,
-          contactPhone: parsed.data.contactPhone,
-          address: parsed.data.address,
-          country: parsed.data.country,
-          organizationType: parsed.data.organizationType,
-          subscriptionReference:
-            principal.platformRole === 'super_admin'
-              ? parsed.data.subscriptionReference
-              : undefined,
-        });
+        let updated;
+        try {
+          updated = await updateOrganizationDetails({
+            organizationId: orgId,
+            name: parsed.data.name,
+            contactEmail:
+              principal.platformRole === 'super_admin'
+                ? parsed.data.contactEmail
+                : undefined,
+            contactPhone: parsed.data.contactPhone,
+            address: parsed.data.address,
+            country: parsed.data.country,
+            stateName: parsed.data.stateName,
+            lgaName: parsed.data.lgaName,
+            organizationType: parsed.data.organizationType,
+            subscriptionReference:
+              principal.platformRole === 'super_admin'
+                ? parsed.data.subscriptionReference
+                : undefined,
+          });
+        } catch (domainErr) {
+          mapOrganizationDomainError(domainErr);
+        }
 
         if (!updated) {
           throw new NotFoundError('Organization workspace was not found.');

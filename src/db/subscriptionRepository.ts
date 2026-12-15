@@ -1319,24 +1319,6 @@ export async function approveSubscriptionManually(input: {
     requestId: input.requestId,
   }).catch(() => undefined);
 
-  if (input.action === 'suspend') {
-    await raiseSecurityAlert({
-      alertCode: 'SUBSCRIPTION_SUSPENDED',
-      severity: 'HIGH',
-      category: 'tenant',
-      organizationId: updatedRow.organizationId,
-      title: 'Organization subscription suspended',
-      message:
-        input.reason?.trim() ||
-        'Organization subscription was suspended by Super Admin review.',
-      sourceRef: String(updatedRow.id),
-      metadata: {
-        subscriptionId: String(updatedRow.id),
-        actorUserId: String(input.actorUserId),
-      },
-    }).catch(() => undefined);
-  }
-
   return hydrateSubscriptionRow(updatedRow);
 }
 
@@ -1880,6 +1862,25 @@ export async function setOrganizationSubscriptionSuspension(input: {
     details: { reason: input.reason ?? null },
     requestId: input.requestId,
   }).catch(() => undefined);
+
+  if (input.action === 'suspend') {
+    await raiseSecurityAlert({
+      alertCode: 'SUBSCRIPTION_SUSPENDED',
+      severity: 'HIGH',
+      category: 'tenant',
+      organizationId: updatedRow.organizationId,
+      title: 'Organization subscription suspended',
+      message:
+        input.reason?.trim() ||
+        'Organization subscription was suspended by Super Admin review.',
+      sourceRef: String(updatedRow.id),
+      metadata: {
+        subscriptionId: String(updatedRow.id),
+        actorUserId: String(input.actorUserId),
+      },
+      dispatchEmail: true,
+    }).catch(() => undefined);
+  }
 
   return hydrateSubscriptionRow(updatedRow);
 }

@@ -1,4 +1,4 @@
-import { and, count, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   auditEvents,
@@ -7,6 +7,10 @@ import {
   organizations,
   users,
 } from './schema.ts';
+import {
+  computeAuditEventHash,
+  redactSensitiveData,
+} from '../server/services/securityUtils.ts';
 import type { AuditEventInput, AuditEventRecord, PaginatedResult } from '../shared/types/common.ts';
 import type {
   Organization,
@@ -74,14 +78,26 @@ export function mapOrganizationRow(
     contactPhone: row.contactPhone ?? null,
     address: row.address ?? null,
     country: row.country ?? null,
+    stateName: row.stateName ?? null,
+    lgaName: row.lgaName ?? null,
+    assignedWorkLgaCode: row.assignedWorkLgaCode ?? null,
+    assignedWorkStateName: row.assignedWorkStateName ?? null,
+    assignedWorkLgaName: row.assignedWorkLgaName ?? null,
+    geofenceConfigured: Boolean(row.geofenceConfigured),
     organizationType: normalizeOrganizationType(row.organizationType),
     registeredAt: row.registeredAt.toISOString(),
+    firstLoginCompletedAt: row.firstLoginCompletedAt
+      ? row.firstLoginCompletedAt.toISOString()
+      : null,
     status: normalizeOrganizationStatus(row.status),
     subscriptionReference: row.subscriptionReference ?? null,
     subscriptionTier: (row.subscriptionTier as SubscriptionTier) || 'foundation',
     subscriptionStatus:
       (row.subscriptionStatus as SubscriptionVerificationStatus) || 'unverified',
     seatLimit: row.seatLimit,
+    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
+    deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    deletionReason: row.deletionReason ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -167,6 +183,7 @@ export async function getUserMemberships(
         and(
           eq(organizationMemberships.userId, userId),
           eq(organizationMemberships.status, 'active'),
+          isNull(organizations.deletedAt),
         ),
       )
       .orderBy(desc(organizationMemberships.createdAt));
@@ -175,9 +192,13 @@ export async function getUserMemberships(
       id: String(membership.id),
       organizationId: String(org.id),
       organizationCode: org.code,
+      organizationUid: org.orgUid ?? null,
       organizationName: org.name,
       organizationSlug: org.slug,
       organizationStatus: normalizeOrganizationStatus(org.status),
+      firstLoginCompletedAt: org.firstLoginCompletedAt
+        ? org.firstLoginCompletedAt.toISOString()
+        : null,
       userId: String(membership.userId),
       role: normalizeMemberRole(membership.role),
       status: 'active',
@@ -197,7 +218,12 @@ export async function getOrganizationByIdForUser(input: {
     const orgRows = await db
       .select()
       .from(organizations)
-      .where(eq(organizations.id, input.organizationId))
+      .where(
+        and(
+          eq(organizations.id, input.organizationId),
+          isNull(organizations.deletedAt),
+        ),
+      )
       .limit(1);
 
     const org = orgRows[0];
@@ -302,12 +328,14 @@ export async function listOrganizationsPaginated(input: {
     if (input.platformRole === 'super_admin') {
       const [totalRow] = await db
         .select({ total: count() })
-        .from(organizations);
+        .from(organizations)
+        .where(isNull(organizations.deletedAt));
       const total = Number(totalRow?.total ?? 0);
 
       const rows = await db
         .select()
         .from(organizations)
+        .where(isNull(organizations.deletedAt))
         .orderBy(desc(organizations.createdAt))
         .limit(input.limit)
         .offset(offset);
@@ -327,10 +355,15 @@ export async function listOrganizationsPaginated(input: {
     const [totalRow] = await db
       .select({ total: count() })
       .from(organizationMemberships)
+      .innerJoin(
+        organizations,
+        eq(organizationMemberships.organizationId, organizations.id),
+      )
       .where(
         and(
           eq(organizationMemberships.userId, input.userId),
           eq(organizationMemberships.status, 'active'),
+          isNull(organizations.deletedAt),
         ),
       );
     const total = Number(totalRow?.total ?? 0);
@@ -346,6 +379,7 @@ export async function listOrganizationsPaginated(input: {
         and(
           eq(organizationMemberships.userId, input.userId),
           eq(organizationMemberships.status, 'active'),
+          isNull(organizations.deletedAt),
         ),
       )
       .orderBy(desc(organizations.createdAt))
@@ -371,26 +405,60 @@ export async function recordAuditEvent(
   input: AuditEventInput,
 ): Promise<AuditEventRecord> {
   try {
-    const orgIdNum = input.organizationId ? Number(input.organizationId) : null;
-    const actorIdNum = input.actorUserId ? Number(input.actorUserId) : null;
+    const rawOrgId = input.organizationId ? Number(input.organizationId) : null;
+    const orgIdNum =
+      rawOrgId !== null && Number.isFinite(rawOrgId) ? rawOrgId : null;
+    const rawActorId = input.actorUserId ? Number(input.actorUserId) : null;
+    const actorIdNum =
+      rawActorId !== null && Number.isFinite(rawActorId) ? rawActorId : null;
+    const safeMetadata = redactSensitiveData(input.metadata ?? {});
+    const createdAt = new Date();
 
-    const inserted = await db
-      .insert(auditEvents)
-      .values({
-        organizationId:
-          orgIdNum !== null && Number.isFinite(orgIdNum) ? orgIdNum : null,
-        actorUserId:
-          actorIdNum !== null && Number.isFinite(actorIdNum) ? actorIdNum : null,
+    const row = await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext('m2_audit_chain_global'))`,
+      );
+      const [latest] = await tx
+        .select({ eventHash: auditEvents.eventHash })
+        .from(auditEvents)
+        .orderBy(desc(auditEvents.id))
+        .limit(1);
+
+      const previousHash = latest?.eventHash ?? null;
+      const eventHash = computeAuditEventHash({
+        previousHash,
+        organizationId: orgIdNum,
+        actorUserId: actorIdNum,
         actorRole: input.actorRole,
         action: input.action,
-        resourceType: input.resourceType,
-        resourceId: input.resourceId ?? null,
-        metadata: input.metadata ?? {},
-        requestId: input.requestId ?? null,
-      })
-      .returning();
+        targetType: input.resourceType,
+        targetId: input.resourceId ?? null,
+        details: safeMetadata,
+        createdAtIso: createdAt.toISOString(),
+      });
 
-    const row = inserted[0];
+      const inserted = await tx
+        .insert(auditEvents)
+        .values({
+          organizationId: orgIdNum,
+          actorUserId: actorIdNum,
+          actorRole: input.actorRole,
+          action: input.action,
+          resourceType: input.resourceType,
+          resourceId: input.resourceId ?? null,
+          metadata: safeMetadata,
+          requestId: input.requestId ?? null,
+          ipSummary: input.ipSummary ?? null,
+          deviceSummary: input.deviceSummary ?? null,
+          previousHash,
+          eventHash,
+          createdAt,
+        })
+        .returning();
+
+      return inserted[0];
+    });
+
     return {
       id: String(row.id),
       organizationId: row.organizationId ? String(row.organizationId) : null,
@@ -401,6 +469,10 @@ export async function recordAuditEvent(
       resourceId: row.resourceId,
       metadata: row.metadata ?? {},
       requestId: row.requestId ?? undefined,
+      ipSummary: row.ipSummary ?? null,
+      deviceSummary: row.deviceSummary ?? null,
+      previousHash: row.previousHash ?? null,
+      eventHash: row.eventHash ?? null,
       createdAt: row.createdAt.toISOString(),
     };
   } catch (error) {
@@ -452,8 +524,12 @@ export async function listAuditEventsPaginated(input: {
         action: row.action as AuditEventInput['action'],
         resourceType: row.resourceType,
         resourceId: row.resourceId,
-        metadata: row.metadata ?? {},
+        metadata: redactSensitiveData(row.metadata ?? {}),
         requestId: row.requestId ?? undefined,
+        ipSummary: row.ipSummary ?? null,
+        deviceSummary: row.deviceSummary ?? null,
+        previousHash: row.previousHash ?? null,
+        eventHash: row.eventHash ?? null,
         createdAt: row.createdAt.toISOString(),
       })),
       page: input.page,

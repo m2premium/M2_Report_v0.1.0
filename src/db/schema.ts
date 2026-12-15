@@ -78,8 +78,15 @@ export const organizations = pgTable(
     contactPhone: text('contact_phone'),
     address: text('address'),
     country: text('country'),
+    stateName: text('state_name'),
+    lgaName: text('lga_name'),
+    assignedWorkLgaCode: text('assigned_work_lga_code'),
+    assignedWorkStateName: text('assigned_work_state_name'),
+    assignedWorkLgaName: text('assigned_work_lga_name'),
+    geofenceConfigured: boolean('geofence_configured').notNull().default(false),
     organizationType: text('organization_type').notNull().default('enterprise'),
     registeredAt: timestamp('registered_at').defaultNow().notNull(),
+    firstLoginCompletedAt: timestamp('first_login_completed_at'),
     status: text('status').notNull().default('PENDING'), // PENDING | ACTIVE | SUSPENDED | INACTIVE | CLOSED
     subscriptionReference: text('subscription_reference'),
     subscriptionTier: text('subscription_tier').notNull().default('foundation'),
@@ -89,6 +96,12 @@ export const organizations = pgTable(
       () => users.id,
       { onDelete: 'set null' },
     ),
+    archivedAt: timestamp('archived_at'),
+    deletedAt: timestamp('deleted_at'),
+    deletedByUserId: integer('deleted_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    deletionReason: text('deletion_reason'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -99,6 +112,9 @@ export const organizations = pgTable(
     index('organizations_status_idx').on(table.status),
     index('organizations_country_idx').on(table.country),
     index('organizations_type_idx').on(table.organizationType),
+    index('organizations_work_lga_idx').on(table.assignedWorkLgaCode),
+    index('organizations_deleted_at_idx').on(table.deletedAt),
+    index('organizations_contact_email_idx').on(table.contactEmail),
   ],
 );
 
@@ -114,6 +130,9 @@ export const userCredentials = pgTable('user_credentials', {
   lockedUntil: timestamp('locked_until'),
   lastFailedAt: timestamp('last_failed_at'),
   mustChangePassword: boolean('must_change_password').notNull().default(false),
+  optionalPasswordChange: boolean('optional_password_change')
+    .notNull()
+    .default(false),
   tempPasswordExpiresAt: timestamp('temp_password_expires_at'),
   passwordChangedAt: timestamp('password_changed_at').defaultNow().notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),

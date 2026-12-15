@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   bootstrapSuperAdminAccount,
+  clearOptionalPasswordChange,
   consumePasswordResetTokenRecord,
   createAuthSession,
   createPasswordResetTokenRecord,
@@ -8,12 +9,14 @@ import {
   findUserWithCredentialsById,
   findUserWithCredentialsByIdentifier,
   hasSuperAdminCredential,
+  markOrganizationFirstLoginVerified,
   recordFailedLoginAttempt,
   resetFailedLoginAttempts,
   revokeAuthSessionByTokenHash,
   touchAuthSessionActivity,
   updateUserPasswordClearTempFlag,
 } from '../../db/authRepository.ts';
+import { recordOrganizationAuditEvent } from '../../db/organizationRepository.ts';
 import {
   getUserMemberships,
   upsertAuthenticatedUser,
@@ -38,6 +41,14 @@ import {
   dispatchRegistrationEmailNotification,
   recordRegistrationLifecycleNotification,
 } from '../services/registrationNotificationService.ts';
+import {
+  raiseSecurityAlert,
+  recordFailedAuthAndCheckBurst,
+} from '../services/securityAlertService.ts';
+import {
+  summarizeClientIp,
+  summarizeDeviceFromUserAgent,
+} from '../services/securityUtils.ts';
 import { adminAuth } from './firebaseAdmin.ts';
 import {
   generateOpaqueToken,
@@ -147,6 +158,7 @@ export async function loginWithPassword(input: {
   email?: string;
   password: string;
   accessScope?: LoginAccessScope;
+  loginStage?: 'first_login' | 'regular';
   ipAddress: string | null;
   userAgent: string | null;
   requestId?: string;
@@ -154,7 +166,12 @@ export async function loginWithPassword(input: {
   const env = getServerEnv();
   const rawIdentifier = input.identifier ?? input.loginId ?? input.email ?? '';
   const normalizedIdentifier = rawIdentifier.trim().toLowerCase();
-  const found = await findUserWithCredentialsByIdentifier(normalizedIdentifier);
+  const ipSummary = summarizeClientIp(input.ipAddress);
+  const deviceSummary = summarizeDeviceFromUserAgent(input.userAgent);
+  const found = await findUserWithCredentialsByIdentifier(
+    normalizedIdentifier,
+    { accessScope: input.accessScope },
+  );
 
   if (
     found &&
@@ -171,6 +188,8 @@ export async function loginWithPassword(input: {
         resourceType: 'user',
         resourceId: String(found.user.id),
         metadata: { reason: `account_${found.user.accountStatus}` },
+        ipSummary,
+        deviceSummary,
         requestId: input.requestId,
       })
       .catch(() => undefined);
@@ -189,9 +208,17 @@ export async function loginWithPassword(input: {
         action: 'auth.login.failed',
         resourceType: 'session',
         metadata: { reason: 'invalid_credentials' },
+        ipSummary,
+        deviceSummary,
         requestId: input.requestId,
       })
       .catch(() => undefined);
+    await recordFailedAuthAndCheckBurst({
+      ipSummary,
+      userId: found ? found.user.id : null,
+      organizationId: null,
+      reason: 'invalid_credentials',
+    });
     throw new AuthenticationError('Invalid Login ID or password.');
   }
 
@@ -255,15 +282,21 @@ export async function loginWithPassword(input: {
   }
 
   if (credential.lockedUntil && credential.lockedUntil > now) {
+    const lockedMemberships = await getUserMemberships(user.id).catch(() => []);
+    const primaryLockedOrgId = lockedMemberships[0]
+      ? Number(lockedMemberships[0].organizationId)
+      : null;
     await auditLogger
       .record({
-        organizationId: null,
+        organizationId: primaryLockedOrgId ? String(primaryLockedOrgId) : null,
         actorUserId: String(user.id),
         actorRole: user.platformRole,
         action: 'auth.login.failed',
         resourceType: 'user',
         resourceId: String(user.id),
         metadata: { reason: 'account_locked' },
+        ipSummary,
+        deviceSummary,
         requestId: input.requestId,
       })
       .catch(() => undefined);
@@ -282,9 +315,14 @@ export async function loginWithPassword(input: {
       lockoutMinutes: env.authLockoutMinutes,
     });
 
+    const userMemberships = await getUserMemberships(user.id).catch(() => []);
+    const primaryOrgId = userMemberships[0]
+      ? Number(userMemberships[0].organizationId)
+      : null;
+
     await auditLogger
       .record({
-        organizationId: String(user.id),
+        organizationId: primaryOrgId ? String(primaryOrgId) : null,
         actorUserId: String(user.id),
         actorRole: user.platformRole,
         action: 'auth.login.failed',
@@ -294,31 +332,98 @@ export async function loginWithPassword(input: {
           reason: 'invalid_password',
           failedAttempts: attemptResult.failedAttempts,
         },
+        ipSummary,
+        deviceSummary,
         requestId: input.requestId,
       })
       .catch(() => undefined);
 
+    await recordFailedAuthAndCheckBurst({
+      ipSummary,
+      userId: user.id,
+      organizationId: primaryOrgId,
+      reason: 'invalid_password',
+    });
+
     if (attemptResult.lockedJustNow) {
       await auditLogger
         .record({
-          organizationId: null,
+          organizationId: primaryOrgId ? String(primaryOrgId) : null,
           actorUserId: String(user.id),
           actorRole: user.platformRole,
           action: 'auth.account.locked',
           resourceType: 'user',
           resourceId: String(user.id),
           metadata: { lockoutMinutes: env.authLockoutMinutes },
+          ipSummary,
+          deviceSummary,
           requestId: input.requestId,
         })
         .catch(() => undefined);
+
+      await raiseSecurityAlert({
+        alertCode: 'ACCOUNT_LOCKED',
+        severity: 'HIGH',
+        category: 'auth',
+        organizationId: primaryOrgId,
+        targetUserId: user.id,
+        title: 'Account locked after repeated failed sign-ins',
+        message: `Account ${user.email} was locked for ${env.authLockoutMinutes} minute(s) after ${attemptResult.failedAttempts} consecutive failed sign-in attempts.`,
+        metadata: {
+          failedAttempts: attemptResult.failedAttempts,
+          lockoutMinutes: env.authLockoutMinutes,
+          ipSummary,
+        },
+        dispatchEmail: true,
+      }).catch(() => undefined);
+
       throw new AccountLockedError();
     }
 
     throw new AuthenticationError('Invalid Login ID or password.');
   }
 
+  const matchedOrg = found.matchedOrganization;
+  if (
+    matchedOrg &&
+    (matchedOrg.status === 'SUSPENDED' ||
+      matchedOrg.status === 'INACTIVE' ||
+      matchedOrg.status === 'CLOSED')
+  ) {
+    await auditLogger
+      .record({
+        organizationId: String(matchedOrg.id),
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'organization',
+        resourceId: String(matchedOrg.id),
+        metadata: {
+          reason: `organization_${matchedOrg.status.toLowerCase()}`,
+        },
+        ipSummary,
+        deviceSummary,
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      `Organization "${matchedOrg.name}" is currently ${matchedOrg.status.toLowerCase()} and cannot accept sign-ins.`,
+    );
+  }
+
   const memberships = await getUserMemberships(user.id);
   const activeMemberships = memberships.filter((m) => m.status === 'active');
+
+  if (matchedOrg && user.platformRole !== 'super_admin') {
+    const belongsToMatchedOrg = activeMemberships.some(
+      (m) => Number(m.organizationId) === matchedOrg.id,
+    );
+    if (!belongsToMatchedOrg) {
+      throw new AuthorizationError(
+        'Your account is not an active member of that organization.',
+      );
+    }
+  }
 
   if (input.accessScope) {
     if (input.accessScope === 'super_admin') {
@@ -346,12 +451,14 @@ export async function loginWithPassword(input: {
         );
       }
       const hasAdminMembership = activeMemberships.some(
-        (m) => m.role === 'org_admin',
+        (m) =>
+          m.role === 'org_admin' &&
+          (!matchedOrg || Number(m.organizationId) === matchedOrg.id),
       );
       if (!hasAdminMembership) {
         await auditLogger
           .record({
-            organizationId: null,
+            organizationId: matchedOrg ? String(matchedOrg.id) : null,
             actorUserId: String(user.id),
             actorRole: user.platformRole,
             action: 'authorization.denied',
@@ -380,7 +487,7 @@ export async function loginWithPassword(input: {
           activeMemberships.some((m) => m.role === 'org_admin');
         await auditLogger
           .record({
-            organizationId: null,
+            organizationId: matchedOrg ? String(matchedOrg.id) : null,
             actorUserId: String(user.id),
             actorRole: user.platformRole,
             action: 'authorization.denied',
@@ -403,28 +510,230 @@ export async function loginWithPassword(input: {
     }
   }
 
-  const isFirstLogin = user.lastLoginAt === null;
+  if (
+    input.loginStage === 'first_login' &&
+    found.identifierMatchKind !== 'org_email'
+  ) {
+    await auditLogger
+      .record({
+        organizationId: matchedOrg ? String(matchedOrg.id) : null,
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'organization',
+        resourceId: matchedOrg ? String(matchedOrg.id) : String(user.id),
+        metadata: {
+          reason:
+            matchedOrg?.firstLoginCompletedAt
+              ? 'first_login_email_already_completed'
+              : 'first_login_email_required',
+        },
+        ipSummary,
+        deviceSummary,
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      matchedOrg?.firstLoginCompletedAt
+        ? `This organization has already completed first login. Switch to Regular Login and sign in with your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}).`
+        : 'First login requires your registered Organization Email and initial password.',
+    );
+  }
+
+  if (
+    input.loginStage === 'regular' &&
+    input.accessScope === 'team_admin' &&
+    found.identifierMatchKind === 'org_email'
+  ) {
+    await auditLogger
+      .record({
+        organizationId: matchedOrg ? String(matchedOrg.id) : null,
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'organization',
+        resourceId: matchedOrg ? String(matchedOrg.id) : String(user.id),
+        metadata: {
+          reason: matchedOrg?.firstLoginCompletedAt
+            ? 'first_login_email_already_completed'
+            : 'first_login_mode_required',
+        },
+        ipSummary,
+        deviceSummary,
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      matchedOrg?.firstLoginCompletedAt
+        ? `Email sign-in is only used for initial activation. Sign in using ONLY your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}) and password.`
+        : 'Switch to First Login to verify this organization using its registered Organization Email and initial password.',
+    );
+  }
+
+  if (
+    found.identifierMatchKind === 'org_uid' &&
+    matchedOrg &&
+    !matchedOrg.firstLoginCompletedAt
+  ) {
+    await auditLogger
+      .record({
+        organizationId: String(matchedOrg.id),
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'organization',
+        resourceId: String(matchedOrg.id),
+        metadata: {
+          reason: 'first_login_email_required',
+          orgUid: matchedOrg.orgUid ?? null,
+        },
+        ipSummary,
+        deviceSummary,
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      'First login verification is required before using your Organization UID. Please sign in first with your registered Organization Email and initial password.',
+    );
+  }
+
+  if (
+    found.identifierMatchKind === 'org_email' &&
+    matchedOrg &&
+    matchedOrg.firstLoginCompletedAt !== null
+  ) {
+    await auditLogger
+      .record({
+        organizationId: String(matchedOrg.id),
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'organization',
+        resourceId: String(matchedOrg.id),
+        metadata: {
+          reason: 'first_login_email_already_completed',
+          orgUid: matchedOrg.orgUid ?? null,
+        },
+        ipSummary,
+        deviceSummary,
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      `Organization first login has already been verified. Subsequent sign-ins must use ONLY your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}) and password.`,
+    );
+  }
+
+  if (
+    found.identifierMatchKind === 'user_email' &&
+    found.activatedPrimaryOrg !== null &&
+    input.accessScope !== 'super_admin'
+  ) {
+    await auditLogger
+      .record({
+        organizationId: String(found.activatedPrimaryOrg.id),
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'organization',
+        resourceId: String(found.activatedPrimaryOrg.id),
+        metadata: {
+          reason: 'org_uid_required_after_first_login',
+          orgUid: found.activatedPrimaryOrg.orgUid ?? null,
+        },
+        ipSummary,
+        deviceSummary,
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      `Email sign-in is disabled for verified Organization Admins. Please sign in using ONLY your Organization UID (${found.activatedPrimaryOrg.orgUid ?? 'assigned UID'}) and password.`,
+    );
+  }
+
+  let firstLoginVerifiedNow = false;
+  let verifiedAtTimestamp: Date | null = null;
+  if (
+    found.identifierMatchKind === 'org_email' &&
+    matchedOrg &&
+    !matchedOrg.firstLoginCompletedAt
+  ) {
+    const marked = await markOrganizationFirstLoginVerified({
+      organizationId: matchedOrg.id,
+      verifiedAt: now,
+    });
+    if (!marked) {
+      await auditLogger
+        .record({
+          organizationId: String(matchedOrg.id),
+          actorUserId: String(user.id),
+          actorRole: user.platformRole,
+          action: 'auth.login.failed',
+          resourceType: 'organization',
+          resourceId: String(matchedOrg.id),
+          metadata: {
+            reason: 'first_login_email_already_completed',
+            orgUid: matchedOrg.orgUid ?? null,
+          },
+          ipSummary,
+          deviceSummary,
+          requestId: input.requestId,
+        })
+        .catch(() => undefined);
+      throw new AuthorizationError(
+        `Organization first login has already been verified. Subsequent sign-ins must use ONLY your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}) and password.`,
+      );
+    }
+    firstLoginVerifiedNow = true;
+    verifiedAtTimestamp = marked.firstLoginCompletedAt;
+  }
+
+  const isFirstLogin = firstLoginVerifiedNow || user.lastLoginAt === null;
   await resetFailedLoginAttempts(user.id);
 
   let scopedMemberships = memberships;
+  if (firstLoginVerifiedNow && matchedOrg && verifiedAtTimestamp) {
+    const verifiedIso = verifiedAtTimestamp.toISOString();
+    scopedMemberships = scopedMemberships.map((m) =>
+      Number(m.organizationId) === matchedOrg.id
+        ? { ...m, firstLoginCompletedAt: verifiedIso }
+        : m,
+    );
+  }
   if (input.accessScope === 'team_admin') {
-    const adminOrgs = memberships.filter((m) => m.role === 'org_admin');
+    const adminOrgs = scopedMemberships.filter((m) => m.role === 'org_admin');
     if (adminOrgs.length > 0) {
       scopedMemberships = [
         ...adminOrgs,
-        ...memberships.filter((m) => m.role !== 'org_admin'),
+        ...scopedMemberships.filter((m) => m.role !== 'org_admin'),
       ];
     }
   } else if (input.accessScope === 'user') {
-    const userOrgs = memberships.filter((m) => m.role === 'org_user');
+    const userOrgs = scopedMemberships.filter((m) => m.role === 'org_user');
     if (userOrgs.length > 0) {
       scopedMemberships = userOrgs;
     }
   }
 
-  const defaultOrgId = scopedMemberships[0]
-    ? Number(scopedMemberships[0].organizationId)
-    : null;
+  if (matchedOrg) {
+    const matchedEntries = scopedMemberships.filter(
+      (m) => Number(m.organizationId) === matchedOrg.id,
+    );
+    if (matchedEntries.length > 0) {
+      scopedMemberships = [
+        ...matchedEntries,
+        ...scopedMemberships.filter(
+          (m) => Number(m.organizationId) !== matchedOrg.id,
+        ),
+      ];
+    }
+  }
+
+  const defaultOrgId = matchedOrg
+    ? matchedOrg.id
+    : scopedMemberships[0]
+      ? Number(scopedMemberships[0].organizationId)
+      : null;
 
   const rawToken = generateOpaqueToken(32);
   const sessionId = crypto.randomUUID();
@@ -438,10 +747,30 @@ export async function loginWithPassword(input: {
     userId: user.id,
     activeOrganizationId: defaultOrgId,
     authMethod: 'password',
+    accessScope: input.accessScope ?? null,
     ipAddress: input.ipAddress,
     userAgent: input.userAgent,
     expiresAt,
   });
+
+  if (firstLoginVerifiedNow && matchedOrg) {
+    await recordOrganizationAuditEvent({
+      organizationId: matchedOrg.id,
+      actorUserId: user.id,
+      actorRole: user.platformRole,
+      action: 'organization.first_login_verified',
+      result: 'success',
+      targetType: 'organization',
+      targetId: String(matchedOrg.id),
+      details: {
+        orgUid: matchedOrg.orgUid ?? null,
+        verifiedMethod: 'organization_email',
+        subsequentLoginIdentity: 'organization_uid_only',
+        optionalPasswordChange: Boolean(credential.optionalPasswordChange),
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+  }
 
   await auditLogger
     .record({
@@ -453,9 +782,13 @@ export async function loginWithPassword(input: {
       resourceId: sessionId,
       metadata: {
         ...(input.accessScope ? { accessScope: input.accessScope } : {}),
+        identifierMatchKind: found.identifierMatchKind,
+        firstLoginVerifiedNow,
         isFirstLogin,
         mustChangePassword: Boolean(credential.mustChangePassword),
       },
+      ipSummary,
+      deviceSummary,
       requestId: input.requestId,
     })
     .catch(() => undefined);
@@ -467,10 +800,10 @@ export async function loginWithPassword(input: {
       eventType: 'login.first_succeeded',
       recipientEmail: user.email,
       subject: 'First Successful Login Recorded',
-      assignedUid: user.assignedUid ?? null,
+      assignedUid: matchedOrg?.orgUid ?? user.assignedUid ?? null,
       status: 'COMPLETED',
       metadata: {
-        loginId: user.loginId ?? null,
+        orgUid: matchedOrg?.orgUid ?? null,
         mustChangePassword: Boolean(credential.mustChangePassword),
       },
     }).catch(() => undefined);
@@ -491,6 +824,7 @@ export async function loginWithPassword(input: {
     platformRole: effectivePortalRole,
     accountStatus: user.accountStatus,
     mustChangePassword: Boolean(credential.mustChangePassword),
+    optionalPasswordChange: Boolean(credential.optionalPasswordChange),
     sessionId,
   };
 
@@ -498,6 +832,9 @@ export async function loginWithPassword(input: {
     token: rawToken,
     sessionId,
     expiresAt: expiresAt.toISOString(),
+    firstLoginVerifiedNow,
+    permanentOrgUid:
+      matchedOrg?.orgUid ?? scopedMemberships[0]?.organizationUid ?? null,
     principal,
     memberships: scopedMemberships,
     permissions: authorizationService.getPermissionsForRole(effectivePortalRole),
@@ -548,6 +885,11 @@ export async function verifyBearerTokenToPrincipal(input: {
 
     void touchAuthSessionActivity(session.sessionId);
 
+    const effectiveRole =
+      session.accessScope === 'user' && user.platformRole === 'org_admin'
+        ? 'org_user'
+        : user.platformRole;
+
     return {
       userId: String(user.id),
       uid: user.uid,
@@ -555,9 +897,10 @@ export async function verifyBearerTokenToPrincipal(input: {
       assignedUid: user.assignedUid ?? null,
       email: user.email,
       displayName: user.displayName,
-      platformRole: user.platformRole,
+      platformRole: effectiveRole,
       accountStatus: user.accountStatus,
       mustChangePassword: Boolean(user.mustChangePassword),
+      optionalPasswordChange: Boolean(user.optionalPasswordChange),
       sessionId: session.sessionId,
     };
   }
@@ -812,3 +1155,30 @@ export async function changePasswordForAuthenticatedUser(input: {
   return { changed: true, revokedOtherSessions };
 }
 
+export async function dismissOptionalPasswordChangePrompt(input: {
+  principal: AuthenticatedPrincipal;
+  requestId?: string;
+}): Promise<{ dismissed: true; optionalPasswordChange: false }> {
+  const userIdNum = Number(input.principal.userId);
+  await clearOptionalPasswordChange(userIdNum);
+
+  const memberships = await getUserMemberships(userIdNum).catch(() => []);
+  const primaryOrgId = memberships[0]?.organizationId ?? null;
+
+  await auditLogger
+    .record({
+      organizationId: primaryOrgId,
+      actorUserId: input.principal.userId,
+      actorRole: input.principal.platformRole,
+      action: 'auth.first_login_password_skipped',
+      resourceType: 'user',
+      resourceId: input.principal.userId,
+      metadata: {
+        sessionId: input.principal.sessionId ?? null,
+      },
+      requestId: input.requestId,
+    })
+    .catch(() => undefined);
+
+  return { dismissed: true, optionalPasswordChange: false };
+}

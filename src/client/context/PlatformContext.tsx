@@ -77,17 +77,20 @@ interface PlatformContextValue {
   googleFormsAccessToken: string | null;
   googleFormsConnectedEmail: string | null;
   mustChangePassword: boolean;
+  optionalPasswordChange: boolean;
   apiClient: M2ApiClient;
   setActiveOrganizationId: (orgId: string | null) => void;
   loginWithPassword: (
     identifier: string,
     password: string,
     accessScope?: LoginAccessScope,
+    loginStage?: 'first_login' | 'regular',
   ) => Promise<void>;
   changeInitialPassword: (
     currentPassword: string,
     newPassword: string,
   ) => Promise<void>;
+  continueWithoutPasswordChange: () => Promise<void>;
   claimInitialAdmin: (input: {
     loginId?: string;
     email: string;
@@ -330,6 +333,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
       identifier: string,
       password: string,
       accessScope?: LoginAccessScope,
+      loginStage?: 'first_login' | 'regular',
     ) => {
       setSessionError(null);
       setSessionExpiredMessage(null);
@@ -339,6 +343,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
           identifier,
           password,
           accessScope,
+          ...(loginStage ? { loginStage } : {}),
         });
         if (!res.data.token) {
           throw new Error('Server did not return a session token.');
@@ -364,6 +369,12 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     },
     [apiClient, refreshSession],
   );
+
+  const continueWithoutPasswordChange = useCallback(async () => {
+    setSessionError(null);
+    await apiClient.post('/auth/first-login/continue', {});
+    await refreshSession();
+  }, [apiClient, refreshSession]);
 
   const claimInitialAdmin = useCallback(
     async (input: {
@@ -639,10 +650,12 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     googleFormsAccessToken,
     googleFormsConnectedEmail,
     mustChangePassword: Boolean(principal?.mustChangePassword),
+    optionalPasswordChange: Boolean(principal?.optionalPasswordChange),
     apiClient,
     setActiveOrganizationId,
     loginWithPassword,
     changeInitialPassword,
+    continueWithoutPasswordChange,
     claimInitialAdmin,
     signInWithGoogle,
     connectGoogleFormsWorkspace,

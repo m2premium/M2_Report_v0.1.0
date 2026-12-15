@@ -673,28 +673,28 @@ describe('Module 012: Security, Audit & Monitoring Engine Integration Tests', ()
   it('5) enforces strict role/tenant scoping across Super Admin, Team Admin, and User views + hides internals from User', async () => {
     const superClient = new M2ApiClient({
       baseUrl,
-      getToken: () => superToken,
+      getAccessToken: () => superToken,
     });
     const adminAClient = new M2ApiClient({
       baseUrl,
-      getToken: () => adminAToken,
+      getAccessToken: () => adminAToken,
       getOrganizationId: () => orgAId,
     });
     const adminBClient = new M2ApiClient({
       baseUrl,
-      getToken: () => adminBToken,
+      getAccessToken: () => adminBToken,
       getOrganizationId: () => orgBId,
     });
     const userAClient = new M2ApiClient({
       baseUrl,
-      getToken: () => userAToken,
+      getAccessToken: () => userAToken,
       getOrganizationId: () => orgAId,
     });
 
     // Cross-tenant access probe by Org A user trying Org B
     const crossProbeClient = new M2ApiClient({
       baseUrl,
-      getToken: () => userAToken,
+      getAccessToken: () => userAToken,
       getOrganizationId: () => orgBId,
     });
     await expect(
@@ -811,7 +811,7 @@ describe('Module 012: Security, Audit & Monitoring Engine Integration Tests', ()
 
     const superClient = new M2ApiClient({
       baseUrl,
-      getToken: () => superToken,
+      getAccessToken: () => superToken,
     });
 
     const backupsList = await superClient.get<{
@@ -915,7 +915,7 @@ describe('Module 012: Security, Audit & Monitoring Engine Integration Tests', ()
     // Ensure Super Admin API endpoint for retention also validates cleanly
     const adminAClient = new M2ApiClient({
       baseUrl,
-      getToken: () => adminAToken,
+      getAccessToken: () => adminAToken,
       getOrganizationId: () => orgAId,
     });
     const historyRes = await adminAClient.get<{

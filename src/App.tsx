@@ -322,7 +322,11 @@ function AuthenticatedWorkspace({
   }
 
   if (principal?.mustChangePassword) {
-    return <ChangePasswordGate />;
+    return <ChangePasswordGate mode="required" />;
+  }
+
+  if (principal?.optionalPasswordChange) {
+    return <ChangePasswordGate mode="optional" />;
   }
 
   const isSuperAdmin = effectiveRole === 'super_admin';

@@ -23,8 +23,9 @@
   --m2-text-primary: #0f172a;
   --m2-text-secondary: #334155;
   --m2-text-muted: #475569;
-  --m2-btn-text: #071b36;
-  --m2-navy-text: #071b36;
+  --m2-btn-text: #030e1e;
+  --m2-btn-text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
+  --m2-navy-text: #030e1e;
   --m2-navy-muted: #133259;
   --m2-text-accent: #1d4ed8;
 
@@ -155,6 +156,8 @@
   input[type="reset"],
   .m2-btn-gradient {
     border-radius: 0.5rem;
+    font-weight: 600;
+    letter-spacing: 0.005em;
   }
 
   .tabular-nums {
@@ -228,6 +231,8 @@ input[type="reset"],
   background-color: var(--m2-accent);
   background-image: var(--m2-grad-primary);
   color: var(--m2-btn-text);
+  text-shadow: var(--m2-btn-text-shadow);
+  -webkit-font-smoothing: antialiased;
   border: 1.5px solid var(--m2-blue-border);
   box-shadow: var(--m2-shadow-btn);
   transition:
@@ -246,6 +251,7 @@ button:not([data-card-surface="true"]):not([data-skin-preview-elem="true"])
   *:not([data-badge="true"]):not([data-skin-preview-elem="true"]),
 .m2-btn-gradient *:not([data-badge="true"]):not([data-skin-preview-elem="true"]) {
   color: inherit;
+  text-shadow: inherit;
 }
 
 button:not([data-card-surface="true"]):not([data-skin-preview-elem="true"]):hover:not(:disabled),
@@ -290,9 +296,9 @@ button:not([data-card-surface="true"]):not([data-skin-preview-elem="true"]):disa
 input[type="button"]:disabled,
 input[type="submit"]:disabled,
 input[type="reset"]:disabled {
-  opacity: 0.52;
+  opacity: 0.62;
   cursor: not-allowed;
-  filter: saturate(0.7);
+  filter: saturate(0.78);
 }
 
 /* Active navigation item, selected tab, or pressed toggle */

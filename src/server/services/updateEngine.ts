@@ -30,6 +30,8 @@ import {
   NotFoundError,
   ValidationError,
 } from '../errors/AppError.ts';
+import { createPlatformBackupSnapshot } from './backupRetentionService.ts';
+import { raiseSecurityAlert } from './securityAlertService.ts';
 
 const EPHEMERAL_UPDATE_SIGNING_SECRET = crypto
   .randomBytes(32)
@@ -40,6 +42,9 @@ function getUpdateSigningSecret(secretOverride?: string): string {
     return secretOverride.trim();
   }
   const env = getServerEnv();
+  if (env.updateManifestSigningSecret.trim().length > 0) {
+    return env.updateManifestSigningSecret.trim();
+  }
   if (env.paymentWebhookSecret.trim().length > 0) {
     return env.paymentWebhookSecret.trim();
   }
@@ -340,6 +345,21 @@ export async function installVerifiedModuleUpdate(input: {
       requestId: input.requestId ?? null,
     });
 
+    await raiseSecurityAlert({
+      alertCode: 'UPDATE_SIGNATURE_FAILED',
+      severity: 'CRITICAL',
+      category: 'update',
+      targetUserId: input.actorUserId,
+      title: 'Module update verification failed',
+      message: `Signed update verification failed for module "${input.manifest.moduleId}" v${input.manifest.version}: ${verification.reason ?? 'invalid signature'}.`,
+      metadata: {
+        moduleId: input.manifest.moduleId,
+        version: input.manifest.version,
+        reason: verification.reason,
+      },
+      dispatchEmail: true,
+    }).catch(() => undefined);
+
     throw new AuthorizationError(
       verification.reason ?? 'Module update verification failed.',
     );
@@ -350,6 +370,14 @@ export async function installVerifiedModuleUpdate(input: {
   if (!def) {
     throw new NotFoundError('Target module was not found.');
   }
+
+  await createPlatformBackupSnapshot({
+    backupType: 'PRE_UPDATE',
+    triggerModuleId: input.manifest.moduleId,
+    triggeredByUserId: input.actorUserId,
+    notes: `Automatic pre-update snapshot before installing ${input.manifest.moduleId} v${input.manifest.version}`,
+    requestId: input.requestId,
+  });
 
   const updatedState = await db.transaction(async (tx) => {
     const [current] = await tx

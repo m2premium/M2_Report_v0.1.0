@@ -1,22 +1,49 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  count,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   mapOrganizationRow,
   normalizeOrganizationStatus,
+  recordAuditEvent,
 } from './repositories.ts';
 import {
+  attendanceSessions,
   auditEvents,
+  authSessions,
+  collectForms,
+  collectRecords,
+  gpsCaptureLogs,
+  lgaBoundaries,
+  organizationAttendancePolicies,
   organizationAuditEvents,
   organizationMemberPermissions,
   organizationMemberships,
   organizationSettings,
+  organizationSubscriptions,
   organizations,
+  paymentTransactions,
   roleDefinitions,
+  savedAnalyses,
+  savedReports,
+  storedFiles,
+  submissions,
   userCredentials,
   userInvitations,
   userRoleAssignments,
   users,
+  validationJobs,
 } from './schema.ts';
 import {
   generateOpaqueToken,
@@ -27,12 +54,21 @@ import {
 } from '../server/auth/password.ts';
 import { getServerEnv } from '../server/config/env.ts';
 import { ValidationError } from '../server/errors/AppError.ts';
+import { raiseSecurityAlert } from '../server/services/securityAlertService.ts';
+import {
+  computeAuditEventHash,
+  redactSensitiveData,
+} from '../server/services/securityUtils.ts';
 import {
   allocateNextMemberUidTx,
   deriveOrgPrefixFromCode,
   reserveOrganizationUidTx,
   updateOrganizationPrefixTx,
 } from '../server/services/uidService.ts';
+import {
+  findNigeriaLgaByCode,
+  findNigeriaLgaByName,
+} from '../shared/data/nigeriaLgas.ts';
 import type {
   AuditResultStatus,
   ExportFormat,
@@ -42,9 +78,11 @@ import type {
 import {
   ALL_GRANULAR_PERMISSIONS,
   type AccountStatus,
+  type EligibleAdminCandidate,
   type Organization,
   type OrganizationAdminSummary,
   type OrganizationDashboardData,
+  type OrganizationDeleteImpact,
   type OrganizationMemberRecord,
   type OrganizationMemberRole,
   type OrganizationProfileDetails,
@@ -59,15 +97,20 @@ export class OrganizationDomainError extends Error {
     | 'DUPLICATE_CODE'
     | 'DUPLICATE_SLUG'
     | 'DUPLICATE_PREFIX'
+    | 'DUPLICATE_CONTACT_EMAIL'
     | 'INITIAL_ADMIN_NOT_FOUND'
     | 'INITIAL_ADMIN_INACTIVE'
     | 'TARGET_USER_NOT_FOUND'
     | 'TARGET_USER_INACTIVE'
     | 'CANNOT_DOWNGRADE_SUPER_ADMIN'
     | 'ORG_NOT_FOUND'
+    | 'ORG_DELETED'
     | 'INVALID_STATUS_TRANSITION'
     | 'INVALID_INITIAL_ADMIN_DATA'
-    | 'DUPLICATE_INITIAL_ADMIN_LOGIN';
+    | 'DUPLICATE_INITIAL_ADMIN_LOGIN'
+    | 'INVALID_WORK_LGA'
+    | 'BOUNDARY_MISSING'
+    | 'DELETE_BLOCKED';
 
   constructor(
     reason: OrganizationDomainError['reason'],
@@ -140,37 +183,66 @@ export async function recordOrganizationAuditEvent(input: {
   requestId?: string;
 }): Promise<OrganizationAuditEventRecord> {
   try {
-    const [inserted] = await db
-      .insert(organizationAuditEvents)
-      .values({
+    const safeDetails = redactSensitiveData(input.details ?? {});
+    const createdAt = new Date();
+
+    const inserted = await db.transaction(async (tx) => {
+      const lockKey = `m2_org_audit_${input.organizationId}`;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+      const [latest] = await tx
+        .select({ eventHash: organizationAuditEvents.eventHash })
+        .from(organizationAuditEvents)
+        .where(eq(organizationAuditEvents.organizationId, input.organizationId))
+        .orderBy(desc(organizationAuditEvents.id))
+        .limit(1);
+
+      const previousHash = latest?.eventHash ?? null;
+      const eventHash = computeAuditEventHash({
+        previousHash,
         organizationId: input.organizationId,
         actorUserId: input.actorUserId,
         actorRole: input.actorRole,
         action: input.action,
-        result: input.result,
         targetType: input.targetType,
         targetId: input.targetId ?? null,
-        details: input.details ?? {},
-        requestId: input.requestId ?? null,
-      })
-      .returning();
+        details: safeDetails,
+        createdAtIso: createdAt.toISOString(),
+      });
 
-    await db
-      .insert(auditEvents)
-      .values({
-        organizationId: input.organizationId,
-        actorUserId: input.actorUserId,
-        actorRole: input.actorRole,
-        action: input.action,
-        resourceType: input.targetType,
-        resourceId: input.targetId ?? null,
-        metadata: {
-          ...(input.details ?? {}),
+      const [saved] = await tx
+        .insert(organizationAuditEvents)
+        .values({
+          organizationId: input.organizationId,
+          actorUserId: input.actorUserId,
+          actorRole: input.actorRole,
+          action: input.action,
           result: input.result,
-        },
-        requestId: input.requestId ?? null,
-      })
-      .catch(() => undefined);
+          targetType: input.targetType,
+          targetId: input.targetId ?? null,
+          details: safeDetails,
+          requestId: input.requestId ?? null,
+          previousHash,
+          eventHash,
+          createdAt,
+        })
+        .returning();
+
+      return saved;
+    });
+
+    await recordAuditEvent({
+      organizationId: String(input.organizationId),
+      actorUserId: input.actorUserId ? String(input.actorUserId) : null,
+      actorRole: input.actorRole,
+      action: input.action as Parameters<typeof recordAuditEvent>[0]['action'],
+      resourceType: input.targetType,
+      resourceId: input.targetId ?? null,
+      metadata: {
+        ...safeDetails,
+        result: input.result,
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
 
     return {
       id: String(inserted.id),
@@ -192,6 +264,82 @@ export async function recordOrganizationAuditEvent(input: {
   }
 }
 
+type DrizzleTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function resolveAndValidateWorkLgaTx(
+  tx: DrizzleTx,
+  input: {
+    assignedWorkLgaCode?: string | null;
+    assignedWorkStateName?: string | null;
+    assignedWorkLgaName?: string | null;
+    requireBoundaryConfigured?: boolean;
+  },
+): Promise<{
+  lgaCode: string;
+  stateName: string;
+  lgaName: string;
+  geofenceConfigured: boolean;
+  boundaryReference: string | null;
+} | null> {
+  const rawCode = input.assignedWorkLgaCode?.trim();
+  const rawLgaName = input.assignedWorkLgaName?.trim();
+  if (!rawCode && !rawLgaName) {
+    return null;
+  }
+
+  const entry = rawCode
+    ? findNigeriaLgaByCode(rawCode)
+    : findNigeriaLgaByName(input.assignedWorkStateName, rawLgaName!);
+
+  if (!entry) {
+    throw new OrganizationDomainError(
+      'INVALID_WORK_LGA',
+      'Assigned Work LGA must be selected from the Nigerian LGA registry.',
+    );
+  }
+
+  const [boundary] = await tx
+    .select({
+      lgaCode: lgaBoundaries.lgaCode,
+      geometryType: lgaBoundaries.geometryType,
+      vertexCount: lgaBoundaries.vertexCount,
+      status: lgaBoundaries.status,
+      boundaryReference: lgaBoundaries.boundaryReference,
+    })
+    .from(lgaBoundaries)
+    .where(
+      and(
+        eq(lgaBoundaries.lgaCode, entry.lgaCode),
+        eq(lgaBoundaries.status, 'ACTIVE'),
+      ),
+    )
+    .limit(1);
+
+  const hasValidBoundary = Boolean(
+    boundary &&
+      (boundary.geometryType === 'Polygon' ||
+        boundary.geometryType === 'MultiPolygon') &&
+      Number(boundary.vertexCount) >= 4,
+  );
+
+  if (input.requireBoundaryConfigured && !hasValidBoundary) {
+    throw new OrganizationDomainError(
+      'BOUNDARY_MISSING',
+      `Geofencing cannot be marked complete for ${entry.lgaName} (${entry.stateName}) until a valid Polygon/MultiPolygon boundary is loaded for ${entry.lgaCode}.`,
+    );
+  }
+
+  return {
+    lgaCode: entry.lgaCode,
+    stateName: entry.stateName,
+    lgaName: entry.lgaName,
+    geofenceConfigured: hasValidBoundary,
+    boundaryReference: hasValidBoundary
+      ? boundary?.boundaryReference ?? null
+      : null,
+  };
+}
+
 export async function registerOrganizationWithInitialAdmin(input: {
   name: string;
   code: string;
@@ -201,6 +349,10 @@ export async function registerOrganizationWithInitialAdmin(input: {
   contactPhone?: string | null;
   address?: string | null;
   country?: string | null;
+  stateName?: string | null;
+  lgaName?: string | null;
+  assignedWorkLgaCode?: string | null;
+  requireBoundaryConfigured?: boolean;
   organizationType: OrganizationType;
   initialStatus?: 'PENDING' | 'ACTIVE';
   subscriptionReference?: string | null;
@@ -211,17 +363,21 @@ export async function registerOrganizationWithInitialAdmin(input: {
   initialAdminLoginId?: string | null;
   initialAdminPassword?: string | null;
   issueTemporaryPassword?: boolean;
+  optionalInitialPasswordChange?: boolean;
   sendActivationInvite?: boolean;
   actorUserId: number;
 }): Promise<{
   organization: Organization;
   primaryAdmin: OrganizationAdminSummary;
   initialAdminCreatedNew: boolean;
+  initialPassword?: string;
   temporaryPassword?: string;
+  optionalPasswordChange?: boolean;
   activationRequired: boolean;
   rawInviteToken?: string;
   inviteExpiresAt?: string;
   invitationId?: string;
+  workLgaGeofenceConfigured: boolean;
   verifiedTenantAccess: {
     organizationId: string;
     userId: string;
@@ -241,13 +397,21 @@ export async function registerOrganizationWithInitialAdmin(input: {
       (!input.initialAdminPassword || !input.initialAdminPassword.trim()),
   );
 
-  let generatedTempPassword: string | undefined;
-  let passwordHashToProvision: string | null = null;
-  const shouldUseTempPass = Boolean(
-    !useActivationInviteFlow &&
-      (input.issueTemporaryPassword ||
-        (input.createInitialAdmin && !input.initialAdminPassword)),
+  const allowAutoCreateAdmin =
+    input.createInitialAdmin !== false && !input.initialAdminUserId;
+
+  const strictMustChangePassword = Boolean(
+    !useActivationInviteFlow && input.issueTemporaryPassword === true,
   );
+  const enableOptionalFirstLoginChange = Boolean(
+    !useActivationInviteFlow &&
+      !strictMustChangePassword &&
+      input.optionalInitialPasswordChange !== false &&
+      (allowAutoCreateAdmin || Boolean(input.initialAdminPassword)),
+  );
+
+  let generatedInitialPassword: string | undefined;
+  let passwordHashToProvision: string | null = null;
 
   if (!useActivationInviteFlow) {
     if (input.initialAdminPassword && input.initialAdminPassword.trim().length > 0) {
@@ -259,9 +423,9 @@ export async function registerOrganizationWithInitialAdmin(input: {
         );
       }
       passwordHashToProvision = await hashPassword(input.initialAdminPassword);
-    } else if (shouldUseTempPass || input.createInitialAdmin) {
-      generatedTempPassword = generateTemporaryPassword(14);
-      passwordHashToProvision = await hashPassword(generatedTempPassword);
+    } else if (strictMustChangePassword || allowAutoCreateAdmin) {
+      generatedInitialPassword = generateTemporaryPassword(14);
+      passwordHashToProvision = await hashPassword(generatedInitialPassword);
     }
   }
 
@@ -295,20 +459,28 @@ export async function registerOrganizationWithInitialAdmin(input: {
         );
       }
 
-      const prefixLockKey = `m2_uid_prefix_${resolvedPrefix}`;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${prefixLockKey}))`);
-      const [existingByPrefix] = await tx
+      const [existingByEmail] = await tx
         .select({ id: organizations.id })
         .from(organizations)
-        .where(eq(organizations.orgPrefix, resolvedPrefix))
+        .where(
+          and(
+            eq(organizations.contactEmail, normalizedContactEmail),
+            isNull(organizations.deletedAt),
+          ),
+        )
         .limit(1);
 
-      if (existingByPrefix) {
+      if (existingByEmail) {
         throw new OrganizationDomainError(
-          'DUPLICATE_PREFIX',
-          `An organization with UID prefix "${resolvedPrefix}" already exists.`,
+          'DUPLICATE_CONTACT_EMAIL',
+          'An active organization is already registered with that organization email address.',
         );
       }
+
+      const resolvedWorkLga = await resolveAndValidateWorkLgaTx(tx, {
+        assignedWorkLgaCode: input.assignedWorkLgaCode,
+        requireBoundaryConfigured: input.requireBoundaryConfigured,
+      });
 
       const reservedOrgUid = await reserveOrganizationUidTx(tx, {
         prefix: resolvedPrefix,
@@ -339,13 +511,18 @@ export async function registerOrganizationWithInitialAdmin(input: {
           .limit(1);
         adminUser = adminRows[0];
 
-        if (!adminUser && !input.createInitialAdmin && !passwordHashToProvision && !useActivationInviteFlow) {
+        if (
+          !adminUser &&
+          input.createInitialAdmin === false &&
+          !input.initialAdminPassword &&
+          !useActivationInviteFlow
+        ) {
           throw new OrganizationDomainError(
             'INITIAL_ADMIN_NOT_FOUND',
             'Initial Organization Admin account was not found. Register or select an existing active user account.',
           );
         }
-      } else if (!input.createInitialAdmin) {
+      } else if (input.createInitialAdmin === false) {
         const adminRows = await tx
           .select()
           .from(users)
@@ -381,6 +558,12 @@ export async function registerOrganizationWithInitialAdmin(input: {
           contactPhone: input.contactPhone?.trim() || null,
           address: input.address?.trim() || null,
           country: input.country?.trim() || null,
+          stateName: input.stateName?.trim() || null,
+          lgaName: input.lgaName?.trim() || null,
+          assignedWorkLgaCode: resolvedWorkLga?.lgaCode ?? null,
+          assignedWorkStateName: resolvedWorkLga?.stateName ?? null,
+          assignedWorkLgaName: resolvedWorkLga?.lgaName ?? null,
+          geofenceConfigured: resolvedWorkLga?.geofenceConfigured ?? false,
           organizationType: input.organizationType,
           status: input.initialStatus ?? 'ACTIVE',
           subscriptionReference:
@@ -391,6 +574,30 @@ export async function registerOrganizationWithInitialAdmin(input: {
           primaryAdminUserId: adminUser?.id ?? null,
         })
         .returning();
+
+      if (resolvedWorkLga) {
+        await tx
+          .insert(organizationAttendancePolicies)
+          .values({
+            organizationId: insertedOrg.id,
+            defaultLgaCode: resolvedWorkLga.lgaCode,
+            defaultStateName: resolvedWorkLga.stateName,
+            defaultLgaName: resolvedWorkLga.lgaName,
+            updatedByUserId: input.actorUserId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [organizationAttendancePolicies.organizationId],
+            set: {
+              defaultLgaCode: resolvedWorkLga.lgaCode,
+              defaultStateName: resolvedWorkLga.stateName,
+              defaultLgaName: resolvedWorkLga.lgaName,
+              updatedByUserId: input.actorUserId,
+              updatedAt: now,
+            },
+          });
+      }
 
       let finalOrg = insertedOrg;
       let rawInviteToken: string | undefined;
@@ -425,7 +632,7 @@ export async function registerOrganizationWithInitialAdmin(input: {
             loginId: finalLoginId,
             assignedUid: allocated.assignedUid,
             email: targetEmail,
-            displayName: input.initialAdminName?.trim() || 'Company Admin',
+            displayName: input.initialAdminName?.trim() || 'Team Admin',
             platformRole: 'org_admin',
             accountStatus: useActivationInviteFlow ? 'pending_activation' : 'active',
           })
@@ -435,20 +642,20 @@ export async function registerOrganizationWithInitialAdmin(input: {
           const hashToStore =
             passwordHashToProvision ??
             (await hashPassword(
-              (generatedTempPassword = generateTemporaryPassword(14)),
+              (generatedInitialPassword = generateTemporaryPassword(14)),
             ));
-          const tempExpiresAt = new Date(
-            now.getTime() + env.tempCredentialTtlHours * 3600 * 1000,
-          );
+          const tempExpiresAt = strictMustChangePassword
+            ? new Date(now.getTime() + env.tempCredentialTtlHours * 3600 * 1000)
+            : null;
 
           await tx.insert(userCredentials).values({
             userId: createdAdmin.id,
             passwordHash: hashToStore,
             algorithm: 'scrypt',
             failedAttempts: 0,
-            mustChangePassword: shouldUseTempPass || Boolean(generatedTempPassword),
-            tempPasswordExpiresAt:
-              shouldUseTempPass || generatedTempPassword ? tempExpiresAt : null,
+            mustChangePassword: strictMustChangePassword,
+            optionalPasswordChange: enableOptionalFirstLoginChange,
+            tempPasswordExpiresAt: tempExpiresAt,
           });
         } else {
           rawInviteToken = generateOpaqueToken(32);
@@ -603,11 +810,20 @@ export async function registerOrganizationWithInitialAdmin(input: {
         },
         primaryAdmin,
         initialAdminCreatedNew,
-        temporaryPassword: generatedTempPassword,
+        initialPassword: initialAdminCreatedNew
+          ? generatedInitialPassword
+          : undefined,
+        temporaryPassword: initialAdminCreatedNew
+          ? generatedInitialPassword
+          : undefined,
+        optionalPasswordChange: initialAdminCreatedNew
+          ? enableOptionalFirstLoginChange
+          : false,
         activationRequired: Boolean(rawInviteToken),
         rawInviteToken,
         inviteExpiresAt: inviteExpiresAtIso,
         invitationId,
+        workLgaGeofenceConfigured: Boolean(resolvedWorkLga?.geofenceConfigured),
         verifiedTenantAccess: {
           organizationId: String(finalOrg.id),
           userId: String(adminUser.id),
@@ -651,19 +867,26 @@ export async function listOrganizationsAdvancedPaginated(input: {
   status?: OrganizationStatus;
   organizationType?: OrganizationType;
   country?: string;
+  stateName?: string;
+  assignedWorkLgaCode?: string;
 }): Promise<PaginatedResult<Organization>> {
   try {
     const offset = (input.page - 1) * input.limit;
-    const filters: SQL[] = [];
+    const filters: SQL[] = [isNull(organizations.deletedAt)];
 
     if (input.search && input.search.trim().length > 0) {
       const pattern = `%${input.search.trim()}%`;
       const searchCond = or(
         ilike(organizations.name, pattern),
+        ilike(organizations.orgUid, pattern),
         ilike(organizations.code, pattern),
         ilike(organizations.slug, pattern),
         ilike(organizations.contactEmail, pattern),
         ilike(organizations.country, pattern),
+        ilike(organizations.stateName, pattern),
+        ilike(organizations.lgaName, pattern),
+        ilike(organizations.assignedWorkLgaName, pattern),
+        ilike(organizations.assignedWorkStateName, pattern),
       );
       if (searchCond) {
         filters.push(searchCond);
@@ -680,6 +903,27 @@ export async function listOrganizationsAdvancedPaginated(input: {
 
     if (input.country && input.country.trim().length > 0) {
       filters.push(ilike(organizations.country, `%${input.country.trim()}%`));
+    }
+
+    if (input.stateName && input.stateName.trim().length > 0) {
+      filters.push(
+        or(
+          ilike(organizations.stateName, `%${input.stateName.trim()}%`),
+          ilike(
+            organizations.assignedWorkStateName,
+            `%${input.stateName.trim()}%`,
+          ),
+        )!,
+      );
+    }
+
+    if (input.assignedWorkLgaCode && input.assignedWorkLgaCode.trim().length > 0) {
+      filters.push(
+        eq(
+          organizations.assignedWorkLgaCode,
+          input.assignedWorkLgaCode.trim().toUpperCase(),
+        ),
+      );
     }
 
     let orgRows: (typeof organizations.$inferSelect)[];
@@ -826,7 +1070,9 @@ export async function getOrganizationProfileById(
     const orgRows = await db
       .select()
       .from(organizations)
-      .where(eq(organizations.id, organizationId))
+      .where(
+        and(eq(organizations.id, organizationId), isNull(organizations.deletedAt)),
+      )
       .limit(1);
 
     const org = orgRows[0];
@@ -999,12 +1245,29 @@ export async function updateOrganizationDetails(input: {
   contactPhone?: string | null;
   address?: string | null;
   country?: string | null;
+  stateName?: string | null;
+  lgaName?: string | null;
   organizationType?: OrganizationType;
   subscriptionReference?: string | null;
   orgPrefix?: string | null;
 }): Promise<Organization | null> {
   try {
     return await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(
+          and(
+            eq(organizations.id, input.organizationId),
+            isNull(organizations.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!existing) {
+        return null;
+      }
+
       if (input.orgPrefix !== undefined && input.orgPrefix !== null && input.orgPrefix.trim().length > 0) {
         await updateOrganizationPrefixTx(tx, {
           organizationId: input.organizationId,
@@ -1018,9 +1281,29 @@ export async function updateOrganizationDetails(input: {
 
       if (input.name !== undefined) updates.name = input.name.trim();
       if (input.contactEmail !== undefined) {
-        updates.contactEmail = input.contactEmail
+        const nextEmail = input.contactEmail
           ? input.contactEmail.trim().toLowerCase()
           : null;
+        if (nextEmail) {
+          const [dup] = await tx
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(
+              and(
+                eq(organizations.contactEmail, nextEmail),
+                ne(organizations.id, input.organizationId),
+                isNull(organizations.deletedAt),
+              ),
+            )
+            .limit(1);
+          if (dup) {
+            throw new OrganizationDomainError(
+              'DUPLICATE_CONTACT_EMAIL',
+              'Another active organization is already using that email address.',
+            );
+          }
+        }
+        updates.contactEmail = nextEmail;
       }
       if (input.contactPhone !== undefined) {
         updates.contactPhone = input.contactPhone ? input.contactPhone.trim() : null;
@@ -1030,6 +1313,12 @@ export async function updateOrganizationDetails(input: {
       }
       if (input.country !== undefined) {
         updates.country = input.country ? input.country.trim() : null;
+      }
+      if (input.stateName !== undefined) {
+        updates.stateName = input.stateName ? input.stateName.trim() : null;
+      }
+      if (input.lgaName !== undefined) {
+        updates.lgaName = input.lgaName ? input.lgaName.trim() : null;
       }
       if (input.organizationType !== undefined) {
         updates.organizationType = input.organizationType;
@@ -1068,11 +1357,16 @@ export async function transitionOrganizationStatus(input: {
   organization: Organization;
 }> {
   try {
-    return await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       const existingRows = await tx
         .select()
         .from(organizations)
-        .where(eq(organizations.id, input.organizationId))
+        .where(
+          and(
+            eq(organizations.id, input.organizationId),
+            isNull(organizations.deletedAt),
+          ),
+        )
         .limit(1);
 
       const existing = existingRows[0];
@@ -1099,20 +1393,76 @@ export async function transitionOrganizationStatus(input: {
         );
       }
 
+      const now = new Date();
       const [updated] = await tx
         .update(organizations)
         .set({
           status: input.targetStatus,
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where(eq(organizations.id, input.organizationId))
         .returning();
+
+      if (
+        input.targetStatus === 'SUSPENDED' ||
+        input.targetStatus === 'INACTIVE' ||
+        input.targetStatus === 'CLOSED'
+      ) {
+        const memberRows = await tx
+          .select({ userId: organizationMemberships.userId })
+          .from(organizationMemberships)
+          .innerJoin(users, eq(organizationMemberships.userId, users.id))
+          .where(
+            and(
+              eq(organizationMemberships.organizationId, input.organizationId),
+              sql`${users.platformRole} <> 'super_admin'`,
+            ),
+          );
+        const memberUserIds = Array.from(
+          new Set(memberRows.map((m) => m.userId)),
+        );
+
+        await tx
+          .update(authSessions)
+          .set({
+            revokedAt: now,
+            revokedReason: `organization_${input.targetStatus.toLowerCase()}`,
+          })
+          .where(
+            and(
+              isNull(authSessions.revokedAt),
+              memberUserIds.length > 0
+                ? or(
+                    eq(authSessions.activeOrganizationId, input.organizationId),
+                    inArray(authSessions.userId, memberUserIds),
+                  )
+                : eq(authSessions.activeOrganizationId, input.organizationId),
+            ),
+          );
+      }
 
       return {
         previousStatus,
         organization: mapOrganizationRow(updated),
       };
     });
+
+    if (
+      input.targetStatus === 'SUSPENDED' &&
+      result.previousStatus !== 'SUSPENDED'
+    ) {
+      await raiseSecurityAlert({
+        alertCode: 'ORG_SUSPENDED',
+        severity: 'HIGH',
+        category: 'tenant',
+        organizationId: input.organizationId,
+        title: `Organization ${result.organization.name} suspended`,
+        message: `Organization ${result.organization.name} (${result.organization.code}) transitioned from ${result.previousStatus} to SUSPENDED; active member sessions were revoked.`,
+        dispatchEmail: true,
+      }).catch(() => undefined);
+    }
+
+    return result;
   } catch (error) {
     if (error instanceof OrganizationDomainError) {
       throw error;
@@ -1148,7 +1498,12 @@ export async function assignOrganizationMemberRole(input: {
           primaryAdminUserId: organizations.primaryAdminUserId,
         })
         .from(organizations)
-        .where(eq(organizations.id, input.organizationId))
+        .where(
+          and(
+            eq(organizations.id, input.organizationId),
+            isNull(organizations.deletedAt),
+          ),
+        )
         .limit(1);
 
       const org = orgRows[0];
@@ -1486,4 +1841,563 @@ export async function listOrganizationAuditEventsPaginated(input: {
       cause: error,
     });
   }
+}
+
+export async function updateOrganizationWorkLga(input: {
+  organizationId: number;
+  assignedWorkLgaCode: string;
+  requireBoundaryConfigured?: boolean;
+  actorUserId: number;
+}): Promise<{
+  organization: Organization;
+  previousWorkLgaCode: string | null;
+  geofenceConfigured: boolean;
+}> {
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.id, input.organizationId),
+          isNull(organizations.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new OrganizationDomainError(
+        'ORG_NOT_FOUND',
+        'Organization was not found.',
+      );
+    }
+
+    const resolved = await resolveAndValidateWorkLgaTx(tx, {
+      assignedWorkLgaCode: input.assignedWorkLgaCode,
+      requireBoundaryConfigured: input.requireBoundaryConfigured,
+    });
+
+    if (!resolved) {
+      throw new OrganizationDomainError(
+        'INVALID_WORK_LGA',
+        'A valid Nigerian Work LGA code must be selected.',
+      );
+    }
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(organizations)
+      .set({
+        assignedWorkLgaCode: resolved.lgaCode,
+        assignedWorkStateName: resolved.stateName,
+        assignedWorkLgaName: resolved.lgaName,
+        geofenceConfigured: resolved.geofenceConfigured,
+        updatedAt: now,
+      })
+      .where(eq(organizations.id, input.organizationId))
+      .returning();
+
+    await tx
+      .insert(organizationAttendancePolicies)
+      .values({
+        organizationId: input.organizationId,
+        defaultLgaCode: resolved.lgaCode,
+        defaultStateName: resolved.stateName,
+        defaultLgaName: resolved.lgaName,
+        updatedByUserId: input.actorUserId,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [organizationAttendancePolicies.organizationId],
+        set: {
+          defaultLgaCode: resolved.lgaCode,
+          defaultStateName: resolved.stateName,
+          defaultLgaName: resolved.lgaName,
+          updatedByUserId: input.actorUserId,
+          updatedAt: now,
+        },
+      });
+
+    return {
+      organization: mapOrganizationRow(updated),
+      previousWorkLgaCode: existing.assignedWorkLgaCode ?? null,
+      geofenceConfigured: resolved.geofenceConfigured,
+    };
+  });
+}
+
+export async function correctOrganizationEmailIdentity(input: {
+  organizationId: number;
+  newEmail: string;
+  syncPrimaryAdminEmail?: boolean;
+}): Promise<{
+  organization: Organization;
+  previousEmail: string | null;
+  newEmail: string;
+  primaryAdminSynced: boolean;
+}> {
+  const normalizedNewEmail = input.newEmail.trim().toLowerCase();
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.id, input.organizationId),
+          isNull(organizations.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new OrganizationDomainError(
+        'ORG_NOT_FOUND',
+        'Organization was not found.',
+      );
+    }
+
+    const [dupOrg] = await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.contactEmail, normalizedNewEmail),
+          ne(organizations.id, input.organizationId),
+          isNull(organizations.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (dupOrg) {
+      throw new OrganizationDomainError(
+        'DUPLICATE_CONTACT_EMAIL',
+        'Another active organization is already registered with that email address.',
+      );
+    }
+
+    const now = new Date();
+    let primaryAdminSynced = false;
+
+    if (input.syncPrimaryAdminEmail && existing.primaryAdminUserId !== null) {
+      const [dupUser] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.email, normalizedNewEmail),
+            ne(users.id, existing.primaryAdminUserId),
+          ),
+        )
+        .limit(1);
+
+      if (dupUser) {
+        throw new OrganizationDomainError(
+          'DUPLICATE_CONTACT_EMAIL',
+          'Another platform user account is already using that email address.',
+        );
+      }
+
+      await tx
+        .update(users)
+        .set({
+          email: normalizedNewEmail,
+          updatedAt: now,
+        })
+        .where(eq(users.id, existing.primaryAdminUserId));
+      primaryAdminSynced = true;
+    }
+
+    const [updated] = await tx
+      .update(organizations)
+      .set({
+        contactEmail: normalizedNewEmail,
+        updatedAt: now,
+      })
+      .where(eq(organizations.id, input.organizationId))
+      .returning();
+
+    return {
+      organization: mapOrganizationRow(updated),
+      previousEmail: existing.contactEmail ?? null,
+      newEmail: normalizedNewEmail,
+      primaryAdminSynced,
+    };
+  });
+}
+
+export async function getOrganizationDeleteImpact(
+  organizationId: number,
+): Promise<OrganizationDeleteImpact | null> {
+  const [org] = await db
+    .select()
+    .from(organizations)
+    .where(
+      and(eq(organizations.id, organizationId), isNull(organizations.deletedAt)),
+    )
+    .limit(1);
+
+  if (!org) {
+    return null;
+  }
+
+  const [
+    [membersRow],
+    [activeMembersWhoLoggedInRow],
+    [activeSubsRow],
+    [subsRow],
+    [paymentsRow],
+    [submissionsRow],
+    [attendanceRow],
+    [gpsRow],
+    [filesRow],
+    [validationRow],
+    [collectRecordsRow],
+    [collectFormsRow],
+    [analysesRow],
+    [reportsRow],
+    [orgAuditRow],
+    [globalAuditRow],
+  ] = await Promise.all([
+    db
+      .select({ total: count() })
+      .from(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, organizationId),
+          ne(organizationMemberships.status, 'revoked'),
+        ),
+      ),
+    db
+      .select({ total: count() })
+      .from(organizationMemberships)
+      .innerJoin(users, eq(organizationMemberships.userId, users.id))
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, organizationId),
+          ne(organizationMemberships.status, 'revoked'),
+          sql`${users.lastLoginAt} IS NOT NULL`,
+        ),
+      ),
+    db
+      .select({ total: count() })
+      .from(organizationSubscriptions)
+      .where(
+        and(
+          eq(organizationSubscriptions.organizationId, organizationId),
+          eq(organizationSubscriptions.status, 'ACTIVE'),
+        ),
+      ),
+    db
+      .select({ total: count() })
+      .from(organizationSubscriptions)
+      .where(eq(organizationSubscriptions.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(paymentTransactions)
+      .where(eq(paymentTransactions.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(submissions)
+      .where(eq(submissions.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(attendanceSessions)
+      .where(eq(attendanceSessions.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(gpsCaptureLogs)
+      .where(eq(gpsCaptureLogs.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(storedFiles)
+      .where(eq(storedFiles.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(validationJobs)
+      .where(eq(validationJobs.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(collectRecords)
+      .where(eq(collectRecords.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(collectForms)
+      .where(eq(collectForms.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(savedAnalyses)
+      .where(eq(savedAnalyses.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(savedReports)
+      .where(eq(savedReports.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(organizationAuditEvents)
+      .where(eq(organizationAuditEvents.organizationId, organizationId)),
+    db
+      .select({ total: count() })
+      .from(auditEvents)
+      .where(eq(auditEvents.organizationId, organizationId)),
+  ]);
+
+  const memberCount = Number(membersRow?.total ?? 0);
+  const loggedInMembers = Number(activeMembersWhoLoggedInRow?.total ?? 0);
+  const activeSubscriptionCount = Number(activeSubsRow?.total ?? 0);
+  const subscriptionCount = Number(subsRow?.total ?? 0);
+  const paymentTransactionCount = Number(paymentsRow?.total ?? 0);
+  const submissionCount = Number(submissionsRow?.total ?? 0);
+  const attendanceSessionCount = Number(attendanceRow?.total ?? 0);
+  const gpsCaptureLogCount = Number(gpsRow?.total ?? 0);
+  const storedFileCount = Number(filesRow?.total ?? 0);
+  const validationJobCount = Number(validationRow?.total ?? 0);
+  const collectRecordCount = Number(collectRecordsRow?.total ?? 0);
+  const collectFormCount = Number(collectFormsRow?.total ?? 0);
+  const savedAnalysisCount = Number(analysesRow?.total ?? 0);
+  const savedReportCount = Number(reportsRow?.total ?? 0);
+  const auditEventCount =
+    Number(orgAuditRow?.total ?? 0) + Number(globalAuditRow?.total ?? 0);
+
+  const blockReasons: string[] = [];
+  if (memberCount > 1 || loggedInMembers > 0) {
+    blockReasons.push(
+      `${memberCount} member assignment(s) (${loggedInMembers} signed-in user account(s))`,
+    );
+  }
+  if (subscriptionCount > 0 || paymentTransactionCount > 0) {
+    blockReasons.push(
+      `${subscriptionCount} subscription record(s) and ${paymentTransactionCount} payment transaction(s)`,
+    );
+  }
+  if (submissionCount > 0) {
+    blockReasons.push(`${submissionCount} submission record(s)`);
+  }
+  if (attendanceSessionCount > 0 || gpsCaptureLogCount > 0) {
+    blockReasons.push(
+      `${attendanceSessionCount} attendance session(s) and ${gpsCaptureLogCount} GPS capture log(s)`,
+    );
+  }
+  if (storedFileCount > 0) {
+    blockReasons.push(`${storedFileCount} stored file(s)`);
+  }
+  if (
+    validationJobCount > 0 ||
+    collectRecordCount > 0 ||
+    collectFormCount > 0 ||
+    savedAnalysisCount > 0 ||
+    savedReportCount > 0
+  ) {
+    blockReasons.push(
+      `${validationJobCount} validation job(s), ${collectFormCount + collectRecordCount} collect item(s), ${savedAnalysisCount} analysis item(s), and ${savedReportCount} report(s)`,
+    );
+  }
+
+  const protectedRecordCount =
+    subscriptionCount +
+    paymentTransactionCount +
+    submissionCount +
+    attendanceSessionCount +
+    gpsCaptureLogCount +
+    storedFileCount +
+    validationJobCount +
+    collectRecordCount +
+    collectFormCount +
+    savedAnalysisCount +
+    savedReportCount +
+    (memberCount > 1 || loggedInMembers > 0 ? memberCount : 0);
+
+  const canHardDelete = blockReasons.length === 0;
+  const status = normalizeOrganizationStatus(org.status);
+  const recommendedActions: ('suspend' | 'close' | 'archive')[] =
+    status === 'CLOSED'
+      ? ['archive']
+      : ['suspend', 'close', 'archive'];
+
+  return {
+    organizationId: String(org.id),
+    organizationName: org.name,
+    orgUid: org.orgUid ?? null,
+    status,
+    memberCount,
+    activeSubscriptionCount,
+    subscriptionCount,
+    paymentTransactionCount,
+    submissionCount,
+    attendanceSessionCount,
+    gpsCaptureLogCount,
+    storedFileCount,
+    validationJobCount,
+    collectRecordCount,
+    collectFormCount,
+    savedAnalysisCount,
+    savedReportCount,
+    auditEventCount,
+    protectedRecordCount,
+    canHardDelete,
+    recommendedActions,
+    blockReasons,
+  };
+}
+
+export async function deleteOrArchiveOrganization(input: {
+  organizationId: number;
+  mode: 'delete' | 'archive';
+  reason?: string | null;
+  actorUserId: number;
+}): Promise<{
+  outcome: 'deleted' | 'archived';
+  organization: Organization;
+  impact: OrganizationDeleteImpact;
+}> {
+  const impact = await getOrganizationDeleteImpact(input.organizationId);
+  if (!impact) {
+    throw new OrganizationDomainError(
+      'ORG_NOT_FOUND',
+      'Organization was not found or has already been removed.',
+    );
+  }
+
+  if (input.mode === 'delete' && !impact.canHardDelete) {
+    throw new OrganizationDomainError(
+      'DELETE_BLOCKED',
+      `Organization cannot be deleted because protected records exist (${impact.blockReasons.join('; ')}). Suspend, close, or archive this organization instead to preserve history.`,
+    );
+  }
+
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    const memberRows = await tx
+      .select({ userId: organizationMemberships.userId })
+      .from(organizationMemberships)
+      .innerJoin(users, eq(organizationMemberships.userId, users.id))
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, input.organizationId),
+          sql`${users.platformRole} <> 'super_admin'`,
+        ),
+      );
+    const memberUserIds = Array.from(new Set(memberRows.map((m) => m.userId)));
+
+    await tx
+      .update(authSessions)
+      .set({
+        revokedAt: now,
+        revokedReason:
+          input.mode === 'delete'
+            ? 'organization_deleted'
+            : 'organization_archived',
+      })
+      .where(
+        and(
+          isNull(authSessions.revokedAt),
+          memberUserIds.length > 0
+            ? or(
+                eq(authSessions.activeOrganizationId, input.organizationId),
+                inArray(authSessions.userId, memberUserIds),
+              )
+            : eq(authSessions.activeOrganizationId, input.organizationId),
+        ),
+      );
+
+    // Safe archival / soft-delete never triggers ON DELETE CASCADE on financial, audit, or attendance records.
+    const [updated] = await tx
+      .update(organizations)
+      .set({
+        status: 'CLOSED',
+        archivedAt: now,
+        deletedAt: input.mode === 'delete' ? now : null,
+        deletedByUserId: input.mode === 'delete' ? input.actorUserId : null,
+        deletionReason: input.reason?.trim() || null,
+        updatedAt: now,
+      })
+      .where(eq(organizations.id, input.organizationId))
+      .returning();
+
+    return {
+      outcome: input.mode === 'delete' ? 'deleted' : 'archived',
+      organization: mapOrganizationRow(updated),
+      impact,
+    };
+  });
+}
+
+export async function listEligibleAdminCandidates(input: {
+  search?: string;
+  organizationId?: number;
+  limit?: number;
+}): Promise<readonly EligibleAdminCandidate[]> {
+  const limit = Math.min(Math.max(1, input.limit ?? 20), 50);
+  const filters: SQL[] = [
+    ne(users.platformRole, 'super_admin'),
+    eq(users.accountStatus, 'active'),
+  ];
+
+  if (input.search && input.search.trim().length > 0) {
+    const pattern = `%${input.search.trim()}%`;
+    const cond = or(
+      ilike(users.email, pattern),
+      ilike(users.displayName, pattern),
+      ilike(users.assignedUid, pattern),
+      ilike(users.loginId, pattern),
+    );
+    if (cond) {
+      filters.push(cond);
+    }
+  }
+
+  const candidateRows = await db
+    .select()
+    .from(users)
+    .where(and(...filters))
+    .orderBy(desc(users.createdAt))
+    .limit(limit);
+
+  if (candidateRows.length === 0) {
+    return [];
+  }
+
+  const membershipByUserId = new Map<number, OrganizationMemberRole>();
+  if (input.organizationId) {
+    const memberships = await db
+      .select({
+        userId: organizationMemberships.userId,
+        role: organizationMemberships.role,
+      })
+      .from(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, input.organizationId),
+          inArray(
+            organizationMemberships.userId,
+            candidateRows.map((u) => u.id),
+          ),
+          ne(organizationMemberships.status, 'revoked'),
+        ),
+      );
+    for (const m of memberships) {
+      membershipByUserId.set(m.userId, normalizeMemberRole(m.role));
+    }
+  }
+
+  return candidateRows.map((u) => {
+    const existingRole = membershipByUserId.get(u.id) ?? null;
+    return {
+      userId: String(u.id),
+      assignedUid: u.assignedUid ?? null,
+      loginId: u.loginId ?? null,
+      email: u.email,
+      displayName: u.displayName ?? null,
+      accountStatus: normalizeAccountStatus(u.accountStatus),
+      platformRole:
+        u.platformRole === 'org_admin'
+          ? 'org_admin'
+          : u.platformRole === 'super_admin'
+            ? 'super_admin'
+            : 'org_user',
+      alreadyMember: existingRole !== null,
+      currentOrgRole: existingRole,
+    };
+  });
 }

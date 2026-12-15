@@ -343,10 +343,10 @@ describe('M2 Report Registration, UID Activation & Personnel Credentials Integra
     // Unique prefixes derived from runId so parallel/repeated runs never collide
     const prefixSuffix = runId.slice(0, 3).toUpperCase();
     orgAInitialPrefix = `P${prefixSuffix}A`;
-    orgAPrefix = `P${prefixSuffix}X`;
+    orgAPrefix = orgAInitialPrefix;
     orgBPrefix = `P${prefixSuffix}B`;
 
-    // Register Org A using existing super_admin as owner first so we can verify prefix update BEFORE member UIDs exist
+    // Register Org A using existing super_admin as owner
     const draftOrgRes = await superClient.post<{
       organization: Organization;
     }>('/organizations', {
@@ -368,13 +368,12 @@ describe('M2 Report Registration, UID Activation & Personnel Credentials Integra
       `${orgAInitialPrefix}-001-M2`,
     );
 
-    // Update Org A prefix BEFORE any member UIDs are issued (allowed)
-    const updatedOrgRes = await superClient.patch<Organization>(
-      `/organizations/${orgAId}`,
-      { orgPrefix: orgAPrefix },
-    );
-    expect(updatedOrgRes.data.orgPrefix).toBe(orgAPrefix);
-    expect(updatedOrgRes.data.orgUid).toBe(`${orgAPrefix}-001-M2`);
+    // M2R-ORG-REGISTRATION-UID-004: Generated Organization UID is permanent & immutable
+    await expect(
+      superClient.patch<Organization>(`/organizations/${orgAId}`, {
+        orgPrefix: `P${prefixSuffix}X`,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
 
     // Register Org B with its own prefix and sendActivationInvite: true while email provider is unconfigured
     const orgBAdminEmail = `orgb-admin-${runId}@m2test.local`;
@@ -422,21 +421,27 @@ describe('M2 Report Registration, UID Activation & Personnel Credentials Integra
       true,
     );
 
-    // Duplicate orgPrefix across organizations must fail with 409 Conflict
-    await expect(
-      superClient.post('/organizations', {
-        name: `Duplicate Prefix Org ${runId}`,
-        code: `DUP-${runId.toUpperCase()}`,
-        orgPrefix: orgBPrefix,
-        slug: `dup-${runId}`,
-        contactEmail: `dup-${runId}@m2test.local`,
-        organizationType: 'enterprise',
-        initialStatus: 'ACTIVE',
-        createInitialAdmin: true,
-        initialAdminEmail: `dup-admin-${runId}@m2test.local`,
-        sendActivationInvite: true,
-      }),
-    ).rejects.toMatchObject({ status: 409, code: 'CONFLICT' });
+    // Registering another organization with the same approved prefix allocates the next sequential UID without collision
+    const secondPrefixOrg = await superClient.post<{
+      organization: Organization;
+      primaryAdmin: { userId: string };
+    }>('/organizations', {
+      name: `Sequential Prefix Org ${runId}`,
+      code: `SEQP-${runId.toUpperCase()}`,
+      orgPrefix: orgBPrefix,
+      slug: `seqp-${runId}`,
+      contactEmail: `seqp-${runId}@m2test.local`,
+      organizationType: 'enterprise',
+      initialStatus: 'ACTIVE',
+      createInitialAdmin: true,
+      initialAdminEmail: `seqp-admin-${runId}@m2test.local`,
+      sendActivationInvite: true,
+    });
+    createdOrgIds.push(Number(secondPrefixOrg.data.organization.id));
+    createdUserIds.push(Number(secondPrefixOrg.data.primaryAdmin.userId));
+    expect(secondPrefixOrg.data.organization.orgUid).toBe(
+      `${orgBPrefix}-003-M2`,
+    );
 
     // Activate Org B admin and log in
     const anon = new M2ApiClient({ baseUrl });

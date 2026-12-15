@@ -82,6 +82,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
   let orgBAdminId = 0;
 
   let orgAId = 0;
+  let orgAUid = '';
   let orgBId = 0;
   let orgAValJobId = 0;
   let orgAFormId = 0;
@@ -214,6 +215,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
       })
       .returning();
     orgAId = orgA.id;
+    orgAUid = orgA.orgUid ?? '';
     createdOrgIds.push(orgA.id);
 
     const [orgB] = await db
@@ -718,7 +720,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
       expect(dash.data.kpis.failedSynchronizationsCount).toBe(1);
 
       // Cross-tenant attempt using OrgB header is blocked
-      const crossClient = await signInClient(orgAAdminEmail, orgBId);
+      const crossClient = await signInClient(orgAUid, orgBId);
       await expect(
         crossClient.get('/reports/dashboards/org-admin'),
       ).rejects.toMatchObject({ status: 403 });
@@ -749,7 +751,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
     });
 
     it('invalidates cached dashboards when new organization data is persisted', async () => {
-      const orgAAdmin = await signInClient(orgAAdminEmail, orgAId);
+      const orgAAdmin = await signInClient(orgAUid, orgAId);
       const first = await orgAAdmin.get<OrgAdminDashboardData>(
         '/reports/dashboards/org-admin?preset=today',
       );
@@ -785,7 +787,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
 
   describe('Integration: Unified Reporting Categories, Async Runs, Saved Reports & Granular RBAC', () => {
     it('executes all 8 report categories for Team Admin and enforces org_user boundaries', async () => {
-      const orgAAdmin = await signInClient(orgAAdminEmail, orgAId);
+      const orgAAdmin = await signInClient(orgAUid, orgAId);
       const user1 = await signInClient(orgAUser1Email, orgAId);
 
       // Metadata hides organization_activities from org_user
@@ -963,7 +965,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
 
   describe('Integration: Module 006 Unified Report Exports (XLSX, CSV, PDF) & Share Links', () => {
     it('exports unified reports in Excel (.xlsx), CSV (.csv), and PDF (.pdf) with download, share link, and audit trail', async () => {
-      const orgAAdmin = await signInClient(orgAAdminEmail, orgAId);
+      const orgAAdmin = await signInClient(orgAUid, orgAId);
 
       // 1) XLSX
       const xlsxRes = await orgAAdmin.post<ReportExportResponse>(

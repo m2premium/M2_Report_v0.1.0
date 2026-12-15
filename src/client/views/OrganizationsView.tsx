@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { NIGERIA_STATES_AND_LGAS } from '../../shared/data/nigeriaLgas.ts';
+import type { LgaBoundarySummary } from '../../shared/types/attendanceGps.ts';
 import type {
   OrganizationAuditEventRecord,
   PaginatedResult,
 } from '../../shared/types/common.ts';
 import type {
+  EligibleAdminCandidate,
   Organization,
   OrganizationAdminSummary,
+  OrganizationDeleteImpact,
   OrganizationMemberRecord,
   OrganizationProfileDetails,
   OrganizationStatus,
@@ -93,11 +97,16 @@ export default function OrganizationsView() {
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
+  const [stateFilter, setStateFilter] = useState<string>('ALL');
 
   const [data, setData] = useState<PaginatedResult<Organization> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  // Nigerian Work LGA directory & boundary status
+  const [lgaDirectory, setLgaDirectory] = useState<LgaBoundarySummary[]>([]);
+  const [lgaDirectoryLoaded, setLgaDirectoryLoaded] = useState(false);
 
   // Registration form
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -110,31 +119,41 @@ export default function OrganizationsView() {
   const [slugEdited, setSlugEdited] = useState(false);
   const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
-  const [country, setCountry] = useState('');
+  const [country, setCountry] = useState('Nigeria');
+  const [stateName, setStateName] = useState('');
+  const [lgaName, setLgaName] = useState('');
   const [address, setAddress] = useState('');
   const [organizationType, setOrganizationType] =
     useState<OrganizationType>('enterprise');
+  const [subscriptionReference, setSubscriptionReference] = useState('');
+  const [workStateFilter, setWorkStateFilter] = useState('');
+  const [assignedWorkLgaCode, setAssignedWorkLgaCode] = useState('');
+  const [requireBoundaryConfigured, setRequireBoundaryConfigured] =
+    useState(false);
   const [initialStatus, setInitialStatus] = useState<'ACTIVE' | 'PENDING'>('ACTIVE');
   const [createInitialAdmin, setCreateInitialAdmin] = useState(true);
-  const [initialAdminEmail, setInitialAdminEmail] = useState(
-    principal?.email ?? '',
-  );
+  const [initialAdminEmail, setInitialAdminEmail] = useState('');
   const [initialAdminName, setInitialAdminName] = useState('');
   const [initialAdminLoginId, setInitialAdminLoginId] = useState('');
+  const [existingAdminUserId, setExistingAdminUserId] = useState('');
   const [adminOnboardingMode, setAdminOnboardingMode] = useState<
-    'activation_invite' | 'temp_password'
-  >('activation_invite');
+    'standard_initial' | 'temp_password' | 'activation_invite'
+  >('standard_initial');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [provisionedCredentials, setProvisionedCredentials] = useState<{
     orgName: string;
     orgUid: string | null;
+    orgEmail: string | null;
     adminEmail: string;
     adminLoginId: string | null;
     adminUid: string | null;
-    temporaryPassword: string | null;
+    initialPassword: string | null;
+    optionalPasswordChange: boolean;
     rawInviteToken: string | null;
     activationRequired: boolean;
+    workLgaLabel: string | null;
+    workLgaGeofenceConfigured: boolean;
     notificationStatus: string | null;
     notificationError: string | null;
     requiresEmailConfig: boolean;
@@ -160,23 +179,51 @@ export default function OrganizationsView() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  // Edit profile state in inspector
+  // Edit profile state in inspector (contactEmail & orgUid immutable here)
   const [editName, setEditName] = useState('');
-  const [editOrgPrefix, setEditOrgPrefix] = useState('');
-  const [editContactEmail, setEditContactEmail] = useState('');
   const [editContactPhone, setEditContactPhone] = useState('');
   const [editCountry, setEditCountry] = useState('');
+  const [editStateName, setEditStateName] = useState('');
+  const [editLgaName, setEditLgaName] = useState('');
   const [editAddress, setEditAddress] = useState('');
   const [editType, setEditType] = useState<OrganizationType>('enterprise');
   const [editSubRef, setEditSubRef] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Status transition & Admin assignment in inspector
+  // Work LGA management in inspector
+  const [editWorkState, setEditWorkState] = useState('');
+  const [editWorkLgaCode, setEditWorkLgaCode] = useState('');
+  const [savingWorkLga, setSavingWorkLga] = useState(false);
+
+  // Audited email correction modal/panel
+  const [showEmailCorrection, setShowEmailCorrection] = useState(false);
+  const [correctionNewEmail, setCorrectionNewEmail] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [correctionSyncAdmin, setCorrectionSyncAdmin] = useState(true);
+  const [savingEmailCorrection, setSavingEmailCorrection] = useState(false);
+
+  // Status transition & Eligible Team Admin search/assignment in inspector
   const [statusReason, setStatusReason] = useState('');
   const [transitioningStatus, setTransitioningStatus] = useState(false);
+  const [adminCandidateSearch, setAdminCandidateSearch] = useState('');
+  const [eligibleCandidates, setEligibleCandidates] = useState<
+    readonly EligibleAdminCandidate[]
+  >([]);
+  const [selectedCandidateId, setSelectedCandidateId] = useState('');
   const [assignAdminEmail, setAssignAdminEmail] = useState('');
   const [makePrimaryAdmin, setMakePrimaryAdmin] = useState(true);
   const [assigningAdmin, setAssigningAdmin] = useState(false);
+
+  // Safe Delete / Archival Modal state
+  const [deleteTargetOrg, setDeleteTargetOrg] = useState<Organization | null>(
+    null,
+  );
+  const [deleteImpact, setDeleteImpact] =
+    useState<OrganizationDeleteImpact | null>(null);
+  const [deleteImpactLoading, setDeleteImpactLoading] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [executingDeleteAction, setExecutingDeleteAction] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -185,6 +232,34 @@ export default function OrganizationsView() {
     }, 220);
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
+
+  const loadWorkLgaDirectory = useCallback(async () => {
+    if (lgaDirectoryLoaded) return;
+    try {
+      const res = await apiClient.get<{
+        lgas: LgaBoundarySummary[];
+        configuredCount: number;
+        totalNigerianLgaCount: number;
+      }>('/organizations/work-lga-directory');
+      const items = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray(res.data?.lgas)
+          ? res.data.lgas
+          : [];
+      if (items.length > 0) {
+        setLgaDirectory(items);
+        setLgaDirectoryLoaded(true);
+      }
+    } catch {
+      // Non-fatal; fallback to static state/LGA list when needed
+    }
+  }, [apiClient, lgaDirectoryLoaded]);
+
+  useEffect(() => {
+    if (showCreateForm || selectedOrgId) {
+      void loadWorkLgaDirectory();
+    }
+  }, [showCreateForm, selectedOrgId, loadWorkLgaDirectory]);
 
   const loadOrganizations = useCallback(async () => {
     setLoading(true);
@@ -197,6 +272,7 @@ export default function OrganizationsView() {
       if (debouncedQuery.trim()) params.set('q', debouncedQuery.trim());
       if (statusFilter !== 'ALL') params.set('status', statusFilter);
       if (typeFilter !== 'ALL') params.set('organizationType', typeFilter);
+      if (stateFilter !== 'ALL') params.set('stateName', stateFilter);
 
       const [response, notifRes] = await Promise.all([
         apiClient.get<PaginatedResult<Organization>>(
@@ -221,11 +297,77 @@ export default function OrganizationsView() {
     } finally {
       setLoading(false);
     }
-  }, [apiClient, page, debouncedQuery, statusFilter, typeFilter]);
+  }, [apiClient, page, debouncedQuery, statusFilter, typeFilter, stateFilter]);
 
   useEffect(() => {
     void loadOrganizations();
   }, [loadOrganizations]);
+
+  const loadEligibleCandidates = useCallback(
+    async (query: string, orgId?: string) => {
+      try {
+        const params = new URLSearchParams({ limit: '15' });
+        if (query.trim()) params.set('q', query.trim());
+        if (orgId) params.set('organizationId', orgId);
+        const res = await apiClient.get<{ items: EligibleAdminCandidate[] }>(
+          `/admin/users/eligible?${params.toString()}`,
+        );
+        setEligibleCandidates(res.data.items);
+      } catch {
+        setEligibleCandidates([]);
+      }
+    },
+    [apiClient],
+  );
+
+  useEffect(() => {
+    if (!showCreateForm && !selectedOrgId) return;
+    const timer = window.setTimeout(() => {
+      void loadEligibleCandidates(
+        adminCandidateSearch,
+        selectedOrgId ?? undefined,
+      );
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [showCreateForm, selectedOrgId, adminCandidateSearch, loadEligibleCandidates]);
+
+  const lgaByCode = useMemo(() => {
+    const map = new Map<string, LgaBoundarySummary>();
+    for (const entry of lgaDirectory) {
+      map.set(entry.lgaCode, entry);
+    }
+    return map;
+  }, [lgaDirectory]);
+
+  const workLgaOptionsForCreate = useMemo(() => {
+    if (!workStateFilter) return lgaDirectory;
+    return lgaDirectory.filter((l) => l.stateName === workStateFilter);
+  }, [lgaDirectory, workStateFilter]);
+
+  const workLgaOptionsForEdit = useMemo(() => {
+    if (!editWorkState) return lgaDirectory;
+    return lgaDirectory.filter((l) => l.stateName === editWorkState);
+  }, [lgaDirectory, editWorkState]);
+
+  const selectedCreateWorkLga = assignedWorkLgaCode
+    ? lgaByCode.get(assignedWorkLgaCode) ?? null
+    : null;
+
+  const selectedEditWorkLga = editWorkLgaCode
+    ? lgaByCode.get(editWorkLgaCode) ?? null
+    : null;
+
+  const stateLgaOptionsForCreate = useMemo(() => {
+    const match = NIGERIA_STATES_AND_LGAS.find((s) => s.stateName === stateName);
+    return match ? match.lgas : [];
+  }, [stateName]);
+
+  const stateLgaOptionsForEdit = useMemo(() => {
+    const match = NIGERIA_STATES_AND_LGAS.find(
+      (s) => s.stateName === editStateName,
+    );
+    return match ? match.lgas : [];
+  }, [editStateName]);
 
   const handleResendNotification = async (notificationId: string) => {
     setError(null);
@@ -256,6 +398,9 @@ export default function OrganizationsView() {
       setSelectedOrgId(orgId);
       setDetailLoading(true);
       setDetailError(null);
+      setShowEmailCorrection(false);
+      setCorrectionNewEmail('');
+      setCorrectionReason('');
       try {
         const [profileRes, usersRes, auditRes] = await Promise.all([
           apiClient.get<OrganizationProfileDetails>(`/organizations/${orgId}`),
@@ -273,13 +418,17 @@ export default function OrganizationsView() {
         setSelectedAuditEvents(auditRes.data.items);
 
         setEditName(prof.organization.name);
-        setEditOrgPrefix(prof.organization.orgPrefix ?? '');
-        setEditContactEmail(prof.organization.contactEmail ?? '');
         setEditContactPhone(prof.organization.contactPhone ?? '');
         setEditCountry(prof.organization.country ?? '');
+        setEditStateName(prof.organization.stateName ?? '');
+        setEditLgaName(prof.organization.lgaName ?? '');
         setEditAddress(prof.organization.address ?? '');
         setEditType(prof.organization.organizationType);
         setEditSubRef(prof.organization.subscriptionReference ?? '');
+        setEditWorkState(prof.organization.assignedWorkStateName ?? '');
+        setEditWorkLgaCode(prof.organization.assignedWorkLgaCode ?? '');
+        setSelectedCandidateId('');
+        setAssignAdminEmail('');
       } catch (err) {
         setDetailError(
           err instanceof Error
@@ -327,20 +476,28 @@ export default function OrganizationsView() {
       return;
     }
     if (normalizedPrefix.length < 2 || normalizedPrefix.length > 8) {
-      setFormError('Organization UID prefix must be 2 to 8 alphanumeric characters.');
+      setFormError(
+        'Approved UID prefix must be 2 to 8 uppercase letters or numbers.',
+      );
       return;
     }
     if (!contactEmail.trim() || !contactEmail.includes('@')) {
-      setFormError('A valid contact email is required.');
+      setFormError('A valid organization email address is required.');
+      return;
+    }
+    if (!assignedWorkLgaCode) {
+      setFormError(
+        'Please select an Assigned Work LGA from the Nigerian LGA registry.',
+      );
       return;
     }
     if (
       createInitialAdmin &&
       adminOnboardingMode === 'activation_invite' &&
-      (!initialAdminEmail.trim() || !initialAdminEmail.includes('@'))
+      !(initialAdminEmail.trim() || contactEmail.trim()).includes('@')
     ) {
       setFormError(
-        'A valid Company Admin email address is required to send an activation link.',
+        'A valid Team Admin email address is required to generate an activation link.',
       );
       return;
     }
@@ -349,15 +506,20 @@ export default function OrganizationsView() {
       createInitialAdmin && adminOnboardingMode === 'temp_password';
     const useActivationInvite =
       createInitialAdmin && adminOnboardingMode === 'activation_invite';
+    const useOptionalInitialChange =
+      createInitialAdmin && adminOnboardingMode === 'standard_initial';
 
     setSubmitting(true);
     try {
       const created = await apiClient.post<{
         organization: Organization;
         primaryAdmin: OrganizationAdminSummary;
+        initialPassword?: string;
         temporaryPassword?: string;
+        optionalPasswordChange?: boolean;
         rawInviteToken?: string;
         activationRequired?: boolean;
+        workLgaGeofenceConfigured?: boolean;
         notifications?: {
           organization?: RegistrationNotificationRecord | null;
           companyAdmin?: RegistrationNotificationRecord | null;
@@ -370,11 +532,21 @@ export default function OrganizationsView() {
         contactEmail: contactEmail.trim(),
         contactPhone: contactPhone.trim() || null,
         country: country.trim() || null,
+        stateName: stateName.trim() || null,
+        lgaName: lgaName.trim() || null,
         address: address.trim() || null,
+        assignedWorkLgaCode: assignedWorkLgaCode || null,
+        requireBoundaryConfigured,
         organizationType,
+        subscriptionReference: subscriptionReference.trim() || null,
         initialStatus,
         createInitialAdmin,
-        initialAdminEmail: initialAdminEmail.trim() || undefined,
+        initialAdminUserId:
+          !createInitialAdmin && existingAdminUserId
+            ? Number(existingAdminUserId)
+            : undefined,
+        initialAdminEmail:
+          initialAdminEmail.trim() || contactEmail.trim() || undefined,
         initialAdminName: createInitialAdmin
           ? initialAdminName.trim() || undefined
           : undefined,
@@ -382,29 +554,35 @@ export default function OrganizationsView() {
           ? initialAdminLoginId.trim() || undefined
           : undefined,
         issueTemporaryPassword: useTempPassword,
+        optionalInitialPasswordChange: useOptionalInitialChange,
         sendActivationInvite: useActivationInvite,
       });
 
       const adminNotif = created.data.notifications?.companyAdmin ?? null;
-      if (
-        created.data.temporaryPassword ||
-        created.data.rawInviteToken ||
-        created.data.organization.orgUid
-      ) {
-        setProvisionedCredentials({
-          orgName: created.data.organization.name,
-          orgUid: created.data.organization.orgUid ?? null,
-          adminEmail: created.data.primaryAdmin.email,
-          adminLoginId: created.data.primaryAdmin.loginId ?? null,
-          adminUid: created.data.primaryAdmin.assignedUid ?? null,
-          temporaryPassword: created.data.temporaryPassword ?? null,
-          rawInviteToken: created.data.rawInviteToken ?? null,
-          activationRequired: Boolean(created.data.activationRequired),
-          notificationStatus: adminNotif?.status ?? null,
-          notificationError: adminNotif?.errorMessage ?? null,
-          requiresEmailConfig: Boolean(adminNotif?.requiresConfiguration),
-        });
-      }
+      const issuedPwd =
+        created.data.initialPassword ?? created.data.temporaryPassword ?? null;
+      const org = created.data.organization;
+      setProvisionedCredentials({
+        orgName: org.name,
+        orgUid: org.orgUid ?? null,
+        orgEmail: org.contactEmail ?? null,
+        adminEmail: created.data.primaryAdmin.email,
+        adminLoginId: created.data.primaryAdmin.loginId ?? null,
+        adminUid: created.data.primaryAdmin.assignedUid ?? null,
+        initialPassword: issuedPwd,
+        optionalPasswordChange: Boolean(created.data.optionalPasswordChange),
+        rawInviteToken: created.data.rawInviteToken ?? null,
+        activationRequired: Boolean(created.data.activationRequired),
+        workLgaLabel: org.assignedWorkLgaName
+          ? `${org.assignedWorkLgaName}${org.assignedWorkStateName ? `, ${org.assignedWorkStateName}` : ''}`
+          : null,
+        workLgaGeofenceConfigured: Boolean(
+          created.data.workLgaGeofenceConfigured ?? org.geofenceConfigured,
+        ),
+        notificationStatus: adminNotif?.status ?? null,
+        notificationError: adminNotif?.errorMessage ?? null,
+        requiresEmailConfig: Boolean(adminNotif?.requiresConfiguration),
+      });
 
       setName('');
       setCode('');
@@ -415,18 +593,25 @@ export default function OrganizationsView() {
       setSlugEdited(false);
       setContactEmail('');
       setContactPhone('');
-      setCountry('');
+      setStateName('');
+      setLgaName('');
       setAddress('');
+      setSubscriptionReference('');
+      setWorkStateFilter('');
+      setAssignedWorkLgaCode('');
+      setRequireBoundaryConfigured(false);
+      setInitialAdminEmail('');
       setInitialAdminName('');
       setInitialAdminLoginId('');
+      setExistingAdminUserId('');
       setShowCreateForm(false);
       setSuccessMessage(
-        `Organization "${created.data.organization.name}" (${created.data.organization.orgUid ?? created.data.organization.code}) registered.`,
+        `Organization "${org.name}" registered with permanent UID ${org.orgUid ?? org.code}.`,
       );
-      setActiveOrganizationId(created.data.organization.id);
+      setActiveOrganizationId(org.id);
       await refreshSession();
       await loadOrganizations();
-      await loadOrganizationDetails(created.data.organization.id);
+      await loadOrganizationDetails(org.id);
     } catch (err) {
       setFormError(
         err instanceof Error
@@ -483,15 +668,17 @@ export default function OrganizationsView() {
     try {
       await apiClient.patch<Organization>(`/organizations/${selectedOrgId}`, {
         name: editName.trim(),
-        orgPrefix: toPrefix(editOrgPrefix) || undefined,
-        contactEmail: editContactEmail.trim() || null,
         contactPhone: editContactPhone.trim() || null,
         country: editCountry.trim() || null,
+        stateName: editStateName.trim() || null,
+        lgaName: editLgaName.trim() || null,
         address: editAddress.trim() || null,
         organizationType: editType,
         subscriptionReference: editSubRef.trim() || null,
       });
-      setSuccessMessage('Organization details updated.');
+      setSuccessMessage(
+        'Organization details updated. Permanent Organization UID was preserved.',
+      );
       await loadOrganizations();
       await loadOrganizationDetails(selectedOrgId);
     } catch (err) {
@@ -505,9 +692,74 @@ export default function OrganizationsView() {
     }
   };
 
+  const handleSaveWorkLga = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedOrgId || !editWorkLgaCode) return;
+    setDetailError(null);
+    setSuccessMessage(null);
+    setSavingWorkLga(true);
+    try {
+      const res = await apiClient.patch<{
+        organization: Organization;
+        geofenceConfigured: boolean;
+      }>(`/organizations/${selectedOrgId}/work-lga`, {
+        assignedWorkLgaCode: editWorkLgaCode,
+      });
+      setSuccessMessage(
+        `Work LGA updated to ${res.data.organization.assignedWorkLgaName ?? editWorkLgaCode} (${res.data.geofenceConfigured ? 'Polygon Ready' : 'Boundary Pending Import'}).`,
+      );
+      await loadOrganizations();
+      await loadOrganizationDetails(selectedOrgId);
+    } catch (err) {
+      setDetailError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to update Assigned Work LGA.',
+      );
+    } finally {
+      setSavingWorkLga(false);
+    }
+  };
+
+  const handleSubmitEmailCorrection = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedOrgId) return;
+    setDetailError(null);
+    setSuccessMessage(null);
+    setSavingEmailCorrection(true);
+    try {
+      const res = await apiClient.post<{
+        previousEmail: string | null;
+        newEmail: string;
+        primaryAdminSynced: boolean;
+      }>(`/organizations/${selectedOrgId}/email-correction`, {
+        newEmail: correctionNewEmail.trim(),
+        syncPrimaryAdminEmail: correctionSyncAdmin,
+        reason: correctionReason.trim(),
+      });
+      setShowEmailCorrection(false);
+      setCorrectionNewEmail('');
+      setCorrectionReason('');
+      setSuccessMessage(
+        `Audited email correction applied: ${res.data.newEmail}${res.data.primaryAdminSynced ? ' (primary Team Admin email synchronized)' : ''}.`,
+      );
+      await loadOrganizations();
+      await loadOrganizationDetails(selectedOrgId);
+    } catch (err) {
+      setDetailError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to complete audited email correction.',
+      );
+    } finally {
+      setSavingEmailCorrection(false);
+    }
+  };
+
   const handleAssignAdmin = async (event: FormEvent) => {
     event.preventDefault();
-    if (!selectedOrgId || !assignAdminEmail.trim()) return;
+    if (!selectedOrgId) return;
+    if (!selectedCandidateId && !assignAdminEmail.trim()) return;
     setDetailError(null);
     setSuccessMessage(null);
     setAssigningAdmin(true);
@@ -515,10 +767,12 @@ export default function OrganizationsView() {
       const res = await apiClient.post<{
         member: { email: string; role: string };
       }>(`/organizations/${selectedOrgId}/admin`, {
-        email: assignAdminEmail.trim(),
+        userId: selectedCandidateId ? Number(selectedCandidateId) : undefined,
+        email: !selectedCandidateId ? assignAdminEmail.trim() : undefined,
         role: 'org_admin',
         makePrimaryAdmin,
       });
+      setSelectedCandidateId('');
       setAssignAdminEmail('');
       setSuccessMessage(
         `Assigned ${res.data.member.email} as Team Admin.`,
@@ -526,6 +780,7 @@ export default function OrganizationsView() {
       await refreshSession();
       await loadOrganizations();
       await loadOrganizationDetails(selectedOrgId);
+      await loadEligibleCandidates(adminCandidateSearch, selectedOrgId);
     } catch (err) {
       setDetailError(
         err instanceof Error
@@ -537,22 +792,81 @@ export default function OrganizationsView() {
     }
   };
 
+  const openDeleteImpactModal = async (org: Organization) => {
+    setDeleteTargetOrg(org);
+    setDeleteImpact(null);
+    setDeleteReason('');
+    setDeleteModalError(null);
+    setDeleteImpactLoading(true);
+    try {
+      const res = await apiClient.get<OrganizationDeleteImpact>(
+        `/organizations/${org.id}/delete-impact`,
+      );
+      setDeleteImpact(res.data);
+    } catch (err) {
+      setDeleteModalError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to check organization dependencies.',
+      );
+    } finally {
+      setDeleteImpactLoading(false);
+    }
+  };
+
+  const handleConfirmDeleteOrArchive = async (mode: 'delete' | 'archive') => {
+    if (!deleteTargetOrg) return;
+    setDeleteModalError(null);
+    setExecutingDeleteAction(true);
+    try {
+      const params = new URLSearchParams({ mode });
+      if (deleteReason.trim()) {
+        params.set('reason', deleteReason.trim());
+      }
+      const res = await apiClient.delete<{
+        outcome: 'deleted' | 'archived';
+        organization: Organization;
+      }>(`/organizations/${deleteTargetOrg.id}?${params.toString()}`);
+      setSuccessMessage(
+        res.data.outcome === 'deleted'
+          ? `Organization "${res.data.organization.name}" safely deleted (audit records preserved).`
+          : `Organization "${res.data.organization.name}" safely archived and closed (all history preserved).`,
+      );
+      if (selectedOrgId === deleteTargetOrg.id) {
+        setSelectedOrgId(null);
+        setSelectedProfile(null);
+      }
+      setDeleteTargetOrg(null);
+      setDeleteImpact(null);
+      await refreshSession();
+      await loadOrganizations();
+    } catch (err) {
+      setDeleteModalError(
+        err instanceof Error
+          ? err.message
+          : 'Action could not be completed.',
+      );
+    } finally {
+      setExecutingDeleteAction(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <header className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
             Organizations Governance
           </h1>
-          <p className="mt-1 text-xs sm:text-sm text-blue-100">
-            Register organizations, manage statuses, assign Team Admins, and review activity history.
+          <p className="mt-1 text-xs sm:text-sm opacity-90">
+            Register multiple organizations with automatic Organization UIDs, assign Nigerian Work LGAs, and manage safe lifecycle governance.
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => setShowCreateForm((v) => !v)}
-          className="min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="m2-tactile-btn min-h-[44px] px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
         >
           {showCreateForm ? 'Close Registration Form' : 'Register Organization'}
         </button>
@@ -566,35 +880,91 @@ export default function OrganizationsView() {
       ) : null}
 
       {provisionedCredentials ? (
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-2 text-xs">
+        <div className="m2-blue-card bg-white border-[1.5px] rounded-xl p-4 sm:p-5 space-y-3 text-xs">
           <div className="flex items-center justify-between gap-3">
-            <p className="font-semibold text-blue-950 text-sm">
-              Provisioned Organization & Initial Company Admin Identifiers
-            </p>
+            <div>
+              <p className="font-bold text-slate-900 text-sm">
+                One-Time Registration Credentials — {provisionedCredentials.orgName}
+              </p>
+              <p className="text-slate-600 mt-0.5">
+                Record these credentials now. Initial passwords are hashed before storage and are never persisted or shown again in plaintext.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setProvisionedCredentials(null)}
-              className="px-2.5 py-1 text-xs font-medium text-blue-900 bg-white border border-blue-200 rounded-md"
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 shrink-0"
             >
               Dismiss
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono">
-            <p className="bg-white border border-blue-100 rounded-lg p-2">
-              Org UID: <span className="font-bold">{provisionedCredentials.orgUid ?? 'Assigned'}</span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 font-mono">
+            <p className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+              Organization UID:{' '}
+              <span className="font-bold select-all text-slate-950">
+                {provisionedCredentials.orgUid ?? 'Assigned'}
+              </span>
             </p>
-            <p className="bg-white border border-blue-100 rounded-lg p-2">
-              Admin UID: <span className="font-bold">{provisionedCredentials.adminUid ?? 'Assigned'}</span>
+            <p className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+              Org Login Email:{' '}
+              <span className="font-bold select-all text-slate-950">
+                {provisionedCredentials.orgEmail ?? provisionedCredentials.adminEmail}
+              </span>
             </p>
-            <p className="bg-white border border-blue-100 rounded-lg p-2">
-              Login ID: <span className="font-bold">{provisionedCredentials.adminLoginId ?? provisionedCredentials.adminEmail}</span>
+            <p className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+              Admin UID:{' '}
+              <span className="font-bold select-all text-slate-950">
+                {provisionedCredentials.adminUid ?? 'Assigned'}
+              </span>
+            </p>
+            <p className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+              Work LGA:{' '}
+              <span className="font-bold text-slate-950">
+                {provisionedCredentials.workLgaLabel ?? 'Unassigned'}
+              </span>{' '}
+              <span className="font-sans text-[11px] text-slate-600">
+                ({provisionedCredentials.workLgaGeofenceConfigured ? 'Polygon Ready' : 'Boundary Pending'})
+              </span>
             </p>
           </div>
-          {provisionedCredentials.temporaryPassword ? (
-            <p className="bg-white border border-blue-200 rounded-lg p-2.5 font-mono text-slate-900">
-              One-Time Temporary Password: <span className="font-bold select-all">{provisionedCredentials.temporaryPassword}</span>{' '}
-              <span className="font-sans text-slate-600">(must be changed on first login; never stored or emailed in plaintext)</span>
-            </p>
+          {provisionedCredentials.initialPassword ? (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="font-mono text-slate-900">
+                  Initial Password:{' '}
+                  <span className="font-bold select-all">
+                    {provisionedCredentials.initialPassword}
+                  </span>{' '}
+                  <span className="font-sans text-slate-700">
+                    (
+                    {provisionedCredentials.optionalPasswordChange
+                      ? 'Optional change after first login'
+                      : 'Must be changed on first login'}
+                    )
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(
+                        `First Login Email: ${provisionedCredentials.orgEmail ?? ''}\nInitial Password: ${provisionedCredentials.initialPassword ?? ''}\nSubsequent Logins Only — Organization UID: ${provisionedCredentials.orgUid ?? ''}`,
+                      )
+                      .catch(() => undefined);
+                    setSuccessMessage('Organization login credentials copied to clipboard.');
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-md hover:bg-emerald-100 shrink-0"
+                >
+                  Copy Login Slip
+                </button>
+              </div>
+              <p className="text-[11px] text-emerald-950 font-sans">
+                <strong>Step 1 (First Login):</strong> Sign in using Organization Email{' '}
+                <span className="font-mono">{provisionedCredentials.orgEmail}</span> and the Initial Password above.{' '}
+                <strong>Step 2 (All Subsequent Logins):</strong> Use ONLY Organization UID{' '}
+                <span className="font-mono font-bold">{provisionedCredentials.orgUid ?? 'Assigned'}</span> and password.
+              </p>
+            </div>
           ) : null}
           {provisionedCredentials.rawInviteToken ? (
             <div className="bg-white border border-blue-200 rounded-lg p-2.5 space-y-1.5">
@@ -621,27 +991,27 @@ export default function OrganizationsView() {
           ) : null}
           {provisionedCredentials.requiresEmailConfig ||
           provisionedCredentials.notificationStatus === 'FAILED' ? (
-            <p className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-amber-900 font-medium">
-              Email delivery requires SMTP / provider configuration:{' '}
+            <p className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-amber-900 font-medium">
+              Email Provider Configuration Required:{' '}
               {provisionedCredentials.notificationError ??
-                'Activation notification recorded as FAILED until an email provider is configured.'}
+                'Notification delivery is queued/failed until SMTP or an email provider is configured.'}
             </p>
           ) : null}
         </div>
       ) : null}
 
       {showCreateForm ? (
-        <section className="bg-white border border-slate-200 rounded-xl p-6">
-          <h2 className="text-base font-semibold text-slate-900">
-            Register New Organization
-          </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Server automatically generates collision-resistant organization & Company Admin UIDs (e.g. CRC-001-M2, CRC-002-M2).
-          </p>
+        <section className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-hidden">
+          <div className="m2-gradient-section-header px-6 py-4">
+            <h2 className="text-base font-bold">Register New Organization</h2>
+            <p className="mt-0.5 text-xs opacity-90">
+              Automatically assigns an immutable Organization UID (e.g. {orgPrefix ? `${toPrefix(orgPrefix)}-001-M2` : 'M2MULTIP-001-M2'}), login credentials, and Nigerian Work LGA assignment.
+            </p>
+          </div>
 
           <form
             onSubmit={(e) => void handleCreate(e)}
-            className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+            className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
             noValidate
           >
             <div>
@@ -657,8 +1027,171 @@ export default function OrganizationsView() {
                 required
                 value={name}
                 onChange={(e) => handleNameChange(e.target.value)}
-                placeholder="Clinical Research Centre"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                placeholder="M2 Multi Purpose Centre"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-contact-email"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Organization email (login identity)
+              </label>
+              <input
+                id="org-contact-email"
+                type="email"
+                required
+                value={contactEmail}
+                onChange={(e) => setContactEmail(e.target.value)}
+                placeholder="ops@organization.org"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-contact-phone"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Contact phone
+              </label>
+              <input
+                id="org-contact-phone"
+                type="text"
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+                placeholder="+234 800 000 0000"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-country"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Country
+              </label>
+              <input
+                id="org-country"
+                type="text"
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                placeholder="Nigeria"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-state-input"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                State
+              </label>
+              <select
+                id="org-state-input"
+                value={stateName}
+                onChange={(e) => {
+                  const nextState = e.target.value;
+                  setStateName(nextState);
+                  setLgaName('');
+                  if (!workStateFilter && nextState) {
+                    setWorkStateFilter(nextState);
+                  }
+                }}
+                className="w-full min-h-[42px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+              >
+                <option value="">Select state...</option>
+                {NIGERIA_STATES_AND_LGAS.map((st) => (
+                  <option key={st.stateCode} value={st.stateName}>
+                    {st.stateName}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-lga-input"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Office LGA
+              </label>
+              <select
+                id="org-lga-input"
+                value={lgaName}
+                onChange={(e) => setLgaName(e.target.value)}
+                disabled={!stateName}
+                className="w-full min-h-[42px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg disabled:bg-slate-50 focus:outline-none focus:ring-2"
+              >
+                <option value="">
+                  {stateName ? 'Select LGA...' : 'Select state first'}
+                </option>
+                {stateLgaOptionsForCreate.map((lga) => (
+                  <option key={lga} value={lga}>
+                    {lga}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-1">
+              <label
+                htmlFor="org-address"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Address
+              </label>
+              <input
+                id="org-address"
+                type="text"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Street address"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-type"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Organization type
+              </label>
+              <select
+                id="org-type"
+                value={organizationType}
+                onChange={(e) =>
+                  setOrganizationType(e.target.value as OrganizationType)
+                }
+                className="w-full min-h-[42px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+              >
+                {ORGANIZATION_TYPES.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="org-sub-ref-input"
+                className="block text-sm font-medium text-slate-700 mb-1"
+              >
+                Subscription reference (optional)
+              </label>
+              <input
+                id="org-sub-ref-input"
+                type="text"
+                value={subscriptionReference}
+                onChange={(e) => setSubscriptionReference(e.target.value)}
+                placeholder="PLAN-ENTERPRISE-01"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
               />
             </div>
 
@@ -680,8 +1213,8 @@ export default function OrganizationsView() {
                   setCode(next);
                   if (!orgPrefixEdited) setOrgPrefix(toPrefix(next));
                 }}
-                placeholder="CRC"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                placeholder="M2-MULTI-PURPOSE"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
               />
             </div>
 
@@ -690,7 +1223,7 @@ export default function OrganizationsView() {
                 htmlFor="org-prefix-input"
                 className="block text-sm font-medium text-slate-700 mb-1"
               >
-                Approved UID Prefix ({orgPrefix ? `${toPrefix(orgPrefix)}-001-M2` : 'e.g. CRC-001-M2'})
+                Approved UID Prefix ({orgPrefix ? `${toPrefix(orgPrefix)}-001-M2` : 'e.g. M2MULTIP-001-M2'})
               </label>
               <input
                 id="org-prefix-input"
@@ -701,8 +1234,8 @@ export default function OrganizationsView() {
                   setOrgPrefixEdited(true);
                   setOrgPrefix(toPrefix(e.target.value));
                 }}
-                placeholder="CRC"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                placeholder="M2MULTIP"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
               />
             </div>
 
@@ -721,101 +1254,106 @@ export default function OrganizationsView() {
                   setSlugEdited(true);
                   setSlug(e.target.value);
                 }}
-                placeholder="clinical-research-centre"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                placeholder="m2-multi-purpose"
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
               />
             </div>
 
-            <div>
-              <label
-                htmlFor="org-contact-email"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Contact email
-              </label>
-              <input
-                id="org-contact-email"
-                type="email"
-                required
-                value={contactEmail}
-                onChange={(e) => setContactEmail(e.target.value)}
-                placeholder="ops@acme.org"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
+            {/* Assigned Work LGA Panel */}
+            <div className="sm:col-span-2 lg:col-span-3 border-t border-slate-200 pt-4 space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Assigned Work LGA (Nigerian LGA Geofence Registry)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Select the organization&apos;s designated Work LGA. Boundary readiness reflects actual active polygon data loaded in the platform.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="work-lga-state-filter"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Filter Work State
+                  </label>
+                  <select
+                    id="work-lga-state-filter"
+                    value={workStateFilter}
+                    onChange={(e) => {
+                      setWorkStateFilter(e.target.value);
+                      setAssignedWorkLgaCode('');
+                    }}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  >
+                    <option value="">All Nigerian States (774 LGAs)</option>
+                    {NIGERIA_STATES_AND_LGAS.map((st) => (
+                      <option key={st.stateCode} value={st.stateName}>
+                        {st.stateName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div>
-              <label
-                htmlFor="org-contact-phone"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Contact phone
-              </label>
-              <input
-                id="org-contact-phone"
-                type="text"
-                value={contactPhone}
-                onChange={(e) => setContactPhone(e.target.value)}
-                placeholder="+44 20 7946 0921"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="work-lga-select"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Assigned Work LGA *
+                  </label>
+                  <select
+                    id="work-lga-select"
+                    required
+                    value={assignedWorkLgaCode}
+                    onChange={(e) => setAssignedWorkLgaCode(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  >
+                    <option value="">Select Nigerian Work LGA...</option>
+                    {workLgaOptionsForCreate.map((entry) => (
+                      <option key={entry.lgaCode} value={entry.lgaCode}>
+                        {entry.lgaName} — {entry.stateName} (
+                        {entry.hasBoundary
+                          ? 'Polygon Ready'
+                          : 'Boundary Pending'}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
-            <div>
-              <label
-                htmlFor="org-country"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Country
-              </label>
-              <input
-                id="org-country"
-                type="text"
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                placeholder="United Kingdom"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
-
-            <div className="sm:col-span-2 lg:col-span-1">
-              <label
-                htmlFor="org-address"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Address
-              </label>
-              <input
-                id="org-address"
-                type="text"
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="100 Bishopsgate, London"
-                className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="org-type"
-                className="block text-sm font-medium text-slate-700 mb-1"
-              >
-                Organization type
-              </label>
-              <select
-                id="org-type"
-                value={organizationType}
-                onChange={(e) =>
-                  setOrganizationType(e.target.value as OrganizationType)
-                }
-                className="w-full min-h-[44px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              >
-                {ORGANIZATION_TYPES.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
+              {selectedCreateWorkLga ? (
+                <div
+                  className={`rounded-lg border p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                    selectedCreateWorkLga.hasBoundary
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <span>
+                    Selected Work LGA:{' '}
+                    <strong>
+                      {selectedCreateWorkLga.lgaName},{' '}
+                      {selectedCreateWorkLga.stateName}
+                    </strong>{' '}
+                    ({selectedCreateWorkLga.lgaCode}) —{' '}
+                    {selectedCreateWorkLga.hasBoundary
+                      ? `Valid ${selectedCreateWorkLga.geometryType} boundary (${selectedCreateWorkLga.vertexCount} vertices)`
+                      : 'No active polygon boundary imported yet (geofence configuration will remain pending).'}
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 font-medium shrink-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={requireBoundaryConfigured}
+                      onChange={(e) =>
+                        setRequireBoundaryConfigured(e.target.checked)
+                      }
+                    />
+                    <span>Require polygon ready to register</span>
+                  </label>
+                </div>
+              ) : null}
             </div>
 
             <div>
@@ -831,7 +1369,7 @@ export default function OrganizationsView() {
                 onChange={(e) =>
                   setInitialStatus(e.target.value as 'ACTIVE' | 'PENDING')
                 }
-                className="w-full min-h-[44px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                className="w-full min-h-[42px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
               >
                 <option value="ACTIVE">ACTIVE</option>
                 <option value="PENDING">PENDING</option>
@@ -839,34 +1377,38 @@ export default function OrganizationsView() {
             </div>
 
             <div className="sm:col-span-2 lg:col-span-3 border-t border-slate-200 pt-4 space-y-3">
-              <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={createInitialAdmin}
-                  onChange={(e) => setCreateInitialAdmin(e.target.checked)}
-                />
-                <span>Provision new initial Company Admin (Team Admin) with auto UID</span>
-              </label>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label
-                    htmlFor="org-initial-admin"
-                    className="block text-xs font-medium text-slate-700 mb-1"
-                  >
-                    Initial Company Admin email
-                  </label>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 cursor-pointer">
                   <input
-                    id="org-initial-admin"
-                    type="email"
-                    value={initialAdminEmail}
-                    onChange={(e) => setInitialAdminEmail(e.target.value)}
-                    placeholder="admin@organization.org"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    type="checkbox"
+                    checked={createInitialAdmin}
+                    onChange={(e) => setCreateInitialAdmin(e.target.checked)}
                   />
-                </div>
-                {createInitialAdmin ? (
-                  <>
+                  <span>
+                    Create new initial Team Admin credentials automatically (recommended)
+                  </span>
+                </label>
+              </div>
+
+              {createInitialAdmin ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label
+                        htmlFor="org-initial-admin"
+                        className="block text-xs font-medium text-slate-700 mb-1"
+                      >
+                        Team Admin email (defaults to org email)
+                      </label>
+                      <input
+                        id="org-initial-admin"
+                        type="email"
+                        value={initialAdminEmail}
+                        onChange={(e) => setInitialAdminEmail(e.target.value)}
+                        placeholder={contactEmail || 'admin@organization.org'}
+                        className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+                      />
+                    </div>
                     <div>
                       <label
                         htmlFor="org-initial-admin-name"
@@ -879,23 +1421,10 @@ export default function OrganizationsView() {
                         type="text"
                         value={initialAdminName}
                         onChange={(e) => setInitialAdminName(e.target.value)}
-                        placeholder="Company Admin"
-                        className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-                      />
-                      <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Approved UID Prefix (2-8 chars, locked once members exist)
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={8}
-                        value={editOrgPrefix}
-                        onChange={(e) => setEditOrgPrefix(toPrefix(e.target.value))}
-                        placeholder="CRC"
-                        className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
+                        placeholder="Organization Administrator"
+                        className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
                       />
                     </div>
-                  </div>
                     <div>
                       <label
                         htmlFor="org-initial-admin-login"
@@ -909,44 +1438,87 @@ export default function OrganizationsView() {
                         value={initialAdminLoginId}
                         onChange={(e) => setInitialAdminLoginId(e.target.value)}
                         placeholder="Auto from UID"
-                        className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                        className="w-full min-h-[40px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
                       />
                     </div>
-                  </>
-                ) : null}
-              </div>
+                  </div>
 
-              {createInitialAdmin ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <input
+                        type="radio"
+                        name="org-admin-onboarding-mode"
+                        checked={adminOnboardingMode === 'standard_initial'}
+                        onChange={() => setAdminOnboardingMode('standard_initial')}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>Standard Initial Credentials</strong> —
+                        Generates initial password; admin may change password or continue without changing on first login.
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <input
+                        type="radio"
+                        name="org-admin-onboarding-mode"
+                        checked={adminOnboardingMode === 'temp_password'}
+                        onChange={() => setAdminOnboardingMode('temp_password')}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>Enforce Password Change</strong> — Generates
+                        one-time temporary password requiring change before dashboard access.
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <input
+                        type="radio"
+                        name="org-admin-onboarding-mode"
+                        checked={adminOnboardingMode === 'activation_invite'}
+                        onChange={() => setAdminOnboardingMode('activation_invite')}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>Activation Invite Link</strong> — Pending
+                        activation state with single-use setup link.
+                      </span>
+                    </label>
+                  </div>
+                </>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Search existing active user account
+                    </label>
                     <input
-                      type="radio"
-                      name="org-admin-onboarding-mode"
-                      checked={adminOnboardingMode === 'activation_invite'}
-                      onChange={() => setAdminOnboardingMode('activation_invite')}
-                      className="mt-0.5"
+                      type="search"
+                      value={adminCandidateSearch}
+                      onChange={(e) => setAdminCandidateSearch(e.target.value)}
+                      placeholder="Filter by email, name, or UID..."
+                      className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                     />
-                    <span>
-                      <strong>Send Activation Link (Recommended)</strong> —
-                      Creates account in Pending Activation state, sends UID &amp;
-                      single-use password setup link; zero plaintext passwords.
-                    </span>
-                  </label>
-                  <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
-                    <input
-                      type="radio"
-                      name="org-admin-onboarding-mode"
-                      checked={adminOnboardingMode === 'temp_password'}
-                      onChange={() => setAdminOnboardingMode('temp_password')}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <strong>Issue Temporary Password</strong> — Generates
-                      one-time CSPRNG password requiring change on first login.
-                    </span>
-                  </label>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Select existing Team Admin account
+                    </label>
+                    <select
+                      value={existingAdminUserId}
+                      onChange={(e) => setExistingAdminUserId(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    >
+                      <option value="">Default to current Super Admin or email...</option>
+                      {eligibleCandidates.map((cand) => (
+                        <option key={cand.userId} value={cand.userId}>
+                          {cand.displayName || cand.email} ({cand.email})
+                          {cand.assignedUid ? ` · ${cand.assignedUid}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              ) : null}
+              )}
             </div>
 
             {formError ? (
@@ -969,7 +1541,7 @@ export default function OrganizationsView() {
               <button
                 type="submit"
                 disabled={submitting}
-                className="min-h-[44px] px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg transition-colors"
+                className="m2-tactile-btn min-h-[44px] px-5 py-2.5 text-sm font-semibold disabled:opacity-60 rounded-lg"
               >
                 {submitting ? 'Registering...' : 'Register Organization'}
               </button>
@@ -979,8 +1551,8 @@ export default function OrganizationsView() {
       ) : null}
 
       {/* Search & Filter Controls */}
-      <section className="bg-white border border-slate-200 rounded-xl p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <section className="m2-blue-card bg-white border-[1.5px] rounded-xl p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <label htmlFor="org-search" className="sr-only">
               Search organizations
@@ -990,8 +1562,8 @@ export default function OrganizationsView() {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search name, code, country, or email..."
-              className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+              placeholder="Search name, Org UID, email, state, or Work LGA..."
+              className="w-full min-h-[42px] px-3.5 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
             />
           </div>
 
@@ -1006,7 +1578,7 @@ export default function OrganizationsView() {
                 setStatusFilter(e.target.value);
                 setPage(1);
               }}
-              className="w-full min-h-[44px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+              className="w-full min-h-[42px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
             >
               <option value="ALL">All statuses</option>
               <option value="ACTIVE">ACTIVE</option>
@@ -1028,7 +1600,7 @@ export default function OrganizationsView() {
                 setTypeFilter(e.target.value);
                 setPage(1);
               }}
-              className="w-full min-h-[44px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+              className="w-full min-h-[42px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
             >
               <option value="ALL">All organization types</option>
               {ORGANIZATION_TYPES.map((t) => (
@@ -1038,18 +1610,40 @@ export default function OrganizationsView() {
               ))}
             </select>
           </div>
+
+          <div>
+            <label htmlFor="org-state-filter" className="sr-only">
+              Filter by state
+            </label>
+            <select
+              id="org-state-filter"
+              value={stateFilter}
+              onChange={(e) => {
+                setStateFilter(e.target.value);
+                setPage(1);
+              }}
+              className="w-full min-h-[42px] px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2"
+            >
+              <option value="ALL">All states</option>
+              {NIGERIA_STATES_AND_LGAS.map((st) => (
+                <option key={st.stateCode} value={st.stateName}>
+                  {st.stateName}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </section>
 
-      {/* Directory Table */}
+      {/* Organization Registry */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-900">
-            Registered Organizations
+            Organization Registry
           </h2>
           {data ? (
             <span className="text-xs text-slate-500 font-mono tabular-nums">
-              {data.total} total
+              {data.total} registered
             </span>
           ) : null}
         </div>
@@ -1064,23 +1658,26 @@ export default function OrganizationsView() {
         ) : !data || data.items.length === 0 ? (
           <EmptyState
             title="No matching organizations"
-            description="Adjust your search or status filter, or register a new organization."
+            description="Adjust your search or filters, or register a new organization."
           />
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                  <tr className="m2-gradient-section-header text-xs font-semibold">
                     <th className="py-3 px-4">Organization</th>
-                    <th className="py-3 px-4">Admin</th>
-                    <th className="py-3 px-4 text-right">Users</th>
+                    <th className="py-3 px-4">Organization UID</th>
+                    <th className="py-3 px-4">Org Email</th>
+                    <th className="py-3 px-4">Assigned Work LGA</th>
+                    <th className="py-3 px-4 text-right">Members</th>
                     <th className="py-3 px-4">Subscription</th>
                     <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Registered</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100 text-xs">
                   {data.items.map((org) => {
                     const isSelected = selectedOrgId === org.id;
                     return (
@@ -1089,35 +1686,83 @@ export default function OrganizationsView() {
                         className={isSelected ? 'bg-blue-50/50' : 'hover:bg-slate-50'}
                       >
                         <td className="py-3 px-4">
-                          <p className="font-semibold text-slate-900">{org.name}</p>
-                          <p className="text-xs font-mono text-slate-500">
-                            {org.orgUid ? `${org.orgUid} · ` : ''}
-                            {org.code} · {org.organizationType}
-                            {org.country ? ` · ${org.country}` : ''}
+                          <p className="font-semibold text-sm text-slate-900">
+                            {org.name}
+                          </p>
+                          <p className="text-slate-500 capitalize">
+                            {org.organizationType}
+                            {org.stateName
+                              ? ` · ${org.lgaName ? `${org.lgaName}, ` : ''}${org.stateName}`
+                              : org.country
+                                ? ` · ${org.country}`
+                                : ''}
                           </p>
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-700">
-                          {org.primaryAdmin?.email ?? 'Unassigned'}
+                        <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                          {org.orgUid ?? org.code}
+                        </td>
+                        <td className="py-3 px-4 text-slate-700">
+                          <p className="truncate max-w-[180px]">
+                            {org.contactEmail ?? '—'}
+                          </p>
+                          <p
+                            className={`text-[11px] font-medium ${
+                              org.firstLoginCompletedAt
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {org.firstLoginCompletedAt
+                              ? 'Verified · UID-Only Login'
+                              : 'Awaiting First Email Login'}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4">
+                          {org.assignedWorkLgaName ? (
+                            <div>
+                              <p className="font-medium text-slate-900">
+                                {org.assignedWorkLgaName}
+                              </p>
+                              <p
+                                className={
+                                  org.geofenceConfigured
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
+                                }
+                              >
+                                {org.assignedWorkStateName ?? ''} ·{' '}
+                                {org.geofenceConfigured
+                                  ? 'Polygon Ready'
+                                  : 'Boundary Pending'}
+                              </p>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">Unassigned</span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
                           {org.userCount ?? 0}
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-600 capitalize">
-                          {org.subscriptionTier} · {org.subscriptionStatus.replace(/_/g, ' ')}
+                        <td className="py-3 px-4 text-slate-600 capitalize">
+                          {org.subscriptionTier} ·{' '}
+                          {org.subscriptionStatus.replace(/_/g, ' ')}
                         </td>
                         <td
-                          className={`py-3 px-4 text-xs font-semibold ${statusTextClass(
+                          className={`py-3 px-4 font-semibold ${statusTextClass(
                             org.status,
                           )}`}
                         >
                           {org.status}
                         </td>
+                        <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          {new Date(org.registeredAt).toLocaleDateString()}
+                        </td>
                         <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => void loadOrganizationDetails(org.id)}
-                              className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                              className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-blue-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
                             >
                               {isSelected ? 'Refreshing' : 'Manage'}
                             </button>
@@ -1132,7 +1777,7 @@ export default function OrganizationsView() {
                                     'Suspended by Super Admin',
                                   )
                                 }
-                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg whitespace-nowrap"
+                                className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-amber-800 bg-white border border-amber-200 hover:bg-amber-50 rounded-lg whitespace-nowrap"
                               >
                                 Suspend
                               </button>
@@ -1146,14 +1791,21 @@ export default function OrganizationsView() {
                                   void handleStatusChange(
                                     org.id,
                                     'ACTIVE',
-                                    'Activated by Super Admin',
+                                    'Reactivated by Super Admin',
                                   )
                                 }
-                                className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 rounded-lg whitespace-nowrap"
+                                className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-emerald-700 bg-white border border-emerald-200 hover:bg-emerald-50 rounded-lg whitespace-nowrap"
                               >
                                 Activate
                               </button>
                             ) : null}
+                            <button
+                              type="button"
+                              onClick={() => void openDeleteImpactModal(org)}
+                              className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg whitespace-nowrap"
+                            >
+                              Delete / Archive
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1190,33 +1842,58 @@ export default function OrganizationsView() {
         )}
       </section>
 
-      {/* Individual Organization Profile, Lifecycle, Admin Assignment & Audit History */}
+      {/* Organization Profile, Work LGA, Audited Email Correction, Lifecycle, Admin Assignment & Audit History */}
       {selectedOrgId ? (
-        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+        <section className="m2-blue-card bg-white border-[1.5px] rounded-xl p-6 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
             <div>
               <h2 className="text-lg font-semibold text-slate-900">
-                {selectedProfile?.organization.name ?? 'Organization Profile'}
+                {selectedProfile?.organization.name ?? 'Organization Details'}
               </h2>
               {selectedProfile ? (
-                <p className="text-xs font-mono text-slate-500 mt-0.5">
-                  {selectedProfile.organization.orgUid ? `UID: ${selectedProfile.organization.orgUid} · ` : ''}
-                  Code: {selectedProfile.organization.code} · Status:{' '}
+                <p className="text-xs font-mono text-slate-600 mt-0.5">
+                  UID: {selectedProfile.organization.orgUid ?? 'Assigned'} (Immutable) · Code:{' '}
+                  {selectedProfile.organization.code} · Status:{' '}
                   <span className={statusTextClass(selectedProfile.organization.status)}>
                     {selectedProfile.organization.status}
+                  </span>{' '}
+                  · Login Mode:{' '}
+                  <span
+                    className={
+                      selectedProfile.organization.firstLoginCompletedAt
+                        ? 'text-emerald-700 font-semibold'
+                        : 'text-amber-700 font-semibold'
+                    }
+                  >
+                    {selectedProfile.organization.firstLoginCompletedAt
+                      ? 'UID-Only Verified'
+                      : 'Awaiting First Email Login'}
                   </span>
                 </p>
               ) : null}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {selectedProfile ? (
-                <button
-                  type="button"
-                  onClick={() => setActiveOrganizationId(selectedProfile.organization.id)}
-                  className="min-h-[40px] px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
-                >
-                  Switch Workspace Context
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveOrganizationId(selectedProfile.organization.id)
+                    }
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                  >
+                    Switch Workspace Context
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openDeleteImpactModal(selectedProfile.organization)
+                    }
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg"
+                  >
+                    Delete / Archive
+                  </button>
+                </>
               ) : null}
               <button
                 type="button"
@@ -1238,130 +1915,338 @@ export default function OrganizationsView() {
           ) : (
             <div className="space-y-8">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Edit Details */}
-                <form
-                  onSubmit={(e) => void handleSaveOrgDetails(e)}
-                  className="space-y-4 border border-slate-200 rounded-xl p-5"
-                >
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    Edit Organization Details
-                  </h3>
+                {/* Edit Details (UID & Email Protected) */}
+                <div className="space-y-4">
+                  <form
+                    onSubmit={(e) => void handleSaveOrgDetails(e)}
+                    className="space-y-4 border border-slate-200 rounded-xl p-5"
+                  >
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Edit Organization Details
+                    </h3>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Name
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Organization UID (Immutable)
+                        </label>
+                        <input
+                          type="text"
+                          readOnly
+                          disabled
+                          value={selectedProfile.organization.orgUid ?? 'Assigned'}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono bg-slate-50 text-slate-600 border border-slate-200 rounded-lg cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-xs font-medium text-slate-600">
+                            Organization Login Email
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCorrectionNewEmail(
+                                selectedProfile.organization.contactEmail ?? '',
+                              );
+                              setShowEmailCorrection((v) => !v);
+                            }}
+                            className="text-[11px] font-semibold text-blue-700 hover:underline"
+                          >
+                            {showEmailCorrection ? 'Cancel Correction' : 'Correct Email (Audited)'}
+                          </button>
+                        </div>
+                        <input
+                          type="email"
+                          readOnly
+                          disabled
+                          value={selectedProfile.organization.contactEmail ?? ''}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-slate-50 text-slate-700 border border-slate-200 rounded-lg cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Name
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Contact phone
+                        </label>
+                        <input
+                          type="text"
+                          value={editContactPhone}
+                          onChange={(e) => setEditContactPhone(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Country
+                        </label>
+                        <input
+                          type="text"
+                          value={editCountry}
+                          onChange={(e) => setEditCountry(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Type
+                        </label>
+                        <select
+                          value={editType}
+                          onChange={(e) =>
+                            setEditType(e.target.value as OrganizationType)
+                          }
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                        >
+                          {ORGANIZATION_TYPES.map((t) => (
+                            <option key={t.value} value={t.value}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          State
+                        </label>
+                        <select
+                          value={editStateName}
+                          onChange={(e) => {
+                            setEditStateName(e.target.value);
+                            setEditLgaName('');
+                          }}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                        >
+                          <option value="">Select state...</option>
+                          {NIGERIA_STATES_AND_LGAS.map((st) => (
+                            <option key={st.stateCode} value={st.stateName}>
+                              {st.stateName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Office LGA
+                        </label>
+                        <select
+                          value={editLgaName}
+                          onChange={(e) => setEditLgaName(e.target.value)}
+                          disabled={!editStateName}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
+                        >
+                          <option value="">Select LGA...</option>
+                          {stateLgaOptionsForEdit.map((lga) => (
+                            <option key={lga} value={lga}>
+                              {lga}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Subscription reference
+                        </label>
+                        <input
+                          type="text"
+                          value={editSubRef}
+                          onChange={(e) => setEditSubRef(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-slate-600 mb-1">
+                          Address
+                        </label>
+                        <input
+                          type="text"
+                          value={editAddress}
+                          onChange={(e) => setEditAddress(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Contact email
-                      </label>
-                      <input
-                        type="email"
-                        value={editContactEmail}
-                        onChange={(e) => setEditContactEmail(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                      />
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingEdit}
+                        className="m2-tactile-btn min-h-[40px] px-4 py-2 text-xs font-semibold disabled:opacity-50 rounded-lg"
+                      >
+                        {savingEdit ? 'Saving...' : 'Save Organization Details'}
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Contact phone
+                  </form>
+
+                  {showEmailCorrection ? (
+                    <form
+                      onSubmit={(e) => void handleSubmitEmailCorrection(e)}
+                      className="border border-blue-200 bg-blue-50/40 rounded-xl p-4 space-y-3"
+                    >
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        Audited Organization Email Correction (Super Admin)
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            New Organization Email
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            value={correctionNewEmail}
+                            onChange={(e) => setCorrectionNewEmail(e.target.value)}
+                            className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Audit Reason *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            minLength={3}
+                            value={correctionReason}
+                            onChange={(e) => setCorrectionReason(e.target.value)}
+                            placeholder="Typo correction verified with admin"
+                            className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={correctionSyncAdmin}
+                          onChange={(e) =>
+                            setCorrectionSyncAdmin(e.target.checked)
+                          }
+                        />
+                        <span>
+                          Also update primary Team Admin login email if synced
+                        </span>
                       </label>
-                      <input
-                        type="text"
-                        value={editContactPhone}
-                        onChange={(e) => setEditContactPhone(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowEmailCorrection(false)}
+                          className="min-h-[36px] px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingEmailCorrection}
+                          className="m2-tactile-btn min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-lg disabled:opacity-50"
+                        >
+                          {savingEmailCorrection
+                            ? 'Applying...'
+                            : 'Apply Audited Email Correction'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : null}
+                </div>
+
+                {/* Work LGA, Status Transitions & Eligible Admin Assignment */}
+                <div className="space-y-5">
+                  <form
+                    onSubmit={(e) => void handleSaveWorkLga(e)}
+                    className="border border-slate-200 rounded-xl p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Assigned Work LGA &amp; Geofence Status
+                      </h3>
+                      <span
+                        className={`text-xs font-semibold px-2 py-0.5 border rounded ${
+                          selectedProfile.organization.geofenceConfigured
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        {selectedProfile.organization.geofenceConfigured
+                          ? 'Polygon Ready'
+                          : 'Boundary Pending'}
+                      </span>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Country
-                      </label>
-                      <input
-                        type="text"
-                        value={editCountry}
-                        onChange={(e) => setEditCountry(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Type
-                      </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <select
-                        value={editType}
-                        onChange={(e) =>
-                          setEditType(e.target.value as OrganizationType)
-                        }
+                        value={editWorkState}
+                        onChange={(e) => {
+                          setEditWorkState(e.target.value);
+                          setEditWorkLgaCode('');
+                        }}
                         className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                       >
-                        {ORGANIZATION_TYPES.map((t) => (
-                          <option key={t.value} value={t.value}>
-                            {t.label}
+                        <option value="">All Nigerian States</option>
+                        {NIGERIA_STATES_AND_LGAS.map((st) => (
+                          <option key={st.stateCode} value={st.stateName}>
+                            {st.stateName}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        required
+                        value={editWorkLgaCode}
+                        onChange={(e) => setEditWorkLgaCode(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      >
+                        <option value="">Select Work LGA...</option>
+                        {workLgaOptionsForEdit.map((entry) => (
+                          <option key={entry.lgaCode} value={entry.lgaCode}>
+                            {entry.lgaName} — {entry.stateName} (
+                            {entry.hasBoundary
+                              ? 'Polygon Ready'
+                              : 'Boundary Pending'}
+                            )
                           </option>
                         ))}
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Subscription reference
-                      </label>
-                      <input
-                        type="text"
-                        value={editSubRef}
-                        onChange={(e) => setEditSubRef(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
-                      />
+
+                    {selectedEditWorkLga ? (
+                      <p className="text-xs text-slate-600">
+                        {selectedEditWorkLga.lgaName}, {selectedEditWorkLga.stateName}:{' '}
+                        {selectedEditWorkLga.hasBoundary
+                          ? `Polygon configured (${selectedEditWorkLga.vertexCount} vertices).`
+                          : 'Boundary polygon not yet loaded in geofence dataset.'}
+                      </p>
+                    ) : null}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={savingWorkLga || !editWorkLgaCode}
+                        className="m2-tactile-btn min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg disabled:opacity-50"
+                      >
+                        {savingWorkLga ? 'Updating...' : 'Save Work LGA'}
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-600 mb-1">
-                        Approved UID Prefix (2-8 chars, locked once members exist)
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={8}
-                        value={editOrgPrefix}
-                        onChange={(e) => setEditOrgPrefix(toPrefix(e.target.value))}
-                        placeholder="CRC"
-                        className="w-full min-h-[40px] px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-lg"
-                      />
-                    </div>
-                  </div>
+                  </form>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Address
-                    </label>
-                    <input
-                      type="text"
-                      value={editAddress}
-                      onChange={(e) => setEditAddress(e.target.value)}
-                      className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-                    />
-                  </div>
-
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={savingEdit}
-                      className="min-h-[40px] px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg"
-                    >
-                      {savingEdit ? 'Saving...' : 'Save Changes'}
-                    </button>
-                  </div>
-                </form>
-
-                {/* Status Transitions & Admin Assignment */}
-                <div className="space-y-5">
                   <div className="border border-slate-200 rounded-xl p-5 space-y-3">
                     <h3 className="text-sm font-semibold text-slate-900">
                       Lifecycle Status Control
@@ -1415,31 +2300,68 @@ export default function OrganizationsView() {
                     className="border border-slate-200 rounded-xl p-5 space-y-3"
                   >
                     <h3 className="text-sm font-semibold text-slate-900">
-                      Assign Team Admin
+                      Assign Team Admin (Search Existing Accounts)
                     </h3>
                     <p className="text-xs text-slate-500">
                       Current primary Team Admin:{' '}
                       <span className="font-medium text-slate-800">
-                        {selectedProfile.primaryAdmin?.loginId ||
-                          selectedProfile.primaryAdmin?.email ||
+                        {selectedProfile.primaryAdmin?.email ||
+                          selectedProfile.primaryAdmin?.loginId ||
                           'None'}
                       </span>
                     </p>
+
+                    <div className="space-y-2">
+                      <input
+                        type="search"
+                        value={adminCandidateSearch}
+                        onChange={(e) => setAdminCandidateSearch(e.target.value)}
+                        placeholder="Search active users by name, email, or UID..."
+                        className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      />
+                      <select
+                        value={selectedCandidateId}
+                        onChange={(e) => {
+                          setSelectedCandidateId(e.target.value);
+                          if (e.target.value) setAssignAdminEmail('');
+                        }}
+                        className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                      >
+                        <option value="">
+                          Select eligible active user ({eligibleCandidates.length} found)...
+                        </option>
+                        {eligibleCandidates.map((cand) => (
+                          <option key={cand.userId} value={cand.userId}>
+                            {cand.displayName || cand.email} ({cand.email})
+                            {cand.assignedUid ? ` · ${cand.assignedUid}` : ''}
+                            {cand.alreadyMember
+                              ? ` [Member: ${cand.currentOrgRole}]`
+                              : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
                         type="email"
-                        required
                         value={assignAdminEmail}
-                        onChange={(e) => setAssignAdminEmail(e.target.value)}
-                        placeholder="existing.user@domain.org"
+                        onChange={(e) => {
+                          setAssignAdminEmail(e.target.value);
+                          if (e.target.value) setSelectedCandidateId('');
+                        }}
+                        placeholder="Or enter exact existing user email..."
                         className="flex-1 min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                       />
                       <button
                         type="submit"
-                        disabled={assigningAdmin}
-                        className="min-h-[40px] px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                        disabled={
+                          assigningAdmin ||
+                          (!selectedCandidateId && !assignAdminEmail.trim())
+                        }
+                        className="m2-tactile-btn min-h-[40px] px-4 py-2 text-xs font-semibold disabled:opacity-50 rounded-lg whitespace-nowrap"
                       >
-                        {assigningAdmin ? 'Assigning...' : 'Assign Admin'}
+                        {assigningAdmin ? 'Assigning...' : 'Assign Team Admin'}
                       </button>
                     </div>
                     <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
@@ -1459,9 +2381,7 @@ export default function OrganizationsView() {
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="m2-blue-card border-[1.5px] rounded-xl overflow-hidden">
                   <div className="m2-gradient-section-header px-4 py-3 flex items-center justify-between">
-                    <h3 className="text-sm font-bold">
-                      Organization Members
-                    </h3>
+                    <h3 className="text-sm font-bold">Organization Members</h3>
                     <span className="text-xs font-mono tabular-nums font-semibold">
                       {selectedProfile.userCount} active
                     </span>
@@ -1486,7 +2406,9 @@ export default function OrganizationsView() {
                             </p>
                           </div>
                           <span className="text-slate-700 font-medium shrink-0">
-                            {m.memberRole === 'org_admin' ? 'Team Admin' : 'User'}
+                            {m.memberRole === 'org_admin'
+                              ? 'Team Admin'
+                              : 'User'}
                             {m.isPrimaryAdmin ? ' (primary)' : ''}
                           </span>
                         </li>
@@ -1536,6 +2458,154 @@ export default function OrganizationsView() {
             </div>
           )}
         </section>
+      ) : null}
+
+      {/* Safe Deletion / Archival Dependency Confirmation Modal */}
+      {deleteTargetOrg ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-org-modal-title"
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+        >
+          <div className="m2-blue-card bg-white border-[1.5px] rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
+            <div className="m2-gradient-section-header px-5 py-4 flex items-center justify-between gap-3">
+              <div>
+                <h2 id="delete-org-modal-title" className="text-base font-bold">
+                  Delete or Archive Organization
+                </h2>
+                <p className="text-xs opacity-90">
+                  {deleteTargetOrg.name} ({deleteTargetOrg.orgUid ?? deleteTargetOrg.code})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTargetOrg(null)}
+                className="px-2.5 py-1 text-xs font-semibold rounded-md"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {deleteModalError ? <ErrorState message={deleteModalError} /> : null}
+
+              {deleteImpactLoading ? (
+                <LoadingState label="Checking protected organization records..." rows={2} />
+              ) : deleteImpact ? (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono">
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                      <span className="text-slate-500 block font-sans">Members</span>
+                      <span className="font-bold text-slate-900">{deleteImpact.memberCount}</span>
+                    </div>
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                      <span className="text-slate-500 block font-sans">Subscriptions / Pay</span>
+                      <span className="font-bold text-slate-900">
+                        {deleteImpact.subscriptionCount} / {deleteImpact.paymentTransactionCount}
+                      </span>
+                    </div>
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                      <span className="text-slate-500 block font-sans">Submissions / Files</span>
+                      <span className="font-bold text-slate-900">
+                        {deleteImpact.submissionCount} / {deleteImpact.storedFileCount}
+                      </span>
+                    </div>
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                      <span className="text-slate-500 block font-sans">Attendance / GPS</span>
+                      <span className="font-bold text-slate-900">
+                        {deleteImpact.attendanceSessionCount} / {deleteImpact.gpsCaptureLogCount}
+                      </span>
+                    </div>
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                      <span className="text-slate-500 block font-sans">Val / Collect / Rep</span>
+                      <span className="font-bold text-slate-900">
+                        {deleteImpact.validationJobCount +
+                          deleteImpact.collectRecordCount +
+                          deleteImpact.collectFormCount +
+                          deleteImpact.savedAnalysisCount +
+                          deleteImpact.savedReportCount}
+                      </span>
+                    </div>
+                    <div className="p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                      <span className="text-slate-500 block font-sans">Audit Events</span>
+                      <span className="font-bold text-slate-900">{deleteImpact.auditEventCount}</span>
+                    </div>
+                  </div>
+
+                  {!deleteImpact.canHardDelete ? (
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-950 space-y-1">
+                      <p className="font-semibold">
+                        Deletion Blocked — Protected Records Present
+                      </p>
+                      <p>
+                        {deleteImpact.blockReasons.join('; ')}. To preserve audit, financial, and attendance integrity, suspend, close, or archive this organization instead.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-blue-950">
+                      No operational submissions, billing transactions, attendance logs, or signed-in member history block removal. Audit trail entries will still be preserved safely.
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Governance Reason (recorded in audit log)
+                    </label>
+                    <input
+                      type="text"
+                      value={deleteReason}
+                      onChange={(e) => setDeleteReason(e.target.value)}
+                      placeholder="Duplicate registration or organization closed"
+                      className="w-full min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap justify-end gap-2 pt-2">
+                    {deleteTargetOrg.status !== 'SUSPENDED' &&
+                    deleteTargetOrg.status !== 'CLOSED' ? (
+                      <button
+                        type="button"
+                        disabled={executingDeleteAction || transitioningStatus}
+                        onClick={async () => {
+                          await handleStatusChange(
+                            deleteTargetOrg.id,
+                            'SUSPENDED',
+                            deleteReason || 'Suspended from governance modal',
+                          );
+                          setDeleteTargetOrg(null);
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100"
+                      >
+                        Suspend Instead
+                      </button>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      disabled={executingDeleteAction}
+                      onClick={() => void handleConfirmDeleteOrArchive('archive')}
+                      className="min-h-[38px] px-3.5 py-1.5 font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 disabled:opacity-50"
+                    >
+                      {executingDeleteAction ? 'Processing...' : 'Safe Archive'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={
+                        executingDeleteAction || !deleteImpact.canHardDelete
+                      }
+                      onClick={() => void handleConfirmDeleteOrArchive('delete')}
+                      className="min-h-[38px] px-3.5 py-1.5 font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-40 rounded-lg"
+                    >
+                      Confirm Safe Delete
+                    </button>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {/* Centralized Registration Notification Engine Audit & Delivery Control */}

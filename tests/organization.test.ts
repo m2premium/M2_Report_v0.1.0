@@ -446,18 +446,33 @@ describe('Module 002: Organization & Tenant Management Integration Tests', () =>
     expect(suspended.data.previousStatus).toBe('ACTIVE');
     expect(suspended.data.organization.status).toBe('SUSPENDED');
 
+    // Module 012 security hardening revokes active sessions upon org suspension
     await expect(adminAOnA.get('/org/dashboard')).rejects.toMatchObject({
-      status: 403,
-      code: 'FORBIDDEN',
+      status: 401,
+      code: 'SESSION_EXPIRED',
     });
 
-    // Reactivate Org A -> access restored
+    // Reactivate Org A -> re-authenticating restores access
     const reactivated = await superClient.patch<{
       organization: Organization;
     }>(`/organizations/${orgAId}/status`, { status: 'ACTIVE' });
     expect(reactivated.data.organization.status).toBe('ACTIVE');
 
-    const restoredDash = await adminAOnA.get<OrganizationProfileDetails>(
+    const restoredToken = (
+      await new M2ApiClient({ baseUrl }).post<{ token: string }>(
+        '/auth/login',
+        {
+          email: orgAdminAEmail,
+          password: testPassword,
+        },
+      )
+    ).data.token;
+    const restoredClient = new M2ApiClient({
+      baseUrl,
+      getAccessToken: () => restoredToken,
+      getOrganizationId: () => orgAId,
+    });
+    const restoredDash = await restoredClient.get<OrganizationProfileDetails>(
       `/organizations/${orgAId}`,
     );
     expect(restoredDash.data.organization.status).toBe('ACTIVE');

@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, gt, isNull, ne, or } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   auditEvents,
   authSessions,
+  organizationMemberships,
+  organizations,
   passwordResetTokens,
   permissionDefinitions,
   roleDefinitions,
@@ -17,6 +19,7 @@ import {
   ROLE_PERMISSIONS,
   type AccountStatus,
   type ActiveSessionSummary,
+  type LoginAccessScope,
   type PermissionKey,
   type PlatformRole,
   type UserSummaryRecord,
@@ -208,7 +211,149 @@ export async function createLocalUserWithCredentials(input: {
   }
 }
 
-export async function findUserWithCredentialsByIdentifier(identifier: string) {
+export type LoginIdentifierMatchKind =
+  | 'org_uid'
+  | 'org_email'
+  | 'user_login_id'
+  | 'user_assigned_uid'
+  | 'user_email';
+
+export interface MatchedLoginOrganization {
+  id: number;
+  name: string;
+  orgUid: string | null;
+  contactEmail: string | null;
+  status: string;
+  firstLoginCompletedAt: Date | null;
+  primaryAdminUserId: number | null;
+}
+
+export async function markOrganizationFirstLoginVerified(input: {
+  organizationId: number;
+  verifiedAt?: Date;
+}): Promise<{ id: number; firstLoginCompletedAt: Date } | null> {
+  try {
+    const now = input.verifiedAt ?? new Date();
+    const updated = await db
+      .update(organizations)
+      .set({
+        firstLoginCompletedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(organizations.id, input.organizationId),
+          isNull(organizations.firstLoginCompletedAt),
+          isNull(organizations.deletedAt),
+        ),
+      )
+      .returning({
+        id: organizations.id,
+        firstLoginCompletedAt: organizations.firstLoginCompletedAt,
+      });
+
+    if (updated.length === 0 || !updated[0].firstLoginCompletedAt) {
+      return null;
+    }
+
+    return {
+      id: updated[0].id,
+      firstLoginCompletedAt: updated[0].firstLoginCompletedAt,
+    };
+  } catch (error) {
+    throw new Error('Failed to record organization first-login verification.', {
+      cause: error,
+    });
+  }
+}
+
+async function resolveOrganizationAdminCredentials(
+  matchedOrg: MatchedLoginOrganization,
+) {
+  let resolvedRows: {
+    user: typeof users.$inferSelect;
+    credential: typeof userCredentials.$inferSelect | null;
+  }[] = [];
+
+  if (matchedOrg.primaryAdminUserId !== null) {
+    resolvedRows = await db
+      .select({
+        user: users,
+        credential: userCredentials,
+      })
+      .from(users)
+      .leftJoin(userCredentials, eq(userCredentials.userId, users.id))
+      .where(eq(users.id, matchedOrg.primaryAdminUserId))
+      .limit(1);
+  }
+
+  if (resolvedRows.length === 0) {
+    resolvedRows = await db
+      .select({
+        user: users,
+        credential: userCredentials,
+      })
+      .from(organizationMemberships)
+      .innerJoin(users, eq(organizationMemberships.userId, users.id))
+      .leftJoin(userCredentials, eq(userCredentials.userId, users.id))
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, matchedOrg.id),
+          eq(organizationMemberships.role, 'org_admin'),
+          eq(organizationMemberships.status, 'active'),
+        ),
+      )
+      .limit(1);
+  }
+
+  return resolvedRows[0] ?? null;
+}
+
+function buildCredentialLookupResult(input: {
+  user: typeof users.$inferSelect;
+  credential: typeof userCredentials.$inferSelect | null;
+  identifierMatchKind: LoginIdentifierMatchKind;
+  matchedOrganization: MatchedLoginOrganization | null;
+  activatedPrimaryOrg: {
+    id: number;
+    name: string;
+    orgUid: string | null;
+  } | null;
+}) {
+  const { user, credential } = input;
+  return {
+    user: {
+      id: user.id,
+      uid: user.uid,
+      loginId: user.loginId,
+      assignedUid: user.assignedUid ?? null,
+      email: user.email,
+      displayName: user.displayName,
+      platformRole: normalizeRole(user.platformRole),
+      accountStatus: normalizeStatus(user.accountStatus),
+      lastLoginAt: user.lastLoginAt,
+    },
+    credential: credential
+      ? {
+          id: credential.id,
+          passwordHash: credential.passwordHash,
+          failedAttempts: credential.failedAttempts,
+          lockedUntil: credential.lockedUntil,
+          mustChangePassword: credential.mustChangePassword,
+          optionalPasswordChange: credential.optionalPasswordChange,
+          tempPasswordExpiresAt: credential.tempPasswordExpiresAt,
+        }
+      : null,
+    identifierMatchKind: input.identifierMatchKind,
+    matchedOrganization: input.matchedOrganization,
+    activatedPrimaryOrg: input.activatedPrimaryOrg,
+  };
+}
+
+export async function findUserWithCredentialsByIdentifier(
+  identifier: string,
+  options?: { accessScope?: LoginAccessScope },
+) {
   try {
     const trimmed = identifier.trim();
     const normalizedLower = trimmed.toLowerCase();
@@ -216,6 +361,96 @@ export async function findUserWithCredentialsByIdentifier(identifier: string) {
     if (!normalizedLower) {
       return null;
     }
+
+    const isSuperAdminScope = options?.accessScope === 'super_admin';
+
+    if (!isSuperAdminScope) {
+      const orgByUidRows = await db
+        .select({
+          id: organizations.id,
+          name: organizations.name,
+          orgUid: organizations.orgUid,
+          contactEmail: organizations.contactEmail,
+          status: organizations.status,
+          firstLoginCompletedAt: organizations.firstLoginCompletedAt,
+          primaryAdminUserId: organizations.primaryAdminUserId,
+        })
+        .from(organizations)
+        .where(
+          and(
+            isNull(organizations.deletedAt),
+            eq(organizations.orgUid, normalizedUpper),
+          ),
+        )
+        .limit(1);
+
+      if (orgByUidRows.length > 0) {
+        const matchedOrg = orgByUidRows[0];
+        const resolved = await resolveOrganizationAdminCredentials(matchedOrg);
+        if (!resolved) {
+          return null;
+        }
+        return buildCredentialLookupResult({
+          user: resolved.user,
+          credential: resolved.credential,
+          identifierMatchKind: 'org_uid',
+          matchedOrganization: matchedOrg,
+          activatedPrimaryOrg: null,
+        });
+      }
+
+      let personalOrgUserMatch = false;
+      if (options?.accessScope === 'user') {
+        const orgUserRows = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(
+              sql`lower(${users.email}) = ${normalizedLower}`,
+              eq(users.platformRole, 'org_user'),
+            ),
+          )
+          .limit(1);
+        personalOrgUserMatch = orgUserRows.length > 0;
+      }
+
+      if (!personalOrgUserMatch) {
+        const orgByEmailRows = await db
+          .select({
+            id: organizations.id,
+            name: organizations.name,
+            orgUid: organizations.orgUid,
+            contactEmail: organizations.contactEmail,
+            status: organizations.status,
+            firstLoginCompletedAt: organizations.firstLoginCompletedAt,
+            primaryAdminUserId: organizations.primaryAdminUserId,
+          })
+          .from(organizations)
+          .where(
+            and(
+              isNull(organizations.deletedAt),
+              sql`lower(${organizations.contactEmail}) = ${normalizedLower}`,
+            ),
+          )
+          .limit(1);
+
+        if (orgByEmailRows.length > 0) {
+          const matchedOrg = orgByEmailRows[0];
+          const resolved = await resolveOrganizationAdminCredentials(matchedOrg);
+          if (!resolved) {
+            return null;
+          }
+          return buildCredentialLookupResult({
+            user: resolved.user,
+            credential: resolved.credential,
+            identifierMatchKind: 'org_email',
+            matchedOrganization: matchedOrg,
+            activatedPrimaryOrg: null,
+          });
+        }
+      }
+    }
+
     const rows = await db
       .select({
         user: users,
@@ -226,7 +461,7 @@ export async function findUserWithCredentialsByIdentifier(identifier: string) {
       .where(
         or(
           eq(users.loginId, normalizedLower),
-          eq(users.email, normalizedLower),
+          sql`lower(${users.email}) = ${normalizedLower}`,
           eq(users.assignedUid, normalizedUpper),
         ),
       )
@@ -237,29 +472,55 @@ export async function findUserWithCredentialsByIdentifier(identifier: string) {
     }
 
     const { user, credential } = rows[0];
-    return {
-      user: {
-        id: user.id,
-        uid: user.uid,
-        loginId: user.loginId,
-        assignedUid: user.assignedUid ?? null,
-        email: user.email,
-        displayName: user.displayName,
-        platformRole: normalizeRole(user.platformRole),
-        accountStatus: normalizeStatus(user.accountStatus),
-        lastLoginAt: user.lastLoginAt,
-      },
-      credential: credential
-        ? {
-            id: credential.id,
-            passwordHash: credential.passwordHash,
-            failedAttempts: credential.failedAttempts,
-            lockedUntil: credential.lockedUntil,
-            mustChangePassword: credential.mustChangePassword,
-            tempPasswordExpiresAt: credential.tempPasswordExpiresAt,
-          }
-        : null,
-    };
+    const identifierMatchKind: LoginIdentifierMatchKind =
+      user.loginId && user.loginId.toLowerCase() === normalizedLower
+        ? 'user_login_id'
+        : user.assignedUid && user.assignedUid.toUpperCase() === normalizedUpper
+          ? 'user_assigned_uid'
+          : 'user_email';
+
+    let activatedPrimaryOrg: {
+      id: number;
+      name: string;
+      orgUid: string | null;
+    } | null = null;
+
+    if (
+      !isSuperAdminScope &&
+      identifierMatchKind === 'user_email' &&
+      user.platformRole === 'org_admin'
+    ) {
+      const activatedRows = await db
+        .select({
+          id: organizations.id,
+          name: organizations.name,
+          orgUid: organizations.orgUid,
+        })
+        .from(organizations)
+        .where(
+          and(
+            eq(organizations.primaryAdminUserId, user.id),
+            isNull(organizations.deletedAt),
+            isNotNull(organizations.firstLoginCompletedAt),
+          ),
+        )
+        .limit(1);
+      if (activatedRows.length > 0) {
+        activatedPrimaryOrg = {
+          id: activatedRows[0].id,
+          name: activatedRows[0].name,
+          orgUid: activatedRows[0].orgUid ?? null,
+        };
+      }
+    }
+
+    return buildCredentialLookupResult({
+      user,
+      credential,
+      identifierMatchKind,
+      matchedOrganization: null,
+      activatedPrimaryOrg,
+    });
   } catch (error) {
     throw new Error('Failed to look up user credentials.', { cause: error });
   }
@@ -301,6 +562,7 @@ export async function findUserWithCredentialsById(userId: number) {
             failedAttempts: credential.failedAttempts,
             lockedUntil: credential.lockedUntil,
             mustChangePassword: credential.mustChangePassword,
+            optionalPasswordChange: credential.optionalPasswordChange,
             tempPasswordExpiresAt: credential.tempPasswordExpiresAt,
           }
         : null,
@@ -394,6 +656,7 @@ export async function createAuthSession(input: {
   userId: number;
   activeOrganizationId: number | null;
   authMethod: 'password' | 'firebase';
+  accessScope?: LoginAccessScope | null;
   ipAddress: string | null;
   userAgent: string | null;
   expiresAt: Date;
@@ -407,6 +670,7 @@ export async function createAuthSession(input: {
         userId: input.userId,
         activeOrganizationId: input.activeOrganizationId,
         authMethod: input.authMethod,
+        accessScope: input.accessScope ?? null,
         ipAddress: input.ipAddress,
         userAgent: input.userAgent,
         expiresAt: input.expiresAt,
@@ -428,6 +692,7 @@ export async function findSessionWithUserByTokenHash(tokenHash: string) {
         session: authSessions,
         user: users,
         credentialMustChange: userCredentials.mustChangePassword,
+        credentialOptionalChange: userCredentials.optionalPasswordChange,
       })
       .from(authSessions)
       .innerJoin(users, eq(authSessions.userId, users.id))
@@ -439,7 +704,8 @@ export async function findSessionWithUserByTokenHash(tokenHash: string) {
       return null;
     }
 
-    const { session, user, credentialMustChange } = rows[0];
+    const { session, user, credentialMustChange, credentialOptionalChange } =
+      rows[0];
     return {
       session,
       user: {
@@ -452,6 +718,7 @@ export async function findSessionWithUserByTokenHash(tokenHash: string) {
         platformRole: normalizeRole(user.platformRole),
         accountStatus: normalizeStatus(user.accountStatus),
         mustChangePassword: Boolean(credentialMustChange),
+        optionalPasswordChange: Boolean(credentialOptionalChange),
       },
     };
   } catch (error) {
@@ -628,6 +895,7 @@ export async function consumePasswordResetTokenRecord(input: {
           failedAttempts: 0,
           lockedUntil: null,
           mustChangePassword: false,
+          optionalPasswordChange: false,
           tempPasswordExpiresAt: null,
           passwordChangedAt: now,
         })
@@ -638,6 +906,7 @@ export async function consumePasswordResetTokenRecord(input: {
             failedAttempts: 0,
             lockedUntil: null,
             mustChangePassword: false,
+            optionalPasswordChange: false,
             tempPasswordExpiresAt: null,
             passwordChangedAt: now,
             updatedAt: now,
@@ -682,6 +951,7 @@ export async function updateUserPasswordClearTempFlag(input: {
           failedAttempts: 0,
           lockedUntil: null,
           mustChangePassword: false,
+          optionalPasswordChange: false,
           tempPasswordExpiresAt: null,
           passwordChangedAt: now,
         })
@@ -692,6 +962,7 @@ export async function updateUserPasswordClearTempFlag(input: {
             failedAttempts: 0,
             lockedUntil: null,
             mustChangePassword: false,
+            optionalPasswordChange: false,
             tempPasswordExpiresAt: null,
             passwordChangedAt: now,
             updatedAt: now,
@@ -722,6 +993,22 @@ export async function updateUserPasswordClearTempFlag(input: {
     });
   } catch (error) {
     throw new Error('Failed to update user password.', { cause: error });
+  }
+}
+
+export async function clearOptionalPasswordChange(userId: number): Promise<void> {
+  try {
+    await db
+      .update(userCredentials)
+      .set({
+        optionalPasswordChange: false,
+        updatedAt: new Date(),
+      })
+      .where(eq(userCredentials.userId, userId));
+  } catch (error) {
+    throw new Error('Failed to dismiss optional password prompt.', {
+      cause: error,
+    });
   }
 }
 

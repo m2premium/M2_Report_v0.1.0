@@ -173,6 +173,7 @@ export interface AuthenticatedPrincipal {
   platformRole: PlatformRole;
   accountStatus: AccountStatus;
   mustChangePassword?: boolean;
+  optionalPasswordChange?: boolean;
   sessionId?: string;
 }
 
@@ -457,8 +458,15 @@ export interface Organization {
   contactPhone: string | null;
   address: string | null;
   country: string | null;
+  stateName?: string | null;
+  lgaName?: string | null;
+  assignedWorkLgaCode?: string | null;
+  assignedWorkStateName?: string | null;
+  assignedWorkLgaName?: string | null;
+  geofenceConfigured?: boolean;
   organizationType: OrganizationType;
   registeredAt: string;
+  firstLoginCompletedAt?: string | null;
   status: OrganizationStatus;
   subscriptionReference: string | null;
   subscriptionTier: SubscriptionTier;
@@ -466,8 +474,48 @@ export interface Organization {
   seatLimit: number;
   userCount?: number;
   primaryAdmin?: OrganizationAdminSummary | null;
+  archivedAt?: string | null;
+  deletedAt?: string | null;
+  deletionReason?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OrganizationDeleteImpact {
+  readonly organizationId: string;
+  readonly organizationName: string;
+  readonly orgUid: string | null;
+  readonly status: OrganizationStatus;
+  readonly memberCount: number;
+  readonly activeSubscriptionCount: number;
+  readonly subscriptionCount: number;
+  readonly paymentTransactionCount: number;
+  readonly submissionCount: number;
+  readonly attendanceSessionCount: number;
+  readonly gpsCaptureLogCount: number;
+  readonly storedFileCount: number;
+  readonly validationJobCount: number;
+  readonly collectRecordCount: number;
+  readonly collectFormCount: number;
+  readonly savedAnalysisCount: number;
+  readonly savedReportCount: number;
+  readonly auditEventCount: number;
+  readonly protectedRecordCount: number;
+  readonly canHardDelete: boolean;
+  readonly recommendedActions: readonly ('suspend' | 'close' | 'archive')[];
+  readonly blockReasons: readonly string[];
+}
+
+export interface EligibleAdminCandidate {
+  readonly userId: string;
+  readonly assignedUid: string | null;
+  readonly loginId: string | null;
+  readonly email: string;
+  readonly displayName: string | null;
+  readonly accountStatus: AccountStatus;
+  readonly platformRole: PlatformRole;
+  readonly alreadyMember: boolean;
+  readonly currentOrgRole: OrganizationMemberRole | null;
 }
 
 export interface OrganizationSettings {
@@ -523,9 +571,11 @@ export interface OrganizationMembership {
   id: string;
   organizationId: string;
   organizationCode: string;
+  organizationUid?: string | null;
   organizationName: string;
   organizationSlug: string;
   organizationStatus: OrganizationStatus;
+  firstLoginCompletedAt?: string | null;
   userId: string;
   role: OrganizationMemberRole;
   status: 'active' | 'invited' | 'revoked';

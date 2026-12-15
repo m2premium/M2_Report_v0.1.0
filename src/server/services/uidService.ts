@@ -214,7 +214,8 @@ export async function assertOrgPrefixUniqueTx(
 }
 
 /**
- * Updates an organization's UID prefix only if no member/invitation UIDs have been allocated yet.
+ * Guarantees existing Organization UIDs remain immutable. Only permits assigning a UID
+ * when a legacy organization record has a null orgUid.
  */
 export async function updateOrganizationPrefixTx(
   tx: DrizzleTx,
@@ -231,54 +232,39 @@ export async function updateOrganizationPrefixTx(
 
   const row = lockResult.rows[0];
   if (!row) {
-    throw new Error('Organization not found while updating UID prefix.');
+    throw new Error('Organization not found while checking UID prefix.');
   }
 
-  const normalized = await assertOrgPrefixUniqueTx(tx, {
-    prefix: input.newPrefix,
-    excludeOrganizationId: input.organizationId,
-  });
+  const normalized = normalizeAndValidateOrgPrefix(input.newPrefix);
 
-  if (row.org_prefix === normalized && row.org_uid) {
-    return { orgPrefix: normalized, orgUid: row.org_uid };
-  }
-
-  const [existingInvite] = await tx
-    .select({ id: userInvitations.id })
-    .from(userInvitations)
-    .where(eq(userInvitations.organizationId, input.organizationId))
-    .limit(1);
-
-  if (existingInvite || Number(row.uid_next_serial || 1) > 2) {
+  if (row.org_uid) {
+    if (row.org_prefix === normalized) {
+      return { orgPrefix: normalized, orgUid: row.org_uid };
+    }
     throw new ValidationError(
-      'Organization UID prefix cannot be changed after member or invitation UIDs have been issued.',
+      'Organization UID is permanent and immutable once generated.',
       [
         {
           field: 'orgPrefix',
           message:
-            'Prefix is locked once member UIDs have been generated for this organization.',
+            'Existing Organization UID cannot be edited or regenerated.',
         },
       ],
     );
   }
 
-  const newOrgUid = formatM2Uid(normalized, 1);
-  if (await isUidTakenTx(tx, newOrgUid)) {
-    throw new ValidationError(
-      `Organization prefix "${normalized}" conflicts with an existing UID.`,
-    );
-  }
+  const reserved = await reserveOrganizationUidTx(tx, { prefix: normalized });
 
   await tx
     .update(organizations)
     .set({
-      orgPrefix: normalized,
-      orgUid: newOrgUid,
-      uidNextSerial: 2,
+      orgPrefix: reserved.orgPrefix,
+      orgUid: reserved.orgUid,
+      uidNextSerial: reserved.nextSerial,
       updatedAt: new Date(),
     })
     .where(eq(organizations.id, input.organizationId));
 
-  return { orgPrefix: normalized, orgUid: newOrgUid };
+  return { orgPrefix: reserved.orgPrefix, orgUid: reserved.orgUid };
 }
 
