@@ -21,6 +21,7 @@ import {
   AuthorizationError,
   NotFoundError,
   PasswordChangeRequiredError,
+  TermsAcceptanceRequiredError,
   ValidationError,
 } from '../errors/AppError.ts';
 import { createLogger } from '../logging/logger.ts';
@@ -101,10 +102,41 @@ export async function requireAuth(
     const isAuthLifecycleRoute =
       fullPath.includes('/auth/') ||
       fullPath.endsWith('/health') ||
-      fullPath.endsWith('/meta');
+      fullPath.endsWith('/meta') ||
+      fullPath.endsWith('/app/update-manifest');
+    const isTermsRoute = fullPath.includes('/terms/');
 
     if (principal.mustChangePassword && !isAuthLifecycleRoute) {
       throw new PasswordChangeRequiredError();
+    }
+
+    if (
+      principal.platformRole === 'org_admin' &&
+      principal.termsAcceptanceRequired &&
+      !isAuthLifecycleRoute &&
+      !isTermsRoute
+    ) {
+      void auditLogger
+        .record({
+          organizationId: req.header('x-organization-id')?.trim() || null,
+          actorUserId: principal.userId,
+          actorRole: principal.platformRole,
+          action: 'terms.acceptance_required_denied',
+          resourceType: 'terms_version',
+          resourceId: principal.activeTermsVersionCode ?? 'active',
+          metadata: {
+            path: req.path,
+            method: req.method,
+          },
+          requestId: req.requestId,
+        })
+        .catch(() => undefined);
+
+      throw new TermsAcceptanceRequiredError(
+        principal.activeTermsVersionCode
+          ? `You must review and accept M2 Terms & Conditions (${principal.activeTermsVersionCode}) before accessing workspace features.`
+          : 'You must review and accept the active M2 Terms & Conditions before accessing workspace features.',
+      );
     }
 
     next();
@@ -346,10 +378,117 @@ export function requireActiveSubscription(
         );
       }
 
-      await assertActiveSubscriptionForOrganization(
-        Number(tenant.organizationId),
-        requiredFeature,
-      );
+      // M2R-SUBSCRIPTION-ACCESS-017:
+      // Subscription expiration affects ONLY Team Admin privileges.
+      // Organization Users retain continuous access to their permitted work modules,
+      // and Super Admin retains platform-wide oversight and Form Studio access.
+      if (
+        tenant.effectiveRole === 'org_user' ||
+        tenant.effectiveRole === 'super_admin'
+      ) {
+        next();
+        return;
+      }
+
+      try {
+        await assertActiveSubscriptionForOrganization(
+          Number(tenant.organizationId),
+          requiredFeature,
+        );
+      } catch (subErr) {
+        const principal = req.principal;
+        void recordOrganizationAuditEvent({
+          organizationId: Number(tenant.organizationId),
+          actorUserId: principal ? Number(principal.userId) : null,
+          actorRole: tenant.effectiveRole,
+          action: 'authorization.denied',
+          result: 'denied',
+          targetType: 'subscription',
+          targetId: requiredFeature ?? 'module_access',
+          details: {
+            reason: 'team_admin_subscription_restricted',
+            requiredFeature: requiredFeature ?? null,
+            path: req.path,
+            method: req.method,
+          },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+        throw subErr;
+      }
+
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+export function requireActiveSubscriptionForTeamAdmin(
+  restrictedAction = 'admin_operation',
+) {
+  return async (
+    req: Request,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const tenant = req.tenantContext;
+      if (!tenant) {
+        throw new ValidationError(
+          'An active organization context is required to verify subscription access.',
+        );
+      }
+
+      // Only Team Admin (org_admin) administrative mutations are restricted on expiry.
+      // Organization Users and Super Admin are unaffected.
+      if (tenant.effectiveRole !== 'org_admin') {
+        next();
+        return;
+      }
+
+      try {
+        await assertActiveSubscriptionForOrganization(
+          Number(tenant.organizationId),
+        );
+      } catch (subErr) {
+        const principal = req.principal;
+        await recordOrganizationAuditEvent({
+          organizationId: Number(tenant.organizationId),
+          actorUserId: principal ? Number(principal.userId) : null,
+          actorRole: tenant.effectiveRole,
+          action: 'authorization.denied',
+          result: 'denied',
+          targetType: 'subscription',
+          targetId: restrictedAction,
+          details: {
+            reason: 'team_admin_subscription_expired',
+            restrictedAction,
+            path: req.path,
+            method: req.method,
+          },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+
+        void auditLogger
+          .record({
+            organizationId: tenant.organizationId,
+            actorUserId: principal?.userId ?? null,
+            actorRole: tenant.effectiveRole,
+            action: 'authorization.denied',
+            resourceType: 'subscription',
+            resourceId: restrictedAction,
+            metadata: {
+              reason: 'team_admin_subscription_expired',
+              path: req.path,
+              method: req.method,
+            },
+            requestId: req.requestId,
+          })
+          .catch(() => undefined);
+
+        throw subErr;
+      }
+
       next();
     } catch (err) {
       next(err);

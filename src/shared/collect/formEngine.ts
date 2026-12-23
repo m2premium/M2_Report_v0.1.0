@@ -1,6 +1,8 @@
 import type {
   CollectAttachmentRef,
+  CollectCalculationRule,
   CollectConditionRule,
+  CollectFieldType,
   CollectFieldValidationError,
   CollectFormNode,
   CollectFormSchema,
@@ -167,6 +169,91 @@ export function flattenSchemaQuestions(
   return result;
 }
 
+function normalizePositiveQuestionNumber(val: unknown): number | null {
+  if (val === undefined || val === null || val === '') return null;
+  const num = Number(val);
+  if (!Number.isInteger(num) || num < 1 || num > 9999) return null;
+  return num;
+}
+
+function getNodeSortKey(node: CollectFormNode): number {
+  if (node.kind === 'question') {
+    const qn = normalizePositiveQuestionNumber(node.questionNumber);
+    return qn !== null ? qn : Number.POSITIVE_INFINITY;
+  }
+  let minKey = Number.POSITIVE_INFINITY;
+  for (const child of node.children) {
+    const k = getNodeSortKey(child);
+    if (k < minKey) minKey = k;
+  }
+  return minKey;
+}
+
+export function sortNodesByQuestionNumber(
+  nodes: readonly CollectFormNode[],
+): CollectFormNode[] {
+  const sortedChildren = nodes.map((node, originalIndex) => {
+    const updated: CollectFormNode =
+      node.kind === 'question'
+        ? {
+            ...node,
+            questionNumber: normalizePositiveQuestionNumber(node.questionNumber),
+          }
+        : {
+            ...node,
+            children: sortNodesByQuestionNumber(node.children),
+          };
+    return {
+      node: updated,
+      sortKey: getNodeSortKey(updated),
+      originalIndex,
+    };
+  });
+
+  sortedChildren.sort((a, b) => {
+    if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
+    return a.originalIndex - b.originalIndex;
+  });
+
+  return sortedChildren.map((item) => item.node);
+}
+
+export function sortSchemaByQuestionNumbers(
+  schema: CollectFormSchema,
+): CollectFormSchema {
+  return {
+    ...schema,
+    nodes: sortNodesByQuestionNumber(schema.nodes),
+  };
+}
+
+export function findDuplicateQuestionNumbers(
+  nodes: readonly CollectFormNode[],
+): number[] {
+  const duplicates = new Set<number>();
+
+  function scanScope(list: readonly CollectFormNode[]): void {
+    const seen = new Set<number>();
+    for (const node of list) {
+      if (node.kind === 'question') {
+        const qn = normalizePositiveQuestionNumber(node.questionNumber);
+        if (qn !== null) {
+          if (seen.has(qn)) {
+            duplicates.add(qn);
+          } else {
+            seen.add(qn);
+          }
+        }
+      } else {
+        scanScope(node.children);
+      }
+    }
+  }
+
+  scanScope(nodes);
+  return Array.from(duplicates).sort((a, b) => a - b);
+}
+
 function validateSingleQuestion(input: {
   question: CollectQuestionNode;
   rawValue: unknown;
@@ -248,6 +335,17 @@ function validateSingleQuestion(input: {
   }
 
   if (isValueEmpty(rawValue)) {
+    return null;
+  }
+
+  if (question.type === 'calculation') {
+    if (isValueEmpty(rawValue)) {
+      return null;
+    }
+    const num = Number(rawValue);
+    if (!Number.isFinite(num)) {
+      return pushError(`${question.label} calculated result must be a finite number.`);
+    }
     return null;
   }
 
@@ -546,3 +644,233 @@ export function findRepeatGroupNodeByPath(
   }
   return walk(schema.nodes, '');
 }
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function evaluateCollectCalculation(
+  rule: CollectCalculationRule | null | undefined,
+  scopeAnswers: Record<string, unknown>,
+  rootAnswers: Record<string, unknown>,
+): number | null {
+  if (!rule || !Array.isArray(rule.sourceFieldNames) || rule.sourceFieldNames.length === 0) {
+    return null;
+  }
+
+  const values: number[] = [];
+  for (const fieldName of rule.sourceFieldNames) {
+    const raw = resolveScopedFieldValue(fieldName, scopeAnswers, rootAnswers);
+    const num = parseFiniteNumber(raw);
+    if (num !== null) {
+      values.push(num);
+    }
+  }
+
+  if (values.length === 0) {
+    return null;
+  }
+
+  if (rule.operation === 'subtract') {
+    const firstRaw = resolveScopedFieldValue(
+      rule.sourceFieldNames[0],
+      scopeAnswers,
+      rootAnswers,
+    );
+    if (parseFiniteNumber(firstRaw) === null) {
+      return null;
+    }
+  }
+
+  let computed = 0;
+  switch (rule.operation) {
+    case 'sum':
+      computed = values.reduce((acc, v) => acc + v, 0);
+      break;
+    case 'subtract':
+      computed = values.reduce((acc, v, idx) => (idx === 0 ? v : acc - v), 0);
+      break;
+    case 'multiply':
+      computed = values.reduce((acc, v) => acc * v, 1);
+      break;
+    case 'average':
+      computed = values.reduce((acc, v) => acc + v, 0) / values.length;
+      break;
+    default:
+      computed = values.reduce((acc, v) => acc + v, 0);
+  }
+
+  if (!Number.isFinite(computed)) {
+    return null;
+  }
+  const decimals =
+    typeof rule.decimalPlaces === 'number' && rule.decimalPlaces >= 0
+      ? Math.min(6, Math.floor(rule.decimalPlaces))
+      : 2;
+  const factor = Math.pow(10, decimals);
+  return Math.round((computed + Number.EPSILON) * factor) / factor;
+}
+
+export function recomputeCollectSchemaAnswers(input: {
+  schema: CollectFormSchema;
+  rootAnswers: Record<string, unknown>;
+  repeatEntries: readonly CollectRepeatEntryInput[];
+}): {
+  rootAnswers: Record<string, unknown>;
+  repeatEntries: CollectRepeatEntryInput[];
+} {
+  const nextRoot: Record<string, unknown> = { ...input.rootAnswers };
+  const nextRepeats: CollectRepeatEntryInput[] = input.repeatEntries.map((entry) => ({
+    ...entry,
+    answers: { ...entry.answers },
+  }));
+
+  const flat = flattenSchemaQuestions(input.schema);
+  const rootCalcNodes = flat
+    .filter((f) => f.groupPath === null && f.node.type === 'calculation' && f.node.calculation)
+    .map((f) => f.node);
+
+  // Up to 5 passes supports chained calculation columns safely
+  for (let pass = 0; pass < 5; pass += 1) {
+    let changed = false;
+    for (const q of rootCalcNodes) {
+      const val = evaluateCollectCalculation(q.calculation, nextRoot, nextRoot);
+      const nextVal = val === null ? '' : val;
+      if (nextRoot[q.name] !== nextVal) {
+        nextRoot[q.name] = nextVal;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  const repeatCalcByGroup = new Map<string, CollectQuestionNode[]>();
+  for (const f of flat) {
+    if (f.groupPath && f.node.type === 'calculation' && f.node.calculation) {
+      const list = repeatCalcByGroup.get(f.groupPath) ?? [];
+      list.push(f.node);
+      repeatCalcByGroup.set(f.groupPath, list);
+    }
+  }
+
+  for (const entry of nextRepeats) {
+    const calcNodes = repeatCalcByGroup.get(entry.groupPath) ?? [];
+    if (calcNodes.length === 0) continue;
+    for (let pass = 0; pass < 5; pass += 1) {
+      let changed = false;
+      for (const q of calcNodes) {
+        const val = evaluateCollectCalculation(q.calculation, entry.answers, nextRoot);
+        const nextVal = val === null ? '' : val;
+        if (entry.answers[q.name] !== nextVal) {
+          entry.answers[q.name] = nextVal;
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+  }
+
+  return {
+    rootAnswers: nextRoot,
+    repeatEntries: nextRepeats,
+  };
+}
+
+export interface CollectFlatFormColumn {
+  readonly name: string;
+  readonly label: string;
+  readonly sectionLabel: string | null;
+  readonly type: CollectFieldType;
+  readonly groupPath: string | null;
+  readonly calculation?: CollectCalculationRule | null;
+}
+
+export function extractFlatFormColumns(
+  schema: CollectFormSchema,
+): CollectFlatFormColumn[] {
+  const columns: CollectFlatFormColumn[] = [];
+
+  function walk(
+    nodes: readonly CollectFormNode[],
+    sectionLabel: string | null,
+    groupPath: string | null,
+  ): void {
+    for (const node of nodes) {
+      if (node.kind === 'question') {
+        columns.push({
+          name: node.name,
+          label: node.label,
+          sectionLabel,
+          type: node.type,
+          groupPath,
+          calculation: node.calculation ?? null,
+        });
+      } else if (node.kind === 'section') {
+        walk(node.children, node.label, groupPath);
+      } else if (node.kind === 'repeat_group') {
+        const nextPath = groupPath ? `${groupPath}.${node.name}` : node.name;
+        walk(node.children, sectionLabel, nextPath);
+      }
+    }
+  }
+
+  walk(schema.nodes, null, null);
+  return columns;
+}
+
+function escapeCsvCell(val: unknown): string {
+  if (val === null || val === undefined) {
+    return '';
+  }
+  const text = Array.isArray(val)
+    ? val.join('; ')
+    : typeof val === 'object'
+      ? JSON.stringify(val)
+      : String(val);
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+export function formatCsvReportForCollectRecord(input: {
+  formTitle: string;
+  formCode: string;
+  recordCode: string;
+  title: string;
+  collectorLabel: string;
+  submittedAt: string;
+  columns: readonly CollectFlatFormColumn[];
+  rootAnswers: Record<string, unknown>;
+}): string {
+  const rootCols = input.columns.filter((c) => c.groupPath === null);
+  const headers = [
+    'Record Code',
+    'Form Code',
+    'Form Title',
+    'Submission Title',
+    'Collector',
+    'Submitted At',
+    ...rootCols.map((c) => (c.sectionLabel ? `${c.sectionLabel} - ${c.label}` : c.label)),
+  ];
+  const values = [
+    input.recordCode,
+    input.formCode,
+    input.formTitle,
+    input.title,
+    input.collectorLabel,
+    input.submittedAt,
+    ...rootCols.map((c) => input.rootAnswers[c.name] ?? ''),
+  ];
+  return (
+    headers.map(escapeCsvCell).join(',') +
+    '\n' +
+    values.map(escapeCsvCell).join(',') +
+    '\n'
+  );
+}
+

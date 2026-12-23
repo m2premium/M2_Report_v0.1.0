@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { ExportFormat, PaginatedResult } from '../../shared/types/common.ts';
 import type {
+  OrgUsersDashboardSummary,
   Organization,
   OrganizationDashboardData,
   OrganizationMemberRecord,
@@ -30,6 +31,7 @@ export default function OrgProfileView() {
 
   const [dashboard, setDashboard] = useState<OrganizationDashboardData | null>(null);
   const [members, setMembers] = useState<PaginatedResult<OrganizationMemberRecord> | null>(null);
+  const [seatSummary, setSeatSummary] = useState<OrgUsersDashboardSummary | null>(null);
   const [membersPage, setMembersPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +58,7 @@ export default function OrgProfileView() {
     if (!activeOrganizationId) {
       setDashboard(null);
       setMembers(null);
+      setSeatSummary(null);
       setLoading(false);
       return;
     }
@@ -63,16 +66,20 @@ export default function OrgProfileView() {
     setLoading(true);
     setError(null);
     try {
-      const [dashRes, usersRes] = await Promise.all([
+      const [dashRes, usersRes, seatRes] = await Promise.all([
         apiClient.get<OrganizationDashboardData>('/org/dashboard'),
         apiClient.get<PaginatedResult<OrganizationMemberRecord>>(
           `/org/users?page=${membersPage}&limit=10`,
         ),
+        apiClient
+          .get<OrgUsersDashboardSummary>('/org/users/summary')
+          .catch(() => null),
       ]);
 
       const d = dashRes.data;
       setDashboard(d);
       setMembers(usersRes.data);
+      setSeatSummary(seatRes ? seatRes.data : null);
 
       setName(d.organization.name);
       setContactEmail(d.organization.contactEmail ?? '');
@@ -211,14 +218,14 @@ export default function OrgProfileView() {
 
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Organization UID</p>
+          <p className="text-xs font-medium text-slate-500">
+            Org UID (Login &amp; Server Username)
+          </p>
           <p className="mt-1.5 font-mono text-base font-semibold text-slate-900">
             {org.orgUid ?? org.code}
           </p>
           <p className="mt-0.5 text-[11px] text-slate-500">
-            {org.firstLoginCompletedAt
-              ? 'Verified · Permanent UID-only login'
-              : 'Permanent login UID (first login via Org Email)'}
+            Use this UID &amp; your password for Team Admin login and central server upload.
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -250,9 +257,19 @@ export default function OrgProfileView() {
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">Registered On</p>
-          <p className="mt-1.5 font-mono tabular-nums text-sm font-medium text-slate-900">
-            {new Date(org.registeredAt).toLocaleDateString()}
+          <p className="text-xs font-medium text-slate-500">
+            Subscription &amp; Seat Limits
+          </p>
+          <p className="mt-1.5 text-sm font-semibold text-slate-900">
+            {seatSummary?.seatPolicy.planName ?? org.subscriptionTier} ·{' '}
+            <span className="uppercase text-xs">
+              {(seatSummary?.seatPolicy.subscriptionStatus ?? org.subscriptionStatus).replace(/_/g, ' ')}
+            </span>
+          </p>
+          <p className="mt-0.5 text-[11px] font-mono text-slate-600">
+            {seatSummary
+              ? `${seatSummary.seatPolicy.usedSeats} / ${seatSummary.seatPolicy.maxUsers} seats used (${seatSummary.availableSeats} available)`
+              : `${dashboard.userCount} registered user(s)`}
           </p>
         </div>
       </section>
@@ -306,7 +323,7 @@ export default function OrgProfileView() {
                   className="w-full min-h-[44px] px-3.5 py-2 text-sm text-slate-600 bg-slate-50 border border-slate-300 rounded-lg cursor-not-allowed"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Retained as registered contact and first-login identity. Subsequent admin logins use Organization UID + password.
+                  Registered contact email only. Team Admin login and central server upload both use Organization UID + password.
                 </p>
               </div>
 
@@ -392,7 +409,7 @@ export default function OrgProfileView() {
               <button
                 type="submit"
                 disabled={savingProfile || isReadOnlyLifecycle}
-                className="min-h-[44px] px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg transition-colors"
+                className="m2-tactile-btn min-h-[44px] px-5 py-2.5 text-sm font-semibold disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
               >
                 {savingProfile ? 'Saving...' : 'Save Organization Profile'}
               </button>
@@ -507,7 +524,7 @@ export default function OrgProfileView() {
               <button
                 type="submit"
                 disabled={savingSettings || isReadOnlyLifecycle}
-                className="min-h-[44px] px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors"
+                className="m2-tactile-btn min-h-[44px] px-5 py-2.5 text-sm font-semibold disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
               >
                 {savingSettings ? 'Saving...' : 'Save Settings'}
               </button>

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   auditEvents,
@@ -11,6 +11,7 @@ import {
   roleDefinitions,
   rolePermissions,
   userCredentials,
+  userRegistrationRequests,
   userRoleAssignments,
   users,
 } from './schema.ts';
@@ -24,6 +25,15 @@ import {
   type PlatformRole,
   type UserSummaryRecord,
 } from '../shared/types/tenant.ts';
+import { getServerEnv } from '../server/config/env.ts';
+import {
+  LOCKED_SUPER_ADMIN_EMAIL,
+  hashPassword,
+  isLockedSuperAdminEmail,
+  isSuperAdminEmailAuthorized,
+  resolveBootstrapOwnerRole,
+  validatePasswordStrength,
+} from '../server/auth/password.ts';
 
 function normalizeRole(value: string): PlatformRole {
   if (value === 'super_admin' || value === 'org_admin' || value === 'org_user') {
@@ -54,16 +64,152 @@ export function normalizeLoginId(value?: string | null): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+export async function ensureLockedPrimarySuperAdmin(): Promise<{
+  id: number;
+  email: string;
+  role: PlatformRole;
+  credentialConfigured: boolean;
+  secretMissing: boolean;
+}> {
+  const canonicalRoleNames = Object.keys(ROLE_PERMISSIONS);
+  const resolvedRole = resolveBootstrapOwnerRole(canonicalRoleNames);
+  if (resolvedRole !== 'super_admin') {
+    throw new Error(
+      `Bootstrap owner role mismatch: resolved "${resolvedRole}", expected "super_admin".`,
+    );
+  }
+
+  const bootstrapSecret = getServerEnv().bootstrapAdminPassword.trim();
+  const hasSecret = bootstrapSecret.length > 0;
+  let newSecretHash: string | null = null;
+  if (hasSecret) {
+    const strength = validatePasswordStrength(bootstrapSecret);
+    if (!strength.valid) {
+      throw new Error(
+        `M2_BOOTSTRAP_ADMIN_PASSWORD does not meet strength requirements: ${strength.errors.join(' ')}`,
+      );
+    }
+    newSecretHash = await hashPassword(bootstrapSecret);
+  }
+
+  const now = new Date();
+
+  return await db.transaction(async (tx) => {
+    const existingRows = await tx
+      .select()
+      .from(users)
+      .where(eq(users.email, LOCKED_SUPER_ADMIN_EMAIL))
+      .limit(1);
+
+    let superUser = existingRows[0];
+    if (!superUser) {
+      const inserted = await tx
+        .insert(users)
+        .values({
+          uid: `local_super_${crypto.randomUUID()}`,
+          loginId: LOCKED_SUPER_ADMIN_EMAIL,
+          email: LOCKED_SUPER_ADMIN_EMAIL,
+          displayName: 'M2 Super Admin',
+          platformRole: 'super_admin',
+          accountStatus: 'active',
+        })
+        .returning();
+      superUser = inserted[0];
+    } else if (
+      superUser.platformRole !== 'super_admin' ||
+      superUser.accountStatus !== 'active' ||
+      superUser.loginId !== LOCKED_SUPER_ADMIN_EMAIL
+    ) {
+      const updated = await tx
+        .update(users)
+        .set({
+          loginId: LOCKED_SUPER_ADMIN_EMAIL,
+          platformRole: 'super_admin',
+          accountStatus: 'active',
+          updatedAt: now,
+        })
+        .where(eq(users.id, superUser.id))
+        .returning();
+      superUser = updated[0];
+    }
+
+    const existingCreds = await tx
+      .select()
+      .from(userCredentials)
+      .where(eq(userCredentials.userId, superUser.id))
+      .limit(1);
+
+    const cred = existingCreds[0];
+    let credentialConfigured = Boolean(cred);
+    let secretMissing = false;
+
+    if (!cred) {
+      if (newSecretHash) {
+        await tx.insert(userCredentials).values({
+          userId: superUser.id,
+          passwordHash: newSecretHash,
+          algorithm: 'scrypt',
+          failedAttempts: 0,
+          lockedUntil: null,
+          mustChangePassword: false,
+          optionalPasswordChange: false,
+          tempPasswordExpiresAt: null,
+          passwordChangedAt: now,
+        });
+        credentialConfigured = true;
+      } else {
+        secretMissing = true;
+      }
+    } else {
+      // Never reset or overwrite an existing password hash or wipe account lockout counters on boot.
+      if (cred.mustChangePassword || cred.optionalPasswordChange) {
+        await tx
+          .update(userCredentials)
+          .set({
+            mustChangePassword: false,
+            optionalPasswordChange: false,
+            tempPasswordExpiresAt: null,
+            updatedAt: now,
+          })
+          .where(eq(userCredentials.userId, superUser.id));
+      }
+      credentialConfigured = true;
+    }
+
+    // Demote any stray non-authorized super_admin accounts
+    const allSuperAdmins = await tx
+      .select({ id: users.id, email: users.email })
+      .from(users)
+      .where(eq(users.platformRole, 'super_admin'));
+
+    for (const candidate of allSuperAdmins) {
+      if (!isSuperAdminEmailAuthorized(candidate.email)) {
+        await tx
+          .update(users)
+          .set({ platformRole: 'org_user', updatedAt: now })
+          .where(eq(users.id, candidate.id));
+      }
+    }
+
+    return {
+      id: superUser.id,
+      email: superUser.email,
+      role: 'super_admin',
+      credentialConfigured,
+      secretMissing,
+    };
+  });
+}
+
 export async function hasSuperAdminCredential(): Promise<boolean> {
   try {
     const rows = await db
-      .select({ id: users.id })
+      .select({ id: users.id, email: users.email })
       .from(users)
       .innerJoin(userCredentials, eq(userCredentials.userId, users.id))
-      .where(eq(users.platformRole, 'super_admin'))
-      .limit(1);
+      .where(eq(users.platformRole, 'super_admin'));
 
-    return rows.length > 0;
+    return rows.some((row) => isSuperAdminEmailAuthorized(row.email));
   } catch (error) {
     throw new Error('Failed to check bootstrap state.', { cause: error });
   }
@@ -77,17 +223,19 @@ export async function bootstrapSuperAdminAccount(input: {
 }) {
   try {
     const normalizedEmail = input.email.trim().toLowerCase();
+    if (!isSuperAdminEmailAuthorized(normalizedEmail)) {
+      throw new Error('LOCKED_SUPER_ADMIN_EMAIL_ONLY');
+    }
     const normalizedLoginId = normalizeLoginId(input.loginId);
 
     return await db.transaction(async (tx) => {
       const existingAdmins = await tx
-        .select({ id: users.id })
+        .select({ id: users.id, email: users.email })
         .from(users)
         .innerJoin(userCredentials, eq(userCredentials.userId, users.id))
-        .where(eq(users.platformRole, 'super_admin'))
-        .limit(1);
+        .where(eq(users.platformRole, 'super_admin'));
 
-      if (existingAdmins.length > 0) {
+      if (existingAdmins.some((row) => isSuperAdminEmailAuthorized(row.email))) {
         throw new Error('BOOTSTRAP_ALREADY_CLAIMED');
       }
 
@@ -156,7 +304,11 @@ export async function bootstrapSuperAdminAccount(input: {
       };
     });
   } catch (error) {
-    if (error instanceof Error && error.message === 'BOOTSTRAP_ALREADY_CLAIMED') {
+    if (
+      error instanceof Error &&
+      (error.message === 'BOOTSTRAP_ALREADY_CLAIMED' ||
+        error.message === 'LOCKED_SUPER_ADMIN_EMAIL_ONLY')
+    ) {
       throw error;
     }
     throw new Error('Failed to create initial Super Admin account.', {
@@ -319,6 +471,7 @@ function buildCredentialLookupResult(input: {
     name: string;
     orgUid: string | null;
   } | null;
+  isSelfRegisteredUser?: boolean;
 }) {
   const { user, credential } = input;
   return {
@@ -347,6 +500,7 @@ function buildCredentialLookupResult(input: {
     identifierMatchKind: input.identifierMatchKind,
     matchedOrganization: input.matchedOrganization,
     activatedPrimaryOrg: input.activatedPrimaryOrg,
+    isSelfRegisteredUser: Boolean(input.isSelfRegisteredUser),
   };
 }
 
@@ -355,7 +509,10 @@ export async function findUserWithCredentialsByIdentifier(
   options?: { accessScope?: LoginAccessScope },
 ) {
   try {
-    const trimmed = identifier.trim();
+    const trimmed = identifier
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .trim();
     const normalizedLower = trimmed.toLowerCase();
     const normalizedUpper = trimmed.toUpperCase();
     if (!normalizedLower) {
@@ -514,12 +671,31 @@ export async function findUserWithCredentialsByIdentifier(
       }
     }
 
+    let isSelfRegisteredUser = false;
+    if (
+      identifierMatchKind === 'user_email' &&
+      user.platformRole === 'org_user'
+    ) {
+      const selfRegRows = await db
+        .select({ id: userRegistrationRequests.id })
+        .from(userRegistrationRequests)
+        .where(
+          and(
+            eq(userRegistrationRequests.createdUserId, user.id),
+            eq(userRegistrationRequests.status, 'APPROVED'),
+          ),
+        )
+        .limit(1);
+      isSelfRegisteredUser = selfRegRows.length > 0;
+    }
+
     return buildCredentialLookupResult({
       user,
       credential,
       identifierMatchKind,
       matchedOrganization: null,
       activatedPrimaryOrg,
+      isSelfRegisteredUser,
     });
   } catch (error) {
     throw new Error('Failed to look up user credentials.', { cause: error });
@@ -593,6 +769,7 @@ export async function recordFailedLoginAttempt(input: {
     }
 
     const current = rows[0];
+
     const now = new Date();
     const nextAttempts = current.failedAttempts + 1;
     const shouldLock = nextAttempts >= input.maxAttempts;
@@ -880,6 +1057,9 @@ export async function consumePasswordResetTokenRecord(input: {
       }
 
       const { reset, user } = rows[0];
+      if (isLockedSuperAdminEmail(user.email)) {
+        throw new Error('LOCKED_SUPER_ADMIN_IMMUTABLE');
+      }
 
       await tx
         .update(passwordResetTokens)
@@ -930,6 +1110,9 @@ export async function consumePasswordResetTokenRecord(input: {
       return { userId: user.id, email: user.email };
     });
   } catch (error) {
+    if (error instanceof Error && error.message === 'LOCKED_SUPER_ADMIN_IMMUTABLE') {
+      throw error;
+    }
     throw new Error('Failed to complete password reset.', { cause: error });
   }
 }
@@ -942,6 +1125,16 @@ export async function updateUserPasswordClearTempFlag(input: {
   try {
     const now = new Date();
     return await db.transaction(async (tx) => {
+      const [targetUser] = await tx
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, input.userId))
+        .limit(1);
+
+      if (targetUser && isLockedSuperAdminEmail(targetUser.email)) {
+        throw new Error('LOCKED_SUPER_ADMIN_IMMUTABLE');
+      }
+
       await tx
         .insert(userCredentials)
         .values({
@@ -992,6 +1185,9 @@ export async function updateUserPasswordClearTempFlag(input: {
       return { revokedOtherSessions: revoked.length };
     });
   } catch (error) {
+    if (error instanceof Error && error.message === 'LOCKED_SUPER_ADMIN_IMMUTABLE') {
+      throw error;
+    }
     throw new Error('Failed to update user password.', { cause: error });
   }
 }
@@ -1079,14 +1275,26 @@ export async function syncRbacDefinitionsToDatabase(): Promise<void> {
         .returning({ id: roleDefinitions.id });
 
       const roleId = insertedRole[0].id;
+      const activePermIds: number[] = [];
       for (const permKey of ROLE_PERMISSIONS[code]) {
         const permId = permissionIdByKey.get(permKey);
         if (permId) {
+          activePermIds.push(permId);
           await db
             .insert(rolePermissions)
             .values({ roleId, permissionId: permId })
             .onConflictDoNothing();
         }
+      }
+      if (activePermIds.length > 0) {
+        await db
+          .delete(rolePermissions)
+          .where(
+            and(
+              eq(rolePermissions.roleId, roleId),
+              notInArray(rolePermissions.permissionId, activePermIds),
+            ),
+          );
       }
     }
   } catch (error) {
@@ -1142,6 +1350,24 @@ export async function assignUserPlatformRole(input: {
 }): Promise<UserSummaryRecord | null> {
   try {
     return await db.transaction(async (tx) => {
+      const [existingUser] = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, input.targetUserId))
+        .limit(1);
+
+      if (!existingUser) {
+        return null;
+      }
+
+      if (isLockedSuperAdminEmail(existingUser.email)) {
+        throw new Error('LOCKED_SUPER_ADMIN_IMMUTABLE');
+      }
+
+      if (input.newRole === 'super_admin') {
+        throw new Error('LOCKED_SUPER_ADMIN_EXCLUSIVE');
+      }
+
       const updated = await tx
         .update(users)
         .set({
@@ -1184,6 +1410,13 @@ export async function assignUserPlatformRole(input: {
       };
     });
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === 'LOCKED_SUPER_ADMIN_IMMUTABLE' ||
+        error.message === 'LOCKED_SUPER_ADMIN_EXCLUSIVE')
+    ) {
+      throw error;
+    }
     throw new Error('Failed to assign user role.', { cause: error });
   }
 }

@@ -64,9 +64,7 @@ import { M2ApiClient } from '../src/shared/api/client.ts';
 import type {
   DataRetentionRunRecord,
   PlatformBackupRecord,
-  SecurityOverviewOrgAdmin,
   SecurityOverviewSuperAdmin,
-  SecurityOverviewUser,
   SystemHealthOverview,
 } from '../src/shared/types/security.ts';
 
@@ -487,10 +485,20 @@ describe('Module 012: Security, Audit & Monitoring Engine Integration Tests', ()
       code: 'FORBIDDEN',
     });
 
-    const overview = await scopedClient.get<SecurityOverviewUser>(
+    // Security module endpoints are restricted strictly to Super Admin
+    await expect(scopedClient.get('/security/overview')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+
+    const superClient = new M2ApiClient({
+      baseUrl,
+      getAccessToken: () => superToken,
+    });
+    const overview = await superClient.get<SecurityOverviewSuperAdmin>(
       '/security/overview',
     );
-    expect(overview.data.scope).toBe('org_user');
+    expect(overview.data.scope).toBe('super_admin');
   });
 
   it('3) logs failed login with primary org ID, detects burst/lockout, and revokes sessions on org suspension', async () => {
@@ -726,43 +734,36 @@ describe('Module 012: Security, Audit & Monitoring Engine Integration Tests', ()
     );
     expect(healthRes.data.migrationParity.allExpectedTablesPresent).toBe(true);
 
-    // Org Admin overview is strictly org-scoped and cannot view backups or global health
-    const adminAOverview = await adminAClient.get<SecurityOverviewOrgAdmin>(
-      '/security/overview',
-    );
-    expect(adminAOverview.data.scope).toBe('org_admin');
-    expect(adminAOverview.data.organizationId).toBe(orgAId);
-
+    // Team Admin & User are strictly blocked from the hidden M2 Security module endpoints
+    await expect(adminAClient.get('/security/overview')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    await expect(adminAClient.get('/security/health')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
     await expect(adminAClient.get('/security/backups')).rejects.toMatchObject({
       status: 403,
       code: 'FORBIDDEN',
     });
+    await expect(adminAClient.get('/security/sessions')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    await expect(adminAClient.get('/security/alerts')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
+    await expect(adminAClient.get('/security/retention')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
 
-    // Org B Admin cannot acknowledge Org A alert or revoke Org A session
-    const orgAAlert = adminAOverview.data.alerts[0];
-    if (orgAAlert) {
-      await expect(
-        adminBClient.post(`/security/alerts/${orgAAlert.id}/acknowledge`, {}),
-      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
-    }
-
-    const orgASession = adminAOverview.data.activeSessions.find(
-      (s) => s.userId === String(userAUserId),
-    );
-    if (orgASession) {
-      await expect(
-        adminBClient.post(`/security/sessions/${orgASession.sessionId}/revoke`, {}),
-      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
-    }
-
-    // Ordinary user overview has zero technical internals and cannot call /security/health or /audit/integrity
-    const userOverview = await userAClient.get<SecurityOverviewUser>(
-      '/security/overview',
-    );
-    expect(userOverview.data.scope).toBe('org_user');
-    const serialized = JSON.stringify(userOverview.data);
-    expect(serialized).not.toMatch(/background_jobs|audit_events|moduleRegistry|databaseLatency|SELECT 1|m2-security|0\.12\.0|schemaVersion/i);
-
+    await expect(userAClient.get('/security/overview')).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    });
     await expect(userAClient.get('/security/health')).rejects.toMatchObject({
       status: 403,
       code: 'FORBIDDEN',
@@ -773,18 +774,6 @@ describe('Module 012: Security, Audit & Monitoring Engine Integration Tests', ()
       status: 403,
       code: 'FORBIDDEN',
     });
-
-    // User cannot revoke someone else's session
-    if (adminAOverview.data.activeSessions[0]) {
-      const otherSession = adminAOverview.data.activeSessions.find(
-        (s) => s.userId !== String(userAUserId),
-      );
-      if (otherSession) {
-        await expect(
-          userAClient.post(`/security/sessions/${otherSession.sessionId}/revoke`, {}),
-        ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
-      }
-    }
   });
 
   it('6) creates pre-update backup snapshot automatically on signed module update and verifies backup restoration', async () => {
@@ -912,13 +901,24 @@ describe('Module 012: Security, Audit & Monitoring Engine Integration Tests', ()
       .where(eq(auditEvents.organizationId, Number(orgAId)));
     expect(auditLogs.length).toBeGreaterThan(0);
 
-    // Ensure Super Admin API endpoint for retention also validates cleanly
+    // Ensure Security retention endpoint is hidden/forbidden for Team Admin, accessible to Super Admin
     const adminAClient = new M2ApiClient({
       baseUrl,
       getAccessToken: () => adminAToken,
       getOrganizationId: () => orgAId,
     });
-    const historyRes = await adminAClient.get<{
+    await expect(adminAClient.get('/security/retention')).rejects.toMatchObject(
+      {
+        status: 403,
+        code: 'FORBIDDEN',
+      },
+    );
+
+    const superClient = new M2ApiClient({
+      baseUrl,
+      getAccessToken: () => superToken,
+    });
+    const historyRes = await superClient.get<{
       runs: DataRetentionRunRecord[];
     }>('/security/retention');
     expect(historyRes.data.runs.length).toBeGreaterThanOrEqual(2);

@@ -11,6 +11,7 @@ export type CollectFieldType =
   | 'textarea'
   | 'number'
   | 'decimal'
+  | 'calculation'
   | 'date'
   | 'datetime'
   | 'select_one'
@@ -19,6 +20,18 @@ export type CollectFieldType =
   | 'image'
   | 'file'
   | 'gps';
+
+export type CollectCalculationOperation =
+  | 'sum'
+  | 'subtract'
+  | 'multiply'
+  | 'average';
+
+export interface CollectCalculationRule {
+  readonly operation: CollectCalculationOperation;
+  readonly sourceFieldNames: readonly string[];
+  readonly decimalPlaces?: number;
+}
 
 export type CollectConditionOperator =
   | 'eq'
@@ -66,6 +79,8 @@ export interface CollectQuestionNode {
   readonly options?: readonly CollectChoiceOption[];
   readonly validation?: CollectValidationRule;
   readonly condition?: CollectConditionRule | null;
+  readonly calculation?: CollectCalculationRule | null;
+  readonly questionNumber?: number | null;
 }
 
 export interface CollectRepeatGroupNode {
@@ -372,3 +387,50 @@ export interface CollectFormUpdateCheckItem {
   readonly updateAvailable: boolean;
   readonly activeDraftCountOnOlderVersion: number;
 }
+
+export interface SuperAdminCollectTargetOrg {
+  readonly id: string;
+  readonly orgUid: string | null;
+  readonly name: string;
+  readonly code: string;
+  readonly status: string;
+  readonly organizationType: string;
+  readonly storageQuotaBytes: number;
+  readonly storageUsedBytes: number;
+}
+
+export interface CollectFormReleaseResultItem {
+  readonly organizationId: string;
+  readonly organizationName: string;
+  readonly organizationCode: string;
+  readonly formId: string;
+  readonly formCode: string;
+  readonly versionNumber: number;
+}
+
+export interface SuperAdminPlatformFormDeployment {
+  readonly organizationId: string;
+  readonly organizationName: string;
+  readonly organizationCode: string;
+  readonly formId: string;
+  readonly status: CollectFormStatus;
+  readonly versionNumber: number;
+  readonly recordCount: number;
+}
+
+export interface SuperAdminPlatformFormSummary {
+  readonly formCode: string;
+  readonly title: string;
+  readonly description: string | null;
+  readonly sourceType: CollectFormSourceType;
+  readonly status: CollectFormStatus;
+  readonly currentVersionNumber: number;
+  readonly fieldCount: number;
+  readonly hasRepeatGroups: boolean;
+  readonly totalOrganizations: number;
+  readonly totalRecords: number;
+  readonly updatedAt: string;
+  readonly latestSchema: CollectFormSchema | null;
+  readonly deployments: readonly SuperAdminPlatformFormDeployment[];
+}
+

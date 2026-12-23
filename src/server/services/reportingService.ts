@@ -23,6 +23,7 @@ import {
   markReportRunFailed,
 } from '../../db/reportingRepository.ts';
 import {
+  attendanceSessions,
   auditEvents,
   collectForms,
   collectRecords,
@@ -124,6 +125,12 @@ export const REPORT_CATEGORIES: readonly ReportCategoryOption[] = [
     label: 'Synchronization Activities',
     description: 'Offline-to-cloud sync attempts, outcomes, conflicts, and retry durations.',
     defaultModule: 'm2-collect',
+  },
+  {
+    id: 'attendance_activities',
+    label: 'Attendance & GPS Activities',
+    description: 'Staff clock-in/clock-out logs, Work LGA geofence status, worked duration, and overrides.',
+    defaultModule: 'all',
   },
 ];
 
@@ -1115,6 +1122,130 @@ async function computeReportDataset(input: {
             id: 'outcomes',
             name: 'Attempts',
             data: Array.from(outcomeCounts.values()),
+          },
+        ],
+        timeSeriesComparison: null,
+      },
+    };
+  }
+
+  if (category === 'attendance_activities') {
+    const conds = [
+      gte(attendanceSessions.clockInAt, input.fromDate),
+      lte(attendanceSessions.clockInAt, input.toDate),
+    ];
+    if (input.organizationId !== null) {
+      conds.push(eq(attendanceSessions.organizationId, input.organizationId));
+    }
+    if (input.filterUserId !== null) {
+      conds.push(eq(attendanceSessions.userId, input.filterUserId));
+    }
+
+    const rows = await db
+      .select({
+        session: attendanceSessions,
+        userName: users.displayName,
+        userEmail: users.email,
+        userUid: users.assignedUid,
+      })
+      .from(attendanceSessions)
+      .leftJoin(users, eq(attendanceSessions.userId, users.id))
+      .where(and(...conds))
+      .orderBy(desc(attendanceSessions.clockInAt))
+      .limit(2000);
+
+    const mapped = rows
+      .filter((r) =>
+        matchesSearch([
+          r.session.attendanceRef,
+          r.session.workDate,
+          r.session.status,
+          r.session.clockInLga,
+          r.session.clockOutLga,
+          r.session.clockInGpsStatus,
+          r.session.overrideReason,
+          r.userName,
+          r.userEmail,
+          r.userUid,
+        ]),
+      )
+      .map((r) => ({
+        sessionId: r.session.id,
+        attendanceRef: r.session.attendanceRef ?? `ATT-${r.session.id}`,
+        ...(allOrgNames
+          ? {
+              organizationName:
+                allOrgNames.get(r.session.organizationId) ?? 'Org',
+            }
+          : {}),
+        staffUid: r.userUid ?? '—',
+        staffName: r.userName ?? r.userEmail ?? `User #${r.session.userId}`,
+        workDate: r.session.workDate,
+        status: r.session.status,
+        clockInLga: r.session.clockInLga,
+        clockInGpsStatus: r.session.clockInGpsStatus,
+        clockOutLga: r.session.clockOutLga ?? '—',
+        workedHours: Number((r.session.workedSeconds / 3600).toFixed(2)),
+        lateMinutes: r.session.lateMinutes,
+        overrideApplied: r.session.overrideApplied ? 'Yes' : 'No',
+        clockInAt: r.session.clockInAt.toISOString(),
+        clockOutAt: r.session.clockOutAt
+          ? r.session.clockOutAt.toISOString()
+          : 'Active',
+      }));
+
+    const statusCounts = new Map<string, number>();
+    for (const row of mapped) {
+      statusCounts.set(row.status, (statusCounts.get(row.status) ?? 0) + 1);
+    }
+    const totalHours = mapped.reduce((sum, r) => sum + r.workedHours, 0);
+
+    const columns: ReportColumnDef[] = [
+      { key: 'attendanceRef', header: 'Attendance Ref', type: 'string', widthWeight: 1.3, excelWidth: 18 },
+      ...(allOrgNames
+        ? [{ key: 'organizationName', header: 'Organization', type: 'string' as const, widthWeight: 1.4, excelWidth: 22 }]
+        : []),
+      { key: 'staffUid', header: 'Staff UID', type: 'string', widthWeight: 1.2, excelWidth: 16 },
+      { key: 'staffName', header: 'Staff Name', type: 'string', widthWeight: 1.7, excelWidth: 24 },
+      { key: 'workDate', header: 'Work Date', type: 'string', widthWeight: 1.0, excelWidth: 14 },
+      { key: 'status', header: 'Status', type: 'string', widthWeight: 1.2, excelWidth: 16 },
+      { key: 'clockInLga', header: 'Work LGA', type: 'string', widthWeight: 1.4, excelWidth: 20 },
+      { key: 'clockInGpsStatus', header: 'GPS Verification', type: 'string', widthWeight: 1.3, excelWidth: 18 },
+      { key: 'workedHours', header: 'Worked Hours', type: 'number', widthWeight: 1.0, excelWidth: 14, align: 'right' },
+      { key: 'overrideApplied', header: 'Override', type: 'string', widthWeight: 0.9, excelWidth: 10 },
+      { key: 'clockInAt', header: 'Clock In', type: 'date', widthWeight: 1.5, excelWidth: 22 },
+      { key: 'clockOutAt', header: 'Clock Out', type: 'string', widthWeight: 1.5, excelWidth: 22 },
+    ];
+
+    return {
+      columns,
+      allRows: mapped,
+      summary: [
+        { label: 'Total Sessions', value: String(mapped.length) },
+        {
+          label: 'Active Shifts',
+          value: String(mapped.filter((m) => m.status === 'CLOCKED_IN').length),
+        },
+        {
+          label: 'Admin Overrides',
+          value: String(
+            mapped.filter((m) => m.overrideApplied === 'Yes').length,
+          ),
+        },
+        {
+          label: 'Total Hours Logged',
+          value: totalHours.toFixed(1),
+        },
+      ],
+      chart: {
+        chartType: 'doughnut',
+        title: 'Attendance Status Breakdown',
+        categories: Array.from(statusCounts.keys()),
+        series: [
+          {
+            id: 'sessions',
+            name: 'Sessions',
+            data: Array.from(statusCounts.values()),
           },
         ],
         timeSeriesComparison: null,

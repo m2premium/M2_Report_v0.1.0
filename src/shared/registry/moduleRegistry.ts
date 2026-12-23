@@ -183,14 +183,14 @@ export const AUTHORITATIVE_MODULES: readonly ModuleDefinition[] = [
   },
   {
     id: 'm2-reporting',
-    displayName: 'Dashboard & Reporting Engine',
+    displayName: 'Dashboard & Analysis Engine',
     version: '0.10.0',
     schemaVersion: 10,
     minCoreVersion: '0.1.0',
     compatibleApiVersions: ['v1'],
     migrationKeys: ['010_dashboard_and_reporting_engine'],
     description:
-      'Role-specific live dashboards, unified cross-module reporting engine, date-range and entity filters, background report execution, and Module 006 export integration.',
+      'Role-specific live dashboards, unified cross-module analysis engine, date-range and entity filters, background analysis execution, and Module 006 export integration.',
     status: 'operational',
     dependencies: [
       'm2-core',
@@ -302,10 +302,28 @@ export function getModuleById(id: ModuleId): ModuleDefinition | undefined {
   return MODULE_MAP.get(id);
 }
 
+export const SUPER_ADMIN_ONLY_MODULE_IDS: ReadonlySet<ModuleId> = new Set<ModuleId>([
+  'm2-sync-jobs',
+  'm2-skin',
+  'm2-security',
+]);
+
+export function isModuleVisibleForRole(
+  moduleId: ModuleId,
+  role: PlatformRole,
+): boolean {
+  if (role === 'super_admin') {
+    return true;
+  }
+  return !SUPER_ADMIN_ONLY_MODULE_IDS.has(moduleId);
+}
+
 export function getModulesForRole(role: PlatformRole): readonly ModuleDefinition[] {
   const granted = new Set<PermissionKey>(ROLE_PERMISSIONS[role]);
-  return AUTHORITATIVE_MODULES.filter((mod) =>
-    mod.requiredPermissions.every((perm) => granted.has(perm)),
+  return AUTHORITATIVE_MODULES.filter(
+    (mod) =>
+      isModuleVisibleForRole(mod.id, role) &&
+      mod.requiredPermissions.every((perm) => granted.has(perm)),
   );
 }
 

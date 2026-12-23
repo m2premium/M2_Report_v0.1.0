@@ -10,6 +10,7 @@ import {
 } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { recordOrganizationAuditEvent } from '../../db/organizationRepository.ts';
+import { notifyOrganizationAdminsEvent } from '../../db/submissionRepository.ts';
 import {
   attendanceExceptions,
   attendanceIdempotencyKeys,
@@ -336,6 +337,7 @@ async function recordExceptionEvent(input: {
   metadata?: Record<string, unknown> | null;
   now?: Date;
 }): Promise<void> {
+  const eventTime = input.now ?? new Date();
   await db
     .insert(attendanceExceptions)
     .values({
@@ -357,9 +359,24 @@ async function recordExceptionEvent(input: {
           ? encryptSensitivePayload(String(input.longitude))
           : null,
       metadata: input.metadata ?? null,
-      createdAt: input.now ?? new Date(),
+      createdAt: eventTime,
     })
     .catch(() => undefined);
+
+  const isOverride = input.operationalStatus === 'ADMIN_OVERRIDE';
+  await notifyOrganizationAdminsEvent({
+    organizationId: input.organizationId,
+    category: 'attendance',
+    referenceType: 'attendance_session',
+    referenceId: input.sessionId ? String(input.sessionId) : null,
+    targetView: 'attendance_gps',
+    eventType: isOverride ? 'attendance.override' : 'attendance.exception',
+    title: isOverride
+      ? 'Attendance override applied'
+      : `Attendance alert: ${input.eventType.replace(/_/g, ' ')}`,
+    message: input.message,
+    dedupePrefix: `att_exc:${input.organizationId}:${input.userId}:${input.eventType}:${Math.floor(eventTime.getTime() / 1000)}:${crypto.randomBytes(3).toString('hex')}`,
+  }).catch(() => undefined);
 }
 
 async function ensureActiveUserAndOrganization(
@@ -861,6 +878,18 @@ export async function recordAttendanceClientGpsEvent(input: {
       accuracyMeters: saved.accuracyMeters,
     },
     requestId: input.requestId,
+  }).catch(() => undefined);
+
+  await notifyOrganizationAdminsEvent({
+    organizationId: input.organizationId,
+    category: 'attendance',
+    referenceType: 'attendance_exception',
+    referenceId: String(saved.id),
+    targetView: 'attendance_gps',
+    eventType: 'attendance.exception',
+    title: `Attendance alert: ${input.eventType.replace(/_/g, ' ')}`,
+    message: saved.message,
+    dedupePrefix: `att_cli:${input.organizationId}:${input.userId}:${saved.id}`,
   }).catch(() => undefined);
 
   return mapExceptionRow(saved);

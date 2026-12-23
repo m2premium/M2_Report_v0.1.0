@@ -66,7 +66,17 @@ describe('Module 000: Authoritative Module Registry', () => {
       '/api/v1/org/files',
     );
     expect(getModulesForRole('super_admin')).toHaveLength(12);
-    expect(getModulesForRole('org_admin')).toHaveLength(12);
+    expect(getModulesForRole('org_admin').map((m) => m.id)).toEqual([
+      'm2-core',
+      'm2-users',
+      'm2-approval',
+      'm2-storage',
+      'm2-validation',
+      'm2-collect',
+      'm2-analysis',
+      'm2-reporting',
+      'm2-attendance-gps',
+    ]);
     expect(getModulesForRole('org_user').map((m) => m.id)).toEqual([
       'm2-core',
       'm2-approval',
@@ -75,10 +85,7 @@ describe('Module 000: Authoritative Module Registry', () => {
       'm2-collect',
       'm2-analysis',
       'm2-reporting',
-      'm2-sync-jobs',
       'm2-attendance-gps',
-      'm2-skin',
-      'm2-security',
     ]);
   });
 });

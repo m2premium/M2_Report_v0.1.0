@@ -12,6 +12,9 @@ export const M2_THEME_IDS: readonly M2ThemeId[] = [
   'arctic_white',
   'black_gold',
   'm2_blue',
+  'cosmic_violet',
+  'aurora_sapphire',
+  'crimson_plasma',
 ] as const;
 
 export const AUTHORITATIVE_M2_THEMES: readonly M2ThemeTokens[] =

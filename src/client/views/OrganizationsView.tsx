@@ -1,4 +1,22 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 import { NIGERIA_STATES_AND_LGAS } from '../../shared/data/nigeriaLgas.ts';
 import type { LgaBoundarySummary } from '../../shared/types/attendanceGps.ts';
 import type {
@@ -15,7 +33,9 @@ import type {
   OrganizationStatus,
   OrganizationType,
   RegistrationNotificationRecord,
+  ResetOrganizationAdminCredentialsResult,
 } from '../../shared/types/tenant.ts';
+import { AdminDirectSubscriptionModal } from '../components/AdminDirectSubscriptionModal.tsx';
 import {
   EmptyState,
   ErrorState,
@@ -167,6 +187,7 @@ export default function OrganizationsView() {
   const [resendingId, setResendingId] = useState<string | null>(null);
 
   // Selected organization inspector
+  const inspectorRef = useRef<HTMLElement | null>(null);
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
   const [selectedProfile, setSelectedProfile] =
     useState<OrganizationProfileDetails | null>(null);
@@ -179,8 +200,18 @@ export default function OrganizationsView() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  // Edit profile state in inspector (contactEmail & orgUid immutable here)
+  // Credential visibility, clipboard feedback & reset controls
+  const [revealedOrgIds, setRevealedOrgIds] = useState<Record<string, boolean>>({});
+  const [copiedBadgeKey, setCopiedBadgeKey] = useState<string | null>(null);
+  const [resettingCredentialOrgId, setResettingCredentialOrgId] = useState<string | null>(null);
+  const [showCustomPasswordReset, setShowCustomPasswordReset] = useState(false);
+  const [customResetPassword, setCustomResetPassword] = useState('');
+
+  // Edit profile state in inspector
   const [editName, setEditName] = useState('');
+  const [editContactEmail, setEditContactEmail] = useState('');
+  const [editSyncAdminEmail, setEditSyncAdminEmail] = useState(true);
+  const [editEmailReason, setEditEmailReason] = useState('');
   const [editContactPhone, setEditContactPhone] = useState('');
   const [editCountry, setEditCountry] = useState('');
   const [editStateName, setEditStateName] = useState('');
@@ -222,8 +253,15 @@ export default function OrganizationsView() {
     useState<OrganizationDeleteImpact | null>(null);
   const [deleteImpactLoading, setDeleteImpactLoading] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
+  const [forceDeleteConfirmed, setForceDeleteConfirmed] = useState(false);
   const [executingDeleteAction, setExecutingDeleteAction] = useState(false);
   const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
+
+  // Manual subscription Renew / Change Plan modal state
+  const [subActionTarget, setSubActionTarget] = useState<{
+    organization: Organization;
+    actionType: 'RENEWAL' | 'CHANGE_PLAN';
+  } | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -393,14 +431,64 @@ export default function OrganizationsView() {
     }
   };
 
+  const copyWithFeedback = useCallback(
+    async (key: string, text: string, label: string) => {
+      try {
+        await navigator.clipboard?.writeText(text);
+        setCopiedBadgeKey(key);
+        setSuccessMessage(`${label} copied to clipboard.`);
+        window.setTimeout(() => {
+          setCopiedBadgeKey((prev) => (prev === key ? null : prev));
+        }, 2000);
+      } catch {
+        setError('Unable to access clipboard. Please select and copy manually.');
+      }
+    },
+    [],
+  );
+
+  const buildOrgLoginSlip = useCallback((org: Organization, explicitPassword?: string | null) => {
+    const uid = org.orgUid ?? org.code;
+    const email = org.contactEmail ?? org.primaryAdmin?.email ?? '';
+    const pwd =
+      explicitPassword ??
+      (org.primaryAdmin?.usesDefaultPassword
+        ? org.primaryAdmin.defaultPassword ?? '123456'
+        : null);
+    const loginUrl =
+      typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login';
+    const lines = [
+      `Organization: ${org.name}`,
+      `Organization UID (Login ID & Server Username): ${uid}`,
+      `Organization Email (Record Only): ${email || 'Not set'}`,
+      pwd
+        ? `Password (Login & Server Password): ${pwd}`
+        : org.primaryAdmin?.isProtectedSuperAdmin
+          ? 'Password: Protected Super Admin account (sign in via Super Admin portal)'
+          : 'Password: Custom password set (use Reset to 123456 if forgotten)',
+      `Sign-In Link: ${loginUrl}`,
+    ];
+    return lines.join('\n');
+  }, []);
+
   const loadOrganizationDetails = useCallback(
-    async (orgId: string) => {
+    async (orgId: string, scrollIntoView = false) => {
       setSelectedOrgId(orgId);
       setDetailLoading(true);
       setDetailError(null);
       setShowEmailCorrection(false);
+      setShowCustomPasswordReset(false);
+      setCustomResetPassword('');
       setCorrectionNewEmail('');
       setCorrectionReason('');
+      if (scrollIntoView) {
+        window.requestAnimationFrame(() => {
+          inspectorRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start',
+          });
+        });
+      }
       try {
         const [profileRes, usersRes, auditRes] = await Promise.all([
           apiClient.get<OrganizationProfileDetails>(`/organizations/${orgId}`),
@@ -418,6 +506,8 @@ export default function OrganizationsView() {
         setSelectedAuditEvents(auditRes.data.items);
 
         setEditName(prof.organization.name);
+        setEditContactEmail(prof.organization.contactEmail ?? '');
+        setEditEmailReason('');
         setEditContactPhone(prof.organization.contactPhone ?? '');
         setEditCountry(prof.organization.country ?? '');
         setEditStateName(prof.organization.stateName ?? '');
@@ -661,11 +751,21 @@ export default function OrganizationsView() {
 
   const handleSaveOrgDetails = async (event: FormEvent) => {
     event.preventDefault();
-    if (!selectedOrgId) return;
+    if (!selectedOrgId || !selectedProfile) return;
     setDetailError(null);
     setSuccessMessage(null);
     setSavingEdit(true);
     try {
+      const normalizedCurrentEmail = (
+        selectedProfile.organization.contactEmail ?? ''
+      )
+        .trim()
+        .toLowerCase();
+      const normalizedNextEmail = editContactEmail.trim().toLowerCase();
+      const emailChanged =
+        normalizedNextEmail.length > 0 &&
+        normalizedNextEmail !== normalizedCurrentEmail;
+
       await apiClient.patch<Organization>(`/organizations/${selectedOrgId}`, {
         name: editName.trim(),
         contactPhone: editContactPhone.trim() || null,
@@ -676,8 +776,21 @@ export default function OrganizationsView() {
         organizationType: editType,
         subscriptionReference: editSubRef.trim() || null,
       });
+
+      if (emailChanged) {
+        await apiClient.post(`/organizations/${selectedOrgId}/email-correction`, {
+          newEmail: normalizedNextEmail,
+          syncPrimaryAdminEmail: editSyncAdminEmail,
+          reason:
+            editEmailReason.trim() ||
+            'Updated by Super Admin from Organization Edit panel',
+        });
+      }
+
       setSuccessMessage(
-        'Organization details updated. Permanent Organization UID was preserved.',
+        emailChanged
+          ? `Organization details and email updated to ${normalizedNextEmail}. Permanent Organization UID was preserved.`
+          : 'Organization details updated. Permanent Organization UID was preserved.',
       );
       await loadOrganizations();
       await loadOrganizationDetails(selectedOrgId);
@@ -689,6 +802,60 @@ export default function OrganizationsView() {
       );
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleResetAdminCredentials = async (
+    org: Organization,
+    mode: 'default' | 'custom' = 'default',
+    newPassword?: string,
+  ) => {
+    setError(null);
+    setDetailError(null);
+    setSuccessMessage(null);
+    setResettingCredentialOrgId(org.id);
+    try {
+      const res = await apiClient.post<ResetOrganizationAdminCredentialsResult>(
+        `/organizations/${org.id}/reset-admin-credentials`,
+        mode === 'custom'
+          ? { mode: 'custom', newPassword: newPassword?.trim() }
+          : { mode: 'default' },
+      );
+
+      setRevealedOrgIds((prev) => ({ ...prev, [org.id]: true }));
+      if (mode === 'custom') {
+        setShowCustomPasswordReset(false);
+        setCustomResetPassword('');
+      }
+
+      if (res.data.defaultPassword) {
+        const slip = buildOrgLoginSlip(org, res.data.defaultPassword);
+        await navigator.clipboard?.writeText(slip).catch(() => undefined);
+        setSuccessMessage(
+          `Password for "${org.name}" reset to ${res.data.defaultPassword} and login slip copied to clipboard.`,
+        );
+      } else {
+        setSuccessMessage(
+          `Custom password applied for "${org.name}". Active stale sessions were cleared.`,
+        );
+      }
+
+      await loadOrganizations();
+      if (selectedOrgId === org.id) {
+        await loadOrganizationDetails(org.id);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to reset organization login credentials.';
+      if (selectedOrgId === org.id) {
+        setDetailError(msg);
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setResettingCredentialOrgId(null);
     }
   };
 
@@ -796,6 +963,7 @@ export default function OrganizationsView() {
     setDeleteTargetOrg(org);
     setDeleteImpact(null);
     setDeleteReason('');
+    setForceDeleteConfirmed(false);
     setDeleteModalError(null);
     setDeleteImpactLoading(true);
     try {
@@ -820,6 +988,9 @@ export default function OrganizationsView() {
     setExecutingDeleteAction(true);
     try {
       const params = new URLSearchParams({ mode });
+      if (mode === 'delete' && deleteImpact && !deleteImpact.canHardDelete && forceDeleteConfirmed) {
+        params.set('force', 'true');
+      }
       if (deleteReason.trim()) {
         params.set('reason', deleteReason.trim());
       }
@@ -829,7 +1000,7 @@ export default function OrganizationsView() {
       }>(`/organizations/${deleteTargetOrg.id}?${params.toString()}`);
       setSuccessMessage(
         res.data.outcome === 'deleted'
-          ? `Organization "${res.data.organization.name}" safely deleted (audit records preserved).`
+          ? `Organization "${res.data.organization.name}" deleted from active registry (audit records preserved).`
           : `Organization "${res.data.organization.name}" safely archived and closed (all history preserved).`,
       );
       if (selectedOrgId === deleteTargetOrg.id) {
@@ -838,6 +1009,7 @@ export default function OrganizationsView() {
       }
       setDeleteTargetOrg(null);
       setDeleteImpact(null);
+      setForceDeleteConfirmed(false);
       await refreshSession();
       await loadOrganizations();
     } catch (err) {
@@ -884,10 +1056,10 @@ export default function OrganizationsView() {
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="font-bold text-slate-900 text-sm">
-                One-Time Registration Credentials — {provisionedCredentials.orgName}
+                Registration Login Credentials — {provisionedCredentials.orgName}
               </p>
               <p className="text-slate-600 mt-0.5">
-                Record these credentials now. Initial passwords are hashed before storage and are never persisted or shown again in plaintext.
+                Copy and share these credentials with the Team Admin. Default initial password is <span className="font-mono font-bold">123456</span> until updated by the user.
               </p>
             </div>
             <button
@@ -936,11 +1108,7 @@ export default function OrganizationsView() {
                     {provisionedCredentials.initialPassword}
                   </span>{' '}
                   <span className="font-sans text-slate-700">
-                    (
-                    {provisionedCredentials.optionalPasswordChange
-                      ? 'Optional change after first login'
-                      : 'Must be changed on first login'}
-                    )
+                    (Ready immediately — UID &amp; password login only)
                   </span>
                 </div>
                 <button
@@ -948,21 +1116,19 @@ export default function OrganizationsView() {
                   onClick={() => {
                     void navigator.clipboard
                       ?.writeText(
-                        `First Login Email: ${provisionedCredentials.orgEmail ?? ''}\nInitial Password: ${provisionedCredentials.initialPassword ?? ''}\nSubsequent Logins Only — Organization UID: ${provisionedCredentials.orgUid ?? ''}`,
+                        `Organization: ${provisionedCredentials.orgName}\nOrganization UID (Login ID & Server Username): ${provisionedCredentials.orgUid ?? ''}\nPassword (Login & Server Password): ${provisionedCredentials.initialPassword ?? ''}`,
                       )
                       .catch(() => undefined);
-                    setSuccessMessage('Organization login credentials copied to clipboard.');
+                    setSuccessMessage('Organization login and server credentials copied to clipboard.');
                   }}
                   className="px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-md hover:bg-emerald-100 shrink-0"
                 >
-                  Copy Login Slip
+                  Copy Login &amp; Server Slip
                 </button>
               </div>
               <p className="text-[11px] text-emerald-950 font-sans">
-                <strong>Step 1 (First Login):</strong> Sign in using Organization Email{' '}
-                <span className="font-mono">{provisionedCredentials.orgEmail}</span> and the Initial Password above.{' '}
-                <strong>Step 2 (All Subsequent Logins):</strong> Use ONLY Organization UID{' '}
-                <span className="font-mono font-bold">{provisionedCredentials.orgUid ?? 'Assigned'}</span> and password.
+                <strong>Team Admin Login &amp; Server Credentials:</strong> Use Organization UID{' '}
+                <span className="font-mono font-bold">{provisionedCredentials.orgUid ?? 'Assigned'}</span> as both Login ID and Server Username, and the password above as both Login Password and Server Password. No email notification or first-login email step is required.
               </p>
             </div>
           ) : null}
@@ -1443,46 +1609,8 @@ export default function OrganizationsView() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                    <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
-                      <input
-                        type="radio"
-                        name="org-admin-onboarding-mode"
-                        checked={adminOnboardingMode === 'standard_initial'}
-                        onChange={() => setAdminOnboardingMode('standard_initial')}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <strong>Standard Initial Credentials</strong> —
-                        Generates initial password; admin may change password or continue without changing on first login.
-                      </span>
-                    </label>
-                    <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
-                      <input
-                        type="radio"
-                        name="org-admin-onboarding-mode"
-                        checked={adminOnboardingMode === 'temp_password'}
-                        onChange={() => setAdminOnboardingMode('temp_password')}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <strong>Enforce Password Change</strong> — Generates
-                        one-time temporary password requiring change before dashboard access.
-                      </span>
-                    </label>
-                    <label className="flex items-start gap-2 text-xs text-slate-800 cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
-                      <input
-                        type="radio"
-                        name="org-admin-onboarding-mode"
-                        checked={adminOnboardingMode === 'activation_invite'}
-                        onChange={() => setAdminOnboardingMode('activation_invite')}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <strong>Activation Invite Link</strong> — Pending
-                        activation state with single-use setup link.
-                      </span>
-                    </label>
+                  <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/50 text-xs text-blue-950">
+                    <strong>Direct UID &amp; Password Login:</strong> The Team Admin account is activated immediately with the default initial password (<span className="font-mono font-bold">123456</span>). Team Admins sign in using ONLY their <strong>Organization UID</strong> and password — no email notification or forced password change on first login is required.
                   </div>
                 </>
               ) : (
@@ -1669,9 +1797,9 @@ export default function OrganizationsView() {
                     <th className="py-3 px-4">Organization</th>
                     <th className="py-3 px-4">Organization UID</th>
                     <th className="py-3 px-4">Org Email</th>
-                    <th className="py-3 px-4">Assigned Work LGA</th>
+                    <th className="py-3 px-4">Login Password</th>
+                    <th className="py-3 px-4">Work LGA</th>
                     <th className="py-3 px-4 text-right">Members</th>
-                    <th className="py-3 px-4">Subscription</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4">Registered</th>
                     <th className="py-3 px-4 text-right">Actions</th>
@@ -1680,6 +1808,16 @@ export default function OrganizationsView() {
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {data.items.map((org) => {
                     const isSelected = selectedOrgId === org.id;
+                    const isRevealed = Boolean(revealedOrgIds[org.id]);
+                    const orgEmail =
+                      org.contactEmail ?? org.primaryAdmin?.email ?? '';
+                    const orgUidDisplay = org.orgUid ?? org.code;
+                    const adminCred = org.primaryAdmin;
+                    const defaultPwd = adminCred?.usesDefaultPassword
+                      ? adminCred.defaultPassword ?? '123456'
+                      : null;
+                    const isResettingThis = resettingCredentialOrgId === org.id;
+
                     return (
                       <tr
                         key={org.id}
@@ -1699,23 +1837,175 @@ export default function OrganizationsView() {
                           </p>
                         </td>
                         <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
-                          {org.orgUid ?? org.code}
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="select-all">{orgUidDisplay}</span>
+                            <button
+                              type="button"
+                              title="Copy Organization UID"
+                              onClick={() =>
+                                void copyWithFeedback(
+                                  `uid-${org.id}`,
+                                  orgUidDisplay,
+                                  'Organization UID',
+                                )
+                              }
+                              className="p-1 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-200/60"
+                            >
+                              {copiedBadgeKey === `uid-${org.id}` ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-slate-700">
-                          <p className="truncate max-w-[180px]">
-                            {org.contactEmail ?? '—'}
+                          <div className="flex items-center gap-1">
+                            <p className="truncate max-w-[190px] font-medium select-all">
+                              {orgEmail || '—'}
+                            </p>
+                            {orgEmail ? (
+                              <button
+                                type="button"
+                                title="Copy Organization Email"
+                                onClick={() =>
+                                  void copyWithFeedback(
+                                    `email-${org.id}`,
+                                    orgEmail,
+                                    'Organization Email',
+                                  )
+                                }
+                                className="p-1 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-200/60 shrink-0"
+                              >
+                                {copiedBadgeKey === `email-${org.id}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            ) : null}
+                          </div>
+                          <p className="text-[11px] font-medium text-emerald-700">
+                            UID &amp; Password Login
                           </p>
-                          <p
-                            className={`text-[11px] font-medium ${
-                              org.firstLoginCompletedAt
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
-                            }`}
-                          >
-                            {org.firstLoginCompletedAt
-                              ? 'Verified · UID-Only Login'
-                              : 'Awaiting First Email Login'}
-                          </p>
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          {adminCred?.isProtectedSuperAdmin ? (
+                            <div className="space-y-1">
+                              <p className="text-[11px] font-semibold text-blue-900">
+                                Protected Super Admin
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void loadOrganizationDetails(org.id, true)
+                                }
+                                className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                              >
+                                Assign Dedicated Admin
+                              </button>
+                            </div>
+                          ) : defaultPwd ? (
+                            <div className="space-y-1">
+                              <div className="inline-flex items-center gap-1.5 font-mono">
+                                <span className="font-bold text-slate-900 select-all">
+                                  {isRevealed ? defaultPwd : '••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  title={
+                                    isRevealed
+                                      ? 'Hide password'
+                                      : 'Show default password'
+                                  }
+                                  onClick={() =>
+                                    setRevealedOrgIds((prev) => ({
+                                      ...prev,
+                                      [org.id]: !prev[org.id],
+                                    }))
+                                  }
+                                  className="p-1 text-slate-600 hover:text-slate-900 rounded hover:bg-slate-200/60"
+                                >
+                                  {isRevealed ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyWithFeedback(
+                                      `slip-${org.id}`,
+                                      buildOrgLoginSlip(org, defaultPwd),
+                                      'Login credentials',
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-sans font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                                >
+                                  {copiedBadgeKey === `slip-${org.id}` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-700" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      Copy Login
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-emerald-700 font-medium">
+                                Default Password Active
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <p className="text-[11px] font-medium text-slate-700">
+                                {adminCred?.credentialStatus === 'expired'
+                                  ? 'Temporary password expired'
+                                  : adminCred?.credentialStatus ===
+                                      'pending_activation'
+                                    ? 'Pending activation link'
+                                    : adminCred?.credentialStatus === 'missing'
+                                      ? 'No admin credential'
+                                      : adminCred
+                                        ? 'Custom password set'
+                                        : 'No Team Admin assigned'}
+                              </p>
+                              {adminCred ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isResettingThis}
+                                    onClick={() =>
+                                      void handleResetAdminCredentials(
+                                        org,
+                                        'default',
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded hover:bg-amber-100 disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    {isResettingThis
+                                      ? 'Resetting...'
+                                      : 'Reset to 123456 & Copy'}
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void loadOrganizationDetails(org.id, true)
+                                  }
+                                  className="text-[11px] font-semibold text-blue-700 hover:underline"
+                                >
+                                  Assign Admin
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           {org.assignedWorkLgaName ? (
@@ -1743,28 +2033,55 @@ export default function OrganizationsView() {
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900">
                           {org.userCount ?? 0}
                         </td>
-                        <td className="py-3 px-4 text-slate-600 capitalize">
-                          {org.subscriptionTier} ·{' '}
-                          {org.subscriptionStatus.replace(/_/g, ' ')}
-                        </td>
                         <td
                           className={`py-3 px-4 font-semibold ${statusTextClass(
                             org.status,
                           )}`}
                         >
-                          {org.status}
+                          <p>{org.status}</p>
+                          <p className="text-[11px] font-normal text-slate-500 capitalize">
+                            {org.subscriptionTier}
+                          </p>
                         </td>
                         <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
                           {new Date(org.registeredAt).toLocaleDateString()}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => void loadOrganizationDetails(org.id)}
-                              className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-blue-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                              onClick={() =>
+                                setSubActionTarget({
+                                  organization: org,
+                                  actionType: 'RENEWAL',
+                                })
+                              }
+                              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg whitespace-nowrap cursor-pointer"
                             >
-                              {isSelected ? 'Refreshing' : 'Manage'}
+                              <RefreshCw className="w-3 h-3" />
+                              Renew Subscription
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSubActionTarget({
+                                  organization: org,
+                                  actionType: 'CHANGE_PLAN',
+                                })
+                              }
+                              className="min-h-[34px] px-2.5 py-1 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg whitespace-nowrap cursor-pointer"
+                            >
+                              Change Plan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void loadOrganizationDetails(org.id, true)
+                              }
+                              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg whitespace-nowrap"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              {isSelected ? 'Editing' : 'Edit / Manage'}
                             </button>
                             {org.status === 'ACTIVE' ? (
                               <button
@@ -1802,9 +2119,10 @@ export default function OrganizationsView() {
                             <button
                               type="button"
                               onClick={() => void openDeleteImpactModal(org)}
-                              className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg whitespace-nowrap"
+                              className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg whitespace-nowrap"
                             >
-                              Delete / Archive
+                              <Trash2 className="w-3 h-3" />
+                              Delete
                             </button>
                           </div>
                         </td>
@@ -1844,7 +2162,11 @@ export default function OrganizationsView() {
 
       {/* Organization Profile, Work LGA, Audited Email Correction, Lifecycle, Admin Assignment & Audit History */}
       {selectedOrgId ? (
-        <section className="m2-blue-card bg-white border-[1.5px] rounded-xl p-6 space-y-6">
+        <section
+          ref={inspectorRef}
+          id="org-inspector-panel"
+          className="m2-blue-card bg-white border-[1.5px] rounded-xl p-6 space-y-6"
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
             <div>
               <h2 className="text-lg font-semibold text-slate-900">
@@ -1858,16 +2180,8 @@ export default function OrganizationsView() {
                     {selectedProfile.organization.status}
                   </span>{' '}
                   · Login Mode:{' '}
-                  <span
-                    className={
-                      selectedProfile.organization.firstLoginCompletedAt
-                        ? 'text-emerald-700 font-semibold'
-                        : 'text-amber-700 font-semibold'
-                    }
-                  >
-                    {selectedProfile.organization.firstLoginCompletedAt
-                      ? 'UID-Only Verified'
-                      : 'Awaiting First Email Login'}
+                  <span className="text-emerald-700 font-semibold">
+                    UID &amp; Password Only
                   </span>
                 </p>
               ) : null}
@@ -1875,6 +2189,31 @@ export default function OrganizationsView() {
             <div className="flex flex-wrap items-center gap-2">
               {selectedProfile ? (
                 <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSubActionTarget({
+                        organization: selectedProfile.organization,
+                        actionType: 'RENEWAL',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-lg cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Renew Subscription
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSubActionTarget({
+                        organization: selectedProfile.organization,
+                        actionType: 'CHANGE_PLAN',
+                      })
+                    }
+                    className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-lg cursor-pointer"
+                  >
+                    Change Plan
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -1889,9 +2228,10 @@ export default function OrganizationsView() {
                     onClick={() =>
                       void openDeleteImpactModal(selectedProfile.organization)
                     }
-                    className="min-h-[40px] px-3.5 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg"
                   >
-                    Delete / Archive
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete / Archive Organization
                   </button>
                 </>
               ) : null}
@@ -1914,8 +2254,289 @@ export default function OrganizationsView() {
             <LoadingState label="Loading organization profile..." rows={3} />
           ) : (
             <div className="space-y-8">
+              {/* Team Admin Login Credentials & Quick Copy / Recovery Card */}
+              <div className="border border-blue-200 bg-blue-50/40 rounded-xl p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-blue-700" />
+                      Team Admin Login &amp; Server Credentials
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      This Organization UID and password serve as both Team Admin login details and central server upload credentials (username &amp; password).
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyWithFeedback(
+                          `inspector-slip-${selectedProfile.organization.id}`,
+                          buildOrgLoginSlip({
+                            ...selectedProfile.organization,
+                            primaryAdmin: selectedProfile.primaryAdmin,
+                          }),
+                          'Full login slip',
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-blue-900 bg-white border border-blue-300 rounded-lg hover:bg-blue-50"
+                    >
+                      {copiedBadgeKey ===
+                      `inspector-slip-${selectedProfile.organization.id}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-700" />
+                          Copied Full Login Slip
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Full Login Slip
+                        </>
+                      )}
+                    </button>
+                    {selectedProfile.primaryAdmin &&
+                    !selectedProfile.primaryAdmin.isProtectedSuperAdmin ? (
+                      <button
+                        type="button"
+                        disabled={
+                          resettingCredentialOrgId ===
+                          selectedProfile.organization.id
+                        }
+                        onClick={() =>
+                          void handleResetAdminCredentials(
+                            {
+                              ...selectedProfile.organization,
+                              primaryAdmin: selectedProfile.primaryAdmin,
+                            },
+                            'default',
+                          )
+                        }
+                        className="m2-tactile-btn inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-semibold rounded-lg disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {resettingCredentialOrgId ===
+                        selectedProfile.organization.id
+                          ? 'Resetting...'
+                          : 'Reset Password to 123456 & Copy'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+                    <span className="text-slate-500 block">Organization Name</span>
+                    <span className="font-semibold text-slate-900 select-all block truncate">
+                      {selectedProfile.organization.name}
+                    </span>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+                    <span className="text-slate-500 block">Org UID (Login &amp; Server Username)</span>
+                    <div className="flex items-center justify-between gap-2 font-mono">
+                      <span className="font-bold text-slate-900 select-all">
+                        {selectedProfile.organization.orgUid ??
+                          selectedProfile.organization.code}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyWithFeedback(
+                            `ins-uid-${selectedProfile.organization.id}`,
+                            selectedProfile.organization.orgUid ??
+                              selectedProfile.organization.code,
+                            'Organization UID',
+                          )
+                        }
+                        className="p-1 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100"
+                        title="Copy UID"
+                      >
+                        {copiedBadgeKey ===
+                        `ins-uid-${selectedProfile.organization.id}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+                    <span className="text-slate-500 block">Organization Login Email</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 select-all truncate">
+                        {selectedProfile.organization.contactEmail ??
+                          selectedProfile.primaryAdmin?.email ??
+                          '—'}
+                      </span>
+                      {selectedProfile.organization.contactEmail ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyWithFeedback(
+                              `ins-email-${selectedProfile.organization.id}`,
+                              selectedProfile.organization.contactEmail!,
+                              'Organization Email',
+                            )
+                          }
+                          className="p-1 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100 shrink-0"
+                          title="Copy Email"
+                        >
+                          {copiedBadgeKey ===
+                          `ins-email-${selectedProfile.organization.id}` ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+                    <span className="text-slate-500 block">Login &amp; Server Password</span>
+                    {selectedProfile.primaryAdmin?.isProtectedSuperAdmin ? (
+                      <span className="font-semibold text-blue-900 block">
+                        Protected Super Admin Account
+                      </span>
+                    ) : selectedProfile.primaryAdmin?.usesDefaultPassword ? (
+                      <div className="flex items-center justify-between gap-2 font-mono">
+                        <span className="font-bold text-slate-900 select-all">
+                          {revealedOrgIds[selectedProfile.organization.id]
+                            ? selectedProfile.primaryAdmin.defaultPassword ??
+                              '123456'
+                            : '••••••'}
+                        </span>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedOrgIds((prev) => ({
+                                ...prev,
+                                [selectedProfile.organization.id]:
+                                  !prev[selectedProfile.organization.id],
+                              }))
+                            }
+                            className="p-1 text-slate-600 hover:text-slate-900 rounded hover:bg-slate-100"
+                            title={
+                              revealedOrgIds[selectedProfile.organization.id]
+                                ? 'Hide Password'
+                                : 'Show Password'
+                            }
+                          >
+                            {revealedOrgIds[selectedProfile.organization.id] ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyWithFeedback(
+                                `ins-pwd-${selectedProfile.organization.id}`,
+                                selectedProfile.primaryAdmin?.defaultPassword ??
+                                  '123456',
+                                'Password',
+                              )
+                            }
+                            className="p-1 text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100"
+                            title="Copy Password"
+                          >
+                            {copiedBadgeKey ===
+                            `ins-pwd-${selectedProfile.organization.id}` ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <span className="font-medium text-amber-800 block">
+                        {selectedProfile.primaryAdmin?.credentialStatus ===
+                        'expired'
+                          ? 'Expired — Reset to 123456'
+                          : selectedProfile.primaryAdmin?.credentialStatus ===
+                              'pending_activation'
+                            ? 'Pending Activation Link'
+                            : selectedProfile.primaryAdmin
+                              ? 'Custom Password Set'
+                              : 'No Admin Assigned'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {selectedProfile.primaryAdmin ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 text-xs">
+                    <p className="text-slate-600">
+                      Primary Admin:{' '}
+                      <span className="font-semibold text-slate-900">
+                        {selectedProfile.primaryAdmin.displayName || 'Team Admin'}
+                      </span>{' '}
+                      · Admin UID:{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {selectedProfile.primaryAdmin.assignedUid ?? 'Assigned'}
+                      </span>{' '}
+                      · Email:{' '}
+                      <span className="font-mono text-slate-800">
+                        {selectedProfile.primaryAdmin.email}
+                      </span>
+                    </p>
+                    {selectedProfile.primaryAdmin.isProtectedSuperAdmin ? (
+                      <span className="text-xs font-medium text-blue-800">
+                        Assign a dedicated Team Admin below to enable organization password resets.
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomPasswordReset((v) => !v)}
+                        className="text-xs font-semibold text-blue-700 hover:underline self-start sm:self-auto"
+                      >
+                        {showCustomPasswordReset
+                          ? 'Cancel Custom Password'
+                          : 'Set Custom Password Instead'}
+                      </button>
+                    )}
+                  </div>
+                ) : null}
+
+                {showCustomPasswordReset &&
+                selectedProfile.primaryAdmin &&
+                !selectedProfile.primaryAdmin.isProtectedSuperAdmin ? (
+                  <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-blue-200/80">
+                    <input
+                      type="text"
+                      value={customResetPassword}
+                      onChange={(e) => setCustomResetPassword(e.target.value)}
+                      placeholder="Enter custom strong password (min 10 chars, upper, lower, number)"
+                      className="flex-1 min-h-[38px] px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        resettingCredentialOrgId ===
+                          selectedProfile.organization.id ||
+                        customResetPassword.trim().length < 10
+                      }
+                      onClick={() =>
+                        void handleResetAdminCredentials(
+                          selectedProfile.organization,
+                          'custom',
+                          customResetPassword,
+                        )
+                      }
+                      className="min-h-[38px] px-4 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg"
+                    >
+                      Apply Custom Password
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Edit Details (UID & Email Protected) */}
+                {/* Edit Details (UID immutable, Email synced on change) */}
                 <div className="space-y-4">
                   <form
                     onSubmit={(e) => void handleSaveOrgDetails(e)}
@@ -1954,17 +2575,47 @@ export default function OrganizationsView() {
                             }}
                             className="text-[11px] font-semibold text-blue-700 hover:underline"
                           >
-                            {showEmailCorrection ? 'Cancel Correction' : 'Correct Email (Audited)'}
+                            {showEmailCorrection ? 'Hide Audit Form' : 'Audited Log Form'}
                           </button>
                         </div>
                         <input
                           type="email"
-                          readOnly
-                          disabled
-                          value={selectedProfile.organization.contactEmail ?? ''}
-                          className="w-full min-h-[40px] px-3 py-1.5 text-sm bg-slate-50 text-slate-700 border border-slate-200 rounded-lg cursor-not-allowed"
+                          required
+                          value={editContactEmail}
+                          onChange={(e) => setEditContactEmail(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                         />
                       </div>
+
+                      {editContactEmail.trim().toLowerCase() !==
+                      (selectedProfile.organization.contactEmail ?? '')
+                        .trim()
+                        .toLowerCase() ? (
+                        <div className="sm:col-span-2 bg-blue-50 border border-blue-200 rounded-lg p-3 space-y-2 text-xs">
+                          <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editSyncAdminEmail}
+                              onChange={(e) =>
+                                setEditSyncAdminEmail(e.target.checked)
+                              }
+                            />
+                            <span>
+                              Also synchronize primary Team Admin email to{' '}
+                              <span className="font-mono font-semibold">
+                                {editContactEmail.trim()}
+                              </span>
+                            </span>
+                          </label>
+                          <input
+                            type="text"
+                            value={editEmailReason}
+                            onChange={(e) => setEditEmailReason(e.target.value)}
+                            placeholder="Optional audit reason for email change..."
+                            className="w-full min-h-[36px] px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                      ) : null}
 
                       <div>
                         <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -2533,14 +3184,37 @@ export default function OrganizationsView() {
                     </div>
                   </div>
 
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1">
+                    <p className="font-semibold text-slate-900">
+                      {deleteTargetOrg.name}
+                    </p>
+                    <p className="text-slate-600 font-mono">
+                      UID: {deleteTargetOrg.orgUid ?? deleteTargetOrg.code} · Email:{' '}
+                      {deleteTargetOrg.contactEmail ?? '—'}
+                    </p>
+                  </div>
+
                   {!deleteImpact.canHardDelete ? (
-                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-950 space-y-1">
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-950 space-y-2">
                       <p className="font-semibold">
-                        Deletion Blocked — Protected Records Present
+                        Protected Records Present
                       </p>
                       <p>
-                        {deleteImpact.blockReasons.join('; ')}. To preserve audit, financial, and attendance integrity, suspend, close, or archive this organization instead.
+                        {deleteImpact.blockReasons.join('; ')}. You can Safe Archive, Suspend, or confirm removal from the active registry below (historical audit/financial rows are preserved safely).
                       </p>
+                      <label className="flex items-start gap-2 pt-1 font-semibold text-red-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={forceDeleteConfirmed}
+                          onChange={(e) =>
+                            setForceDeleteConfirmed(e.target.checked)
+                          }
+                          className="mt-0.5"
+                        />
+                        <span>
+                          Confirm remove this registered organization from active list and revoke all member sessions.
+                        </span>
+                      </label>
                     </div>
                   ) : (
                     <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-blue-950">
@@ -2593,12 +3267,15 @@ export default function OrganizationsView() {
                     <button
                       type="button"
                       disabled={
-                        executingDeleteAction || !deleteImpact.canHardDelete
+                        executingDeleteAction ||
+                        (!deleteImpact.canHardDelete && !forceDeleteConfirmed)
                       }
                       onClick={() => void handleConfirmDeleteOrArchive('delete')}
                       className="min-h-[38px] px-3.5 py-1.5 font-semibold text-white bg-red-700 hover:bg-red-800 disabled:opacity-40 rounded-lg"
                     >
-                      Confirm Safe Delete
+                      {executingDeleteAction
+                        ? 'Deleting...'
+                        : 'Confirm Delete Organization'}
                     </button>
                   </div>
                 </>
@@ -2697,6 +3374,23 @@ export default function OrganizationsView() {
           </div>
         )}
       </section>
+
+      {subActionTarget ? (
+        <AdminDirectSubscriptionModal
+          organization={subActionTarget.organization}
+          actionType={subActionTarget.actionType}
+          onClose={() => setSubActionTarget(null)}
+          onSuccess={(message) => {
+            const targetId = subActionTarget.organization.id;
+            setSubActionTarget(null);
+            setSuccessMessage(message);
+            void loadOrganizations();
+            if (selectedOrgId === targetId) {
+              void loadOrganizationDetails(targetId);
+            }
+          }}
+        />
+      ) : null}
     </div>
   );
 }

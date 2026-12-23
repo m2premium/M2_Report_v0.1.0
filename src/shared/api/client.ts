@@ -288,5 +288,15 @@ export class M2ApiClient {
     const blob = await response.blob();
     return { blob, fileName, contentType };
   }
+
+  public async resolveToken(): Promise<string | null> {
+    if (!this.getAccessToken) return null;
+    const token = await this.getAccessToken();
+    return token ?? null;
+  }
+
+  public resolveOrganizationId(): string | null {
+    return this.getOrganizationId ? this.getOrganizationId() : null;
+  }
 }
 

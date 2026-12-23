@@ -1,6 +1,7 @@
 import {
   CheckCircle2,
   CloudDownload,
+  Download,
   History,
   Link2,
   Plus,
@@ -10,17 +11,23 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { PaginatedResult } from '../../../shared/types/common.ts';
 import type {
   CollectFormAssignmentRecord,
   CollectFormRecord,
+  CollectFormReleaseResultItem,
   CollectFormSchema,
   CollectFormSourceRecord,
   CollectFormSourceType,
   CollectFormVersionRecord,
+  SuperAdminCollectTargetOrg,
+  SuperAdminPlatformFormSummary,
 } from '../../../shared/types/collect.ts';
-import type { OrganizationMemberRecord } from '../../../shared/types/tenant.ts';
+import type {
+  ExportJobRecord,
+  OrganizationMemberRecord,
+} from '../../../shared/types/tenant.ts';
 import { usePlatform } from '../../context/PlatformContext.tsx';
 import { ErrorState, SuccessBanner } from '../StateViews.tsx';
 import { FormBuilderModal } from './FormBuilderModal.tsx';
@@ -41,11 +48,16 @@ export function FormsManagerPanel({
   const {
     apiClient,
     activeOrganizationId,
+    effectiveRole,
+    permissions,
     googleFormsAccessToken,
     googleFormsConnectedEmail,
     connectGoogleFormsWorkspace,
     disconnectGoogleFormsWorkspace,
   } = usePlatform();
+  const isSuperAdminNoOrg =
+    effectiveRole === 'super_admin' && !activeOrganizationId;
+  const canExport = permissions.includes('org:exports:create');
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -55,8 +67,119 @@ export function FormsManagerPanel({
   const [builderState, setBuilderState] = useState<{
     mode: 'create' | 'new_version';
     form?: CollectFormRecord | null;
+    platformForm?: SuperAdminPlatformFormSummary | null;
     schema?: CollectFormSchema | null;
   } | null>(null);
+
+  // Super Admin Platform Forms Registry
+  const isSuperAdmin = effectiveRole === 'super_admin';
+  const [platformForms, setPlatformForms] = useState<
+    SuperAdminPlatformFormSummary[]
+  >([]);
+  const [loadingPlatformForms, setLoadingPlatformForms] = useState(false);
+  const [deployModalForm, setDeployModalForm] =
+    useState<SuperAdminPlatformFormSummary | null>(null);
+  const [deployTargetOrgs, setDeployTargetOrgs] = useState<
+    SuperAdminCollectTargetOrg[]
+  >([]);
+  const [deploySelectedOrgIds, setDeploySelectedOrgIds] = useState<string[]>(
+    [],
+  );
+
+  const loadPlatformForms = useCallback(async () => {
+    if (!isSuperAdmin) return;
+    setLoadingPlatformForms(true);
+    try {
+      const res = await apiClient.get<{ items: SuperAdminPlatformFormSummary[] }>(
+        '/collect/admin/forms',
+      );
+      setPlatformForms(res.data.items);
+    } catch {
+      // Non-blocking; error displayed when user triggers actions
+    } finally {
+      setLoadingPlatformForms(false);
+    }
+  }, [apiClient, isSuperAdmin]);
+
+  useEffect(() => {
+    void loadPlatformForms();
+  }, [loadPlatformForms]);
+
+  const openDeployModal = async (pf: SuperAdminPlatformFormSummary) => {
+    setError(null);
+    setDeployModalForm(pf);
+    const deployedIds = new Set(pf.deployments.map((d) => d.organizationId));
+    try {
+      const res = await apiClient.get<{ items: SuperAdminCollectTargetOrg[] }>(
+        '/collect/admin/organizations',
+      );
+      const remaining = res.data.items.filter((o) => !deployedIds.has(o.id));
+      setDeployTargetOrgs(remaining);
+      setDeploySelectedOrgIds(remaining.map((o) => o.id));
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load available organizations.',
+      );
+    }
+  };
+
+  const handleConfirmDeployMoreOrgs = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!deployModalForm || deploySelectedOrgIds.length === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient.post<{
+        totalOrganizations: number;
+        released: CollectFormReleaseResultItem[];
+      }>(
+        `/collect/admin/forms/${encodeURIComponent(deployModalForm.formCode)}/deploy`,
+        {
+          targetOrganizationIds: deploySelectedOrgIds.map(Number),
+          assignToAllOrgUsers: true,
+        },
+      );
+      setNotice(
+        `Connected "${deployModalForm.title}" to ${res.data.totalOrganizations} additional organization(s).`,
+      );
+      setDeployModalForm(null);
+      await Promise.all([loadPlatformForms(), onReload()]);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to connect form to organizations.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTogglePlatformFormStatus = async (
+    pf: SuperAdminPlatformFormSummary,
+  ) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const nextStatus = pf.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
+      await apiClient.patch(
+        `/collect/admin/forms/${encodeURIComponent(pf.formCode)}/status`,
+        { status: nextStatus },
+      );
+      setNotice(
+        `"${pf.title}" marked ${nextStatus} across all connected organizations.`,
+      );
+      await Promise.all([loadPlatformForms(), onReload()]);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to update form status.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Source Connector Modal state
   const [showSourceModal, setShowSourceModal] = useState(false);
@@ -378,6 +501,51 @@ export function FormsManagerPanel({
     }
   };
 
+  const handleDownloadFormData = async (
+    form: CollectFormRecord,
+    format: 'xlsx' | 'csv' | 'pdf',
+  ) => {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const jobRes = await apiClient.post<ExportJobRecord>('/collect/exports', {
+        format,
+        formId: Number(form.id),
+        processImmediately: true,
+      });
+      const job = jobRes.data;
+      if (job.status === 'COMPLETED') {
+        const { blob, fileName } = await apiClient.downloadBlob(
+          `/org/exports/${job.id}/download`,
+        );
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download =
+          fileName ||
+          `${form.formCode.toLowerCase()}-data.${format}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        setNotice(
+          `Downloaded "${form.title}" data as ${format.toUpperCase()} (${job.exportCode}).`,
+        );
+      } else {
+        setNotice(
+          `Export job ${job.exportCode} queued (${job.status}). View status under Exports.`,
+        );
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to download form data.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {error ? <ErrorState message={error} /> : null}
@@ -412,7 +580,7 @@ export function FormsManagerPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {!googleFormsAccessToken ? (
+          {!isSuperAdminNoOrg && !googleFormsAccessToken ? (
             <button
               type="button"
               onClick={() => {
@@ -431,7 +599,7 @@ export function FormsManagerPanel({
                     ),
                   );
               }}
-              className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 shadow-2xs"
+              className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 shadow-2xs whitespace-nowrap"
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
                 <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
@@ -443,34 +611,193 @@ export function FormsManagerPanel({
             </button>
           ) : null}
 
-          <button
-            type="button"
-            onClick={() => setShowSourceModal(true)}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50"
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>Connect Server</span>
-          </button>
+          {!isSuperAdminNoOrg ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowSourceModal(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Connect Server</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setShowSchemaImportModal(true)}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Import Schema</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setShowSchemaImportModal(true)}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import Schema</span>
+              </button>
+            </>
+          ) : null}
 
           <button
             type="button"
             onClick={() => setBuilderState({ mode: 'create' })}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white"
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Form</span>
           </button>
         </div>
       </section>
+
+      {isSuperAdmin ? (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Platform Forms Connected to Organizations ({platformForms.length})
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Forms created here automatically appear inside Team Admin &amp; User Collect dashboards under Capture &amp; Forms.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadPlatformForms()}
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingPlatformForms ? 'animate-spin' : ''}`}
+                />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBuilderState({ mode: 'create' })}
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Create Field Form</span>
+              </button>
+            </div>
+          </div>
+
+          {platformForms.length === 0 ? (
+            <div className="p-6 text-center space-y-2 text-xs text-slate-600">
+              <p className="font-semibold text-slate-900 text-sm">
+                No platform collection forms released yet
+              </p>
+              <p>
+                Click <span className="font-semibold text-blue-700">Create Field Form</span> to build your first data collection form and connect it to Team Admin and User dashboards.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Form</th>
+                    <th className="px-4 py-3 font-medium">Code</th>
+                    <th className="px-4 py-3 font-medium">Version</th>
+                    <th className="px-4 py-3 font-medium">Connected Orgs</th>
+                    <th className="px-4 py-3 font-medium text-right">Records</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {platformForms.map((pf) => (
+                    <tr key={pf.formCode} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3">
+                        <p className="font-semibold text-slate-900">{pf.title}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {pf.fieldCount} field{pf.fieldCount === 1 ? '' : 's'}
+                          {pf.hasRepeatGroups ? ' · Repeat groups' : ''}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-700">
+                        {pf.formCode}
+                      </td>
+                      <td className="px-4 py-3 font-mono tabular-nums text-slate-900">
+                        v{pf.currentVersionNumber}
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-medium text-slate-800">
+                          {pf.totalOrganizations} organization{pf.totalOrganizations === 1 ? '' : 's'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate max-w-[220px]">
+                          {pf.deployments.map((d) => d.organizationName).join(', ')}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800">
+                        {pf.totalRecords}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`font-medium ${
+                            pf.status === 'ACTIVE'
+                              ? 'text-emerald-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {pf.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBuilderState({
+                              mode: 'new_version',
+                              platformForm: pf,
+                              schema: pf.latestSchema,
+                              form: {
+                                id: pf.deployments[0]?.formId ?? '',
+                                organizationId:
+                                  pf.deployments[0]?.organizationId ?? '',
+                                formCode: pf.formCode,
+                                title: pf.title,
+                                description: pf.description,
+                                sourceType: pf.sourceType,
+                                sourceId: null,
+                                externalFormId: null,
+                                externalUrl: null,
+                                status: pf.status,
+                                currentVersionNumber: pf.currentVersionNumber,
+                                latestVersionId: null,
+                                allowAnonymousGps: true,
+                                assignedToCurrentUser: true,
+                                assignmentCount: pf.totalOrganizations,
+                                recordCount: pf.totalRecords,
+                                createdByUserId: null,
+                                createdAt: pf.updatedAt,
+                                updatedAt: pf.updatedAt,
+                              },
+                            })
+                          }
+                          className="min-h-[34px] px-2.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                        >
+                          Edit v+1
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void openDeployModal(pf)}
+                          className="min-h-[34px] px-2.5 rounded border border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
+                        >
+                          Add Orgs
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleTogglePlatformFormStatus(pf)}
+                          className="min-h-[34px] px-2.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                        >
+                          {pf.status === 'ACTIVE' ? 'Disable' : 'Enable'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : null}
 
       {/* Connected External Form Sources */}
       {sources.length > 0 ? (
@@ -564,126 +891,165 @@ export function FormsManagerPanel({
       ) : null}
 
       {/* Organization Forms Registry */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-900">
-            Organization Forms ({forms.length})
-          </h3>
-          <button
-            type="button"
-            onClick={() => void onReload()}
-            className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh</span>
-          </button>
-        </div>
+      {!isSuperAdminNoOrg ? (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Organization Forms ({forms.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => void onReload()}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh</span>
+            </button>
+          </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-              <tr>
-                <th className="px-4 py-3 font-medium">Code</th>
-                <th className="px-4 py-3 font-medium">Form Title</th>
-                <th className="px-4 py-3 font-medium">Source</th>
-                <th className="px-4 py-3 font-medium">Version</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium text-right">Records</th>
-                <th className="px-4 py-3 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {forms.map((form) => (
-                <tr key={form.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3 font-mono text-slate-700">
-                    {form.formCode}
-                  </td>
-                  <td className="px-4 py-3">
-                    <p className="font-semibold text-slate-900">{form.title}</p>
-                    {form.description ? (
-                      <p className="text-slate-500 truncate max-w-xs">
-                        {form.description}
-                      </p>
-                    ) : null}
-                  </td>
-                  <td className="px-4 py-3 font-mono uppercase text-slate-600">
-                    {form.sourceType}
-                  </td>
-                  <td className="px-4 py-3 font-mono tabular-nums text-slate-900">
-                    v{form.currentVersionNumber}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`font-medium ${
-                        form.status === 'ACTIVE'
-                          ? 'text-emerald-700'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {form.status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">
-                    {form.recordCount}
-                  </td>
-                  <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                    {form.status === 'ACTIVE' ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void onOpenCollectForm(form.id)}
-                          className="min-h-[34px] px-2.5 rounded bg-blue-700 text-white font-medium hover:bg-blue-800"
-                        >
-                          Fill
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDownloadOffline(form.id)}
-                          className="min-h-[34px] px-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
-                          title="Cache form for offline use"
-                        >
-                          <CloudDownload className="w-3.5 h-3.5 inline" />
-                        </button>
-                      </>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => void openEditNewVersion(form)}
-                      className="min-h-[34px] px-2.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
-                    >
-                      Edit v+1
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void openAssignmentsModal(form)}
-                      className="min-h-[34px] px-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
-                      title="Assign users"
-                    >
-                      <Users className="w-3.5 h-3.5 inline" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void openVersionsModal(form)}
-                      className="min-h-[34px] px-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
-                      title="Version history"
-                    >
-                      <History className="w-3.5 h-3.5 inline" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleToggleFormStatus(form)}
-                      className="min-h-[34px] px-2.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
-                    >
-                      {form.status === 'ACTIVE' ? 'Disable' : 'Enable'}
-                    </button>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Code</th>
+                  <th className="px-4 py-3 font-medium">Form Title</th>
+                  <th className="px-4 py-3 font-medium">Source</th>
+                  <th className="px-4 py-3 font-medium">Version</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium text-right">Records</th>
+                  <th className="px-4 py-3 font-medium text-right">Download Data</th>
+                  <th className="px-4 py-3 font-medium text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {forms.map((form) => (
+                  <tr key={form.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-mono text-slate-700">
+                      {form.formCode}
+                    </td>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-slate-900">{form.title}</p>
+                      {form.description ? (
+                        <p className="text-slate-500 truncate max-w-xs">
+                          {form.description}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3 font-mono uppercase text-slate-600">
+                      {form.sourceType}
+                    </td>
+                    <td className="px-4 py-3 font-mono tabular-nums text-slate-900">
+                      v{form.currentVersionNumber}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`font-medium ${
+                          form.status === 'ACTIVE'
+                            ? 'text-emerald-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {form.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-700">
+                      {form.recordCount}
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                      {canExport ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy || form.recordCount === 0}
+                            onClick={() => void handleDownloadFormData(form, 'xlsx')}
+                            title="Download Excel (.xlsx) data anytime"
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Excel</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || form.recordCount === 0}
+                            onClick={() => void handleDownloadFormData(form, 'csv')}
+                            title="Download CSV data anytime"
+                            className="min-h-[34px] px-2 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            CSV
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy || form.recordCount === 0}
+                            onClick={() => void handleDownloadFormData(form, 'pdf')}
+                            title="Download PDF report anytime"
+                            className="min-h-[34px] px-2 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            PDF
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                      {form.status === 'ACTIVE' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void onOpenCollectForm(form.id)}
+                            className="min-h-[34px] px-2.5 rounded bg-blue-700 text-white font-medium hover:bg-blue-800"
+                          >
+                            Fill
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDownloadOffline(form.id)}
+                            className="min-h-[34px] px-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                            title="Cache form for offline use"
+                          >
+                            <CloudDownload className="w-3.5 h-3.5 inline" />
+                          </button>
+                        </>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => void openEditNewVersion(form)}
+                        className="min-h-[34px] px-2.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                      >
+                        Edit v+1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openAssignmentsModal(form)}
+                        className="min-h-[34px] px-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                        title="Assign users"
+                      >
+                        <Users className="w-3.5 h-3.5 inline" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openVersionsModal(form)}
+                        className="min-h-[34px] px-2 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                        title="Version history"
+                      >
+                        <History className="w-3.5 h-3.5 inline" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleToggleFormStatus(form)}
+                        className="min-h-[34px] px-2.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+                      >
+                        {form.status === 'ACTIVE' ? 'Disable' : 'Enable'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
       {/* Builder Modal */}
       {builderState ? (
@@ -691,9 +1057,60 @@ export function FormsManagerPanel({
           mode={builderState.mode}
           initialForm={builderState.form}
           initialSchema={builderState.schema}
+          releaseSummaryNote={
+            builderState.platformForm
+              ? `Publishing this update will push v${builderState.platformForm.currentVersionNumber + 1} to all ${builderState.platformForm.totalOrganizations} connected organization(s).`
+              : null
+          }
           onClose={() => setBuilderState(null)}
+          onReleaseToOrgs={
+            effectiveRole === 'super_admin' && builderState.mode === 'create'
+              ? async (payload) => {
+                  const res = await apiClient.post<{
+                    totalOrganizations: number;
+                    released: CollectFormReleaseResultItem[];
+                  }>('/collect/admin/release-form', {
+                    formCode: payload.formCode,
+                    title: payload.title,
+                    description: payload.description,
+                    schema: payload.schema,
+                    versionLabel: payload.versionLabel,
+                    changelog: payload.changelog,
+                    assignToAllOrgUsers: payload.assignToAllOrgUsers,
+                    targetOrganizationIds: payload.targetOrganizationIds,
+                  });
+                  const orgNames = res.data.released
+                    .map((r) => r.organizationName)
+                    .join(', ');
+                  setNotice(
+                    `Released "${payload.title}" to ${res.data.totalOrganizations} organization(s): ${orgNames}.`,
+                  );
+                  setBuilderState(null);
+                  await Promise.all([
+                    loadPlatformForms(),
+                    activeOrganizationId ? onReload() : Promise.resolve(),
+                  ]);
+                }
+              : undefined
+          }
           onSave={async (payload) => {
-            if (builderState.mode === 'new_version' && builderState.form) {
+            if (builderState.mode === 'new_version' && builderState.platformForm) {
+              const res = await apiClient.post<{
+                totalOrganizations: number;
+              }>(
+                `/collect/admin/forms/${encodeURIComponent(builderState.platformForm.formCode)}/version`,
+                {
+                  title: payload.title,
+                  description: payload.description,
+                  schema: payload.schema,
+                  versionLabel: payload.versionLabel,
+                  changelog: payload.changelog,
+                },
+              );
+              setNotice(
+                `Published ${payload.versionLabel} of "${payload.title}" to ${res.data.totalOrganizations} connected organization(s).`,
+              );
+            } else if (builderState.mode === 'new_version' && builderState.form) {
               await apiClient.post(
                 `/collect/forms/${builderState.form.id}/versions`,
                 {
@@ -718,9 +1135,91 @@ export function FormsManagerPanel({
               setNotice(`Created and published "${payload.title}".`);
             }
             setBuilderState(null);
-            await onReload();
+            await Promise.all([loadPlatformForms(), onReload()]);
           }}
         />
+      ) : null}
+
+      {/* Connect Existing Platform Form to More Organizations Modal */}
+      {deployModalForm ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={(e) => void handleConfirmDeployMoreOrgs(e)}
+            className="m2-blue-card w-full max-w-lg rounded-xl bg-white border-[1.5px] overflow-hidden shadow-xl"
+          >
+            <div className="m2-gradient-section-header px-6 py-4 flex items-center justify-between">
+              <h3 className="text-base font-bold">
+                Connect &ldquo;{deployModalForm.title}&rdquo; to Organizations
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeployModalForm(null)}
+                aria-label="Close deploy modal"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs">
+              {deployTargetOrgs.length === 0 ? (
+                <p className="text-slate-600">
+                  This form is already connected to every active organization.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-60 overflow-y-auto">
+                  {deployTargetOrgs.map((org) => {
+                    const checked = deploySelectedOrgIds.includes(org.id);
+                    return (
+                      <label
+                        key={org.id}
+                        className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 cursor-pointer hover:bg-slate-50"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setDeploySelectedOrgIds((prev) =>
+                              e.target.checked
+                                ? [...prev, org.id]
+                                : prev.filter((id) => id !== org.id),
+                            )
+                          }
+                          className="w-4 h-4 rounded border-slate-300"
+                        />
+                        <span className="font-semibold text-slate-900">
+                          {org.name}
+                        </span>
+                        <span className="font-mono text-slate-500 ml-auto">
+                          {org.orgUid || org.code}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeployModalForm(null)}
+                  className="min-h-[38px] px-4 rounded-lg border border-slate-300 font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+                {deployTargetOrgs.length > 0 ? (
+                  <button
+                    type="submit"
+                    disabled={busy || deploySelectedOrgIds.length === 0}
+                    className="min-h-[38px] px-4 rounded-lg bg-blue-700 text-white font-semibold hover:bg-blue-800 disabled:opacity-50"
+                  >
+                    {busy
+                      ? 'Connecting...'
+                      : `Connect to ${deploySelectedOrgIds.length} Org${deploySelectedOrgIds.length === 1 ? '' : 's'}`}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </form>
+        </div>
       ) : null}
 
       {/* Connect Source Modal */}

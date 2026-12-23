@@ -40,6 +40,10 @@ import type {
   SubscriptionPlanFeatures,
   ValidationColumnMappingConfig,
 } from '../shared/types/tenant.ts';
+import type {
+  AlphaAttachmentMeta,
+  AlphaCitation,
+} from '../shared/types/alpha.ts';
 
 export const users = pgTable(
   'users',
@@ -91,6 +95,12 @@ export const organizations = pgTable(
     subscriptionReference: text('subscription_reference'),
     subscriptionTier: text('subscription_tier').notNull().default('foundation'),
     subscriptionStatus: text('subscription_status').notNull().default('unverified'),
+    organizationCreatedAt: timestamp('organization_created_at'),
+    subscriptionCompletionDeadline: timestamp('subscription_completion_deadline'),
+    restrictedNotificationStartAt: timestamp('restricted_notification_start_at'),
+    onboardingSubscriptionStatus: text('onboarding_subscription_status')
+      .notNull()
+      .default('NOT_APPLICABLE'), // PENDING_SUBSCRIPTION | RESTRICTED_NOTIFICATION_PERIOD | SUBSCRIPTION_REQUIRED | COMPLETED | NOT_APPLICABLE
     seatLimit: integer('seat_limit').notNull().default(10),
     primaryAdminUserId: integer('primary_admin_user_id').references(
       () => users.id,
@@ -425,6 +435,8 @@ export const subscriptionPlans = pgTable(
     currency: text('currency').notNull().default('GBP'),
     durationType: text('duration_type').notNull().default('monthly'), // monthly | quarterly | yearly | custom
     durationDays: integer('duration_days').notNull().default(30),
+    tierCode: text('tier_code'), // m2_starter | m2_professional | m2_vip | null (legacy)
+    durationMonths: integer('duration_months'), // 1 | 2 | 3 | 6 | 9 | 12 | null (legacy)
     maxUsers: integer('max_users').notNull().default(10),
     features: jsonb('features').$type<SubscriptionPlanFeatures>().notNull(),
     isActive: boolean('is_active').notNull().default(true),
@@ -437,6 +449,10 @@ export const subscriptionPlans = pgTable(
   (table) => [
     uniqueIndex('subscription_plans_code_idx').on(table.code),
     index('subscription_plans_active_idx').on(table.isActive),
+    index('subscription_plans_tier_duration_idx').on(
+      table.tierCode,
+      table.durationMonths,
+    ),
   ],
 );
 
@@ -453,6 +469,9 @@ export const organizationSubscriptions = pgTable(
     status: text('status').notNull().default('PENDING_PAYMENT'),
     startsAt: timestamp('starts_at'),
     expiresAt: timestamp('expires_at'),
+    approvedMaxUsers: integer('approved_max_users'),
+    gracePeriodDays: integer('grace_period_days').notNull().default(25),
+    graceExpiresAt: timestamp('grace_expires_at'),
     paymentVerifiedAt: timestamp('payment_verified_at'),
     autoApproveAt: timestamp('auto_approve_at'),
     approvedAt: timestamp('approved_at'),
@@ -968,9 +987,13 @@ export const workflowNotifications = pgTable(
     recipientUserId: integer('recipient_user_id')
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
-    submissionId: integer('submission_id')
-      .references(() => submissions.id, { onDelete: 'cascade' })
-      .notNull(),
+    submissionId: integer('submission_id').references(() => submissions.id, {
+      onDelete: 'cascade',
+    }),
+    category: text('category').notNull().default('submission'),
+    referenceType: text('reference_type'),
+    referenceId: text('reference_id'),
+    targetView: text('target_view'),
     eventType: text('event_type').notNull(),
     title: text('title').notNull(),
     message: text('message').notNull(),
@@ -3438,4 +3461,674 @@ export const dataRetentionRunsRelations = relations(
     }),
   }),
 );
+
+// --- Module 006 / 007: Staff Registration Links & Self-Registration Approval ---
+
+export const staffRegistrationLinks = pgTable(
+  'staff_registration_links',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    linkCode: text('link_code').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    tokenEncrypted: text('token_encrypted').notNull(),
+    description: text('description'),
+    status: text('status').notNull().default('ACTIVE'), // ACTIVE | REVOKED | EXPIRED | LIMIT_REACHED
+    maxRegistrations: integer('max_registrations'),
+    registrationsCount: integer('registrations_count').notNull().default(0),
+    expiresAt: timestamp('expires_at'),
+    revokedAt: timestamp('revoked_at'),
+    revokedByUserId: integer('revoked_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('staff_reg_links_code_unique_idx').on(table.linkCode),
+    uniqueIndex('staff_reg_links_token_hash_unique_idx').on(table.tokenHash),
+    index('staff_reg_links_org_status_created_idx').on(
+      table.organizationId,
+      table.status,
+      table.createdAt,
+    ),
+  ],
+);
+
+export const staffRegistrationLinksRelations = relations(
+  staffRegistrationLinks,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [staffRegistrationLinks.organizationId],
+      references: [organizations.id],
+    }),
+    createdByUser: one(users, {
+      fields: [staffRegistrationLinks.createdByUserId],
+      references: [users.id],
+    }),
+    revokedByUser: one(users, {
+      fields: [staffRegistrationLinks.revokedByUserId],
+      references: [users.id],
+    }),
+  }),
+);
+
+export const userRegistrationRequests = pgTable(
+  'user_registration_requests',
+  {
+    id: serial('id').primaryKey(),
+    requestReference: text('request_reference').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    registrationLinkId: integer('registration_link_id').references(
+      () => staffRegistrationLinks.id,
+      { onDelete: 'set null' },
+    ),
+    fullName: text('full_name').notNull(),
+    email: text('email').notNull(),
+    phoneNumber: text('phone_number').notNull(),
+    status: text('status').notNull().default('PENDING'), // PENDING | APPROVED | REJECTED
+    rejectionReason: text('rejection_reason'),
+    assignedUid: text('assigned_uid'),
+    createdUserId: integer('created_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewedAt: timestamp('reviewed_at'),
+    lastNotificationId: integer('last_notification_id').references(
+      () => registrationNotifications.id,
+      { onDelete: 'set null' },
+    ),
+    submittedIp: text('submitted_ip'),
+    submittedUserAgent: text('submitted_user_agent'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('user_reg_req_ref_unique_idx').on(table.requestReference),
+    index('user_reg_req_org_status_created_idx').on(
+      table.organizationId,
+      table.status,
+      table.createdAt,
+    ),
+    index('user_reg_req_link_idx').on(table.registrationLinkId),
+    index('user_reg_req_org_email_idx').on(table.organizationId, table.email),
+    index('user_reg_req_created_user_idx').on(table.createdUserId),
+  ],
+);
+
+export const userRegistrationRequestsRelations = relations(
+  userRegistrationRequests,
+  ({ one }) => ({
+    organization: one(organizations, {
+      fields: [userRegistrationRequests.organizationId],
+      references: [organizations.id],
+    }),
+    registrationLink: one(staffRegistrationLinks, {
+      fields: [userRegistrationRequests.registrationLinkId],
+      references: [staffRegistrationLinks.id],
+    }),
+    createdUser: one(users, {
+      fields: [userRegistrationRequests.createdUserId],
+      references: [users.id],
+    }),
+    reviewedByUser: one(users, {
+      fields: [userRegistrationRequests.reviewedByUserId],
+      references: [users.id],
+    }),
+    lastNotification: one(registrationNotifications, {
+      fields: [userRegistrationRequests.lastNotificationId],
+      references: [registrationNotifications.id],
+    }),
+  }),
+);
+
+// --- Module 013: M2 Alpha Support Background Service Tables ---
+
+export const alphaConversations = pgTable(
+  'alpha_conversations',
+  {
+    id: serial('id').primaryKey(),
+    conversationCode: text('conversation_code').notNull(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    conversationType: text('conversation_type').notNull().default('private_direct'), // private_direct | org_broadcast | org_support | platform_support
+    directPairKey: text('direct_pair_key'),
+    title: text('title').notNull(),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    status: text('status').notNull().default('OPEN'), // OPEN | ARCHIVED
+    lastMessageAt: timestamp('last_message_at'),
+    lastMessagePreview: text('last_message_preview'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('alpha_conv_code_unique_idx').on(table.conversationCode),
+    uniqueIndex('alpha_conv_direct_pair_unique_idx').on(table.directPairKey),
+    index('alpha_conv_org_last_msg_idx').on(
+      table.organizationId,
+      table.lastMessageAt,
+    ),
+    index('alpha_conv_type_last_msg_idx').on(
+      table.conversationType,
+      table.lastMessageAt,
+    ),
+  ],
+);
+
+export const alphaConversationParticipants = pgTable(
+  'alpha_conversation_participants',
+  {
+    id: serial('id').primaryKey(),
+    conversationId: integer('conversation_id')
+      .references(() => alphaConversations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    participantRole: text('participant_role').notNull().default('member'), // member | admin | support
+    lastReadMessageId: integer('last_read_message_id'),
+    lastReadAt: timestamp('last_read_at'),
+    unreadCount: integer('unread_count').notNull().default(0),
+    joinedAt: timestamp('joined_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('alpha_part_conv_user_unique_idx').on(
+      table.conversationId,
+      table.userId,
+    ),
+    index('alpha_part_user_unread_idx').on(table.userId, table.unreadCount),
+  ],
+);
+
+export const alphaAttachments = pgTable(
+  'alpha_attachments',
+  {
+    id: serial('id').primaryKey(),
+    attachmentCode: text('attachment_code').notNull(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    conversationId: integer('conversation_id')
+      .references(() => alphaConversations.id, { onDelete: 'cascade' })
+      .notNull(),
+    uploadedByUserId: integer('uploaded_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    storedFileId: integer('stored_file_id').references(() => storedFiles.id, {
+      onDelete: 'set null',
+    }),
+    originalName: text('original_name').notNull(),
+    safeName: text('safe_name').notNull(),
+    extension: text('extension').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    checksumSha256: text('checksum_sha256').notNull(),
+    storageProvider: text('storage_provider').notNull().default('local'),
+    objectKey: text('object_key').notNull(),
+    previewKind: text('preview_kind').notNull().default('document'), // voice | image | document
+    durationSeconds: integer('duration_seconds'),
+    scanStatus: text('scan_status').notNull().default('SKIPPED_UNCONFIGURED'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('alpha_att_code_unique_idx').on(table.attachmentCode),
+    index('alpha_att_conv_created_idx').on(table.conversationId, table.createdAt),
+    index('alpha_att_stored_file_idx').on(table.storedFileId),
+  ],
+);
+
+export const alphaMessages = pgTable(
+  'alpha_messages',
+  {
+    id: serial('id').primaryKey(),
+    conversationId: integer('conversation_id')
+      .references(() => alphaConversations.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    senderUserId: integer('sender_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    clientMessageId: text('client_message_id').notNull(),
+    messageType: text('message_type').notNull().default('text'), // text | voice | image | document | system
+    body: text('body').notNull().default(''),
+    attachmentFileId: integer('attachment_file_id').references(
+      () => storedFiles.id,
+      { onDelete: 'set null' },
+    ),
+    alphaAttachmentId: integer('alpha_attachment_id').references(
+      () => alphaAttachments.id,
+      { onDelete: 'set null' },
+    ),
+    attachmentMeta: jsonb('attachment_meta').$type<AlphaAttachmentMeta | null>(),
+    deliveryStatus: text('delivery_status').notNull().default('SENT'), // SENT | DELIVERED | READ
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('alpha_msg_conv_sender_client_idx').on(
+      table.conversationId,
+      table.senderUserId,
+      table.clientMessageId,
+    ),
+    index('alpha_msg_conv_created_idx').on(table.conversationId, table.createdAt),
+    index('alpha_msg_org_created_idx').on(table.organizationId, table.createdAt),
+  ],
+);
+
+export const alphaMessageReceipts = pgTable(
+  'alpha_message_receipts',
+  {
+    id: serial('id').primaryKey(),
+    messageId: integer('message_id')
+      .references(() => alphaMessages.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    status: text('status').notNull().default('DELIVERED'), // DELIVERED | READ
+    deliveredAt: timestamp('delivered_at').defaultNow().notNull(),
+    readAt: timestamp('read_at'),
+  },
+  (table) => [
+    uniqueIndex('alpha_receipt_msg_user_unique_idx').on(
+      table.messageId,
+      table.userId,
+    ),
+    index('alpha_receipt_user_status_idx').on(table.userId, table.status),
+  ],
+);
+
+export const alphaAiSessions = pgTable(
+  'alpha_ai_sessions',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull().default('Ask Alpha'),
+    languageHint: text('language_hint').notNull().default('auto'), // auto | en | ha
+    lastInteractionId: text('last_interaction_id'),
+    lastMessageAt: timestamp('last_message_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('alpha_ai_sess_user_last_idx').on(table.userId, table.lastMessageAt),
+    index('alpha_ai_sess_org_user_idx').on(table.organizationId, table.userId),
+  ],
+);
+
+export const alphaAiMessages = pgTable(
+  'alpha_ai_messages',
+  {
+    id: serial('id').primaryKey(),
+    sessionId: integer('session_id')
+      .references(() => alphaAiSessions.id, { onDelete: 'cascade' })
+      .notNull(),
+    role: text('role').notNull(), // user | assistant
+    content: text('content').notNull(),
+    language: text('language').notNull().default('en'), // en | ha
+    citations: jsonb('citations').$type<AlphaCitation[]>().notNull().default([]),
+    proposalId: integer('proposal_id'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('alpha_ai_msg_sess_created_idx').on(table.sessionId, table.createdAt),
+  ],
+);
+
+export const alphaActionProposals = pgTable(
+  'alpha_action_proposals',
+  {
+    id: serial('id').primaryKey(),
+    proposalCode: text('proposal_code').notNull(),
+    sessionId: integer('session_id')
+      .references(() => alphaAiSessions.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(
+      () => organizations.id,
+      { onDelete: 'cascade' },
+    ),
+    actionType: text('action_type').notNull(), // create_report | prepare_export | search_records | prepare_summary | draft_message | prepare_record_update
+    actionHash: text('action_hash').notNull(),
+    title: text('title').notNull(),
+    explanation: text('explanation').notNull(),
+    targetDescription: text('target_description').notNull(),
+    expectedResult: text('expected_result').notNull(),
+    payloadJson: jsonb('payload_json')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    status: text('status').notNull().default('PENDING_APPROVAL'), // PENDING_APPROVAL | APPROVED_EXECUTED | REJECTED | EXPIRED | FAILED
+    executionResultJson: jsonb('execution_result_json').$type<
+      Record<string, unknown> | null
+    >(),
+    expiresAt: timestamp('expires_at').notNull(),
+    approvedAt: timestamp('approved_at'),
+    executedAt: timestamp('executed_at'),
+    rejectedAt: timestamp('rejected_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('alpha_prop_code_unique_idx').on(table.proposalCode),
+    index('alpha_prop_user_status_idx').on(
+      table.userId,
+      table.status,
+      table.createdAt,
+    ),
+    index('alpha_prop_sess_idx').on(table.sessionId),
+  ],
+);
+
+export const alphaConversationsRelations = relations(
+  alphaConversations,
+  ({ one, many }) => ({
+    organization: one(organizations, {
+      fields: [alphaConversations.organizationId],
+      references: [organizations.id],
+    }),
+    createdBy: one(users, {
+      fields: [alphaConversations.createdByUserId],
+      references: [users.id],
+    }),
+    participants: many(alphaConversationParticipants),
+    messages: many(alphaMessages),
+  }),
+);
+
+export const alphaConversationParticipantsRelations = relations(
+  alphaConversationParticipants,
+  ({ one }) => ({
+    conversation: one(alphaConversations, {
+      fields: [alphaConversationParticipants.conversationId],
+      references: [alphaConversations.id],
+    }),
+    user: one(users, {
+      fields: [alphaConversationParticipants.userId],
+      references: [users.id],
+    }),
+  }),
+);
+
+export const alphaMessagesRelations = relations(
+  alphaMessages,
+  ({ one, many }) => ({
+    conversation: one(alphaConversations, {
+      fields: [alphaMessages.conversationId],
+      references: [alphaConversations.id],
+    }),
+    sender: one(users, {
+      fields: [alphaMessages.senderUserId],
+      references: [users.id],
+    }),
+    storedFile: one(storedFiles, {
+      fields: [alphaMessages.attachmentFileId],
+      references: [storedFiles.id],
+    }),
+    alphaAttachment: one(alphaAttachments, {
+      fields: [alphaMessages.alphaAttachmentId],
+      references: [alphaAttachments.id],
+    }),
+    receipts: many(alphaMessageReceipts),
+  }),
+);
+
+export const alphaAiSessionsRelations = relations(
+  alphaAiSessions,
+  ({ one, many }) => ({
+    organization: one(organizations, {
+      fields: [alphaAiSessions.organizationId],
+      references: [organizations.id],
+    }),
+    user: one(users, {
+      fields: [alphaAiSessions.userId],
+      references: [users.id],
+    }),
+    messages: many(alphaAiMessages),
+    proposals: many(alphaActionProposals),
+  }),
+);
+
+// --- M2R-SUBSCRIPTION-TERMS-018: Centralized Terms & Conditions & Versioned Consent ---
+
+export const termsVersions = pgTable(
+  'terms_versions',
+  {
+    id: serial('id').primaryKey(),
+    versionCode: text('version_code').notNull(),
+    title: text('title').notNull(),
+    summary: text('summary'),
+    isMandatory: boolean('is_mandatory').notNull().default(true),
+    status: text('status').notNull().default('DRAFT'), // DRAFT | PUBLISHED | ARCHIVED
+    sectionsJson: jsonb('sections_json')
+      .$type<Array<{ id: string; order: number; heading: string; body: string }>>()
+      .notNull(),
+    documentHash: text('document_hash').notNull(),
+    privacyPolicyVersion: text('privacy_policy_version')
+      .notNull()
+      .default('M2-PRIV-2026-V1'),
+    locationPolicyVersion: text('location_policy_version')
+      .notNull()
+      .default('M2-LOC-2026-V1'),
+    publishedAt: timestamp('published_at'),
+    publishedByUserId: integer('published_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('terms_versions_code_idx').on(table.versionCode),
+    index('terms_versions_status_idx').on(table.status),
+  ],
+);
+
+export const termsAcceptances = pgTable(
+  'terms_acceptances',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    termsVersionId: integer('terms_version_id')
+      .references(() => termsVersions.id, { onDelete: 'restrict' })
+      .notNull(),
+    versionCode: text('version_code').notNull(),
+    documentHash: text('document_hash').notNull(),
+    status: text('status').notNull().default('ACCEPTED'),
+    privacyConsentVersion: text('privacy_consent_version').notNull(),
+    locationPolicyAcknowledgedVersion: text(
+      'location_policy_acknowledged_version',
+    ).notNull(),
+    deviceGpsPermissionGranted: boolean('device_gps_permission_granted')
+      .notNull()
+      .default(false),
+    acceptedAt: timestamp('accepted_at').defaultNow().notNull(),
+    requestId: text('request_id'),
+    ipAddressHash: text('ip_address_hash'),
+  },
+  (table) => [
+    uniqueIndex('terms_acceptances_user_version_idx').on(
+      table.userId,
+      table.termsVersionId,
+    ),
+    index('terms_acceptances_org_idx').on(table.organizationId),
+    index('terms_acceptances_version_idx').on(table.termsVersionId),
+  ],
+);
+
+export const subscriptionRequests = pgTable(
+  'subscription_requests',
+  {
+    id: serial('id').primaryKey(),
+    requestReference: text('request_reference').notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    requestedByUserId: integer('requested_by_user_id')
+      .references(() => users.id, { onDelete: 'restrict' })
+      .notNull(),
+    requestType: text('request_type').notNull(),
+    status: text('status').notNull().default('DRAFT'),
+
+    organizationName: text('organization_name').notNull(),
+    organizationEmail: text('organization_email').notNull(),
+    organizationUid: text('organization_uid').notNull(),
+    organizationPhone: text('organization_phone'),
+
+    currentSubscriptionId: integer('current_subscription_id').references(
+      () => organizationSubscriptions.id,
+      { onDelete: 'set null' },
+    ),
+    currentPlanName: text('current_plan_name'),
+    currentTierCode: text('current_tier_code'),
+    currentDurationMonths: integer('current_duration_months'),
+    currentMaxUsers: integer('current_max_users'),
+    currentStartsAt: timestamp('current_starts_at'),
+    currentExpiresAt: timestamp('current_expires_at'),
+
+    requestedTierCode: text('requested_tier_code').notNull(),
+    requestedDurationMonths: integer('requested_duration_months').notNull(),
+    requestedPlanId: integer('requested_plan_id').references(
+      () => subscriptionPlans.id,
+      { onDelete: 'set null' },
+    ),
+    requestedPlanName: text('requested_plan_name').notNull(),
+    requestedMaxUsers: integer('requested_max_users').notNull(),
+    configuredPriceCents: integer('configured_price_cents'),
+    configuredCurrency: text('configured_currency'),
+
+    amountPaidCents: integer('amount_paid_cents').notNull(),
+    currency: text('currency').notNull().default('NGN'),
+    bankTransactionReference: text('bank_transaction_reference').notNull(),
+    paymentDate: timestamp('payment_date').notNull(),
+    receiptFileId: integer('receipt_file_id').references(() => storedFiles.id, {
+      onDelete: 'set null',
+    }),
+    receiptFileName: text('receipt_file_name'),
+    receiptMimeType: text('receipt_mime_type'),
+    receiptSizeBytes: integer('receipt_size_bytes'),
+    receiptSha256: text('receipt_sha256'),
+
+    termsAccepted: boolean('terms_accepted').notNull().default(false),
+    accuracyDeclared: boolean('accuracy_declared').notNull().default(false),
+    notes: text('notes'),
+    submittedAt: timestamp('submitted_at'),
+
+    paymentVerificationStatus: text('payment_verification_status')
+      .notNull()
+      .default('PENDING'),
+    paymentVerifiedByUserId: integer('payment_verified_by_user_id').references(
+      () => users.id,
+      { onDelete: 'set null' },
+    ),
+    paymentVerifiedAt: timestamp('payment_verified_at'),
+    paymentVerificationNotes: text('payment_verification_notes'),
+
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null' },
+    ),
+    reviewedAt: timestamp('reviewed_at'),
+    rejectionReason: text('rejection_reason'),
+    approvedSubscriptionId: integer('approved_subscription_id').references(
+      () => organizationSubscriptions.id,
+      { onDelete: 'set null' },
+    ),
+    approvedAt: timestamp('approved_at'),
+    completedAt: timestamp('completed_at'),
+
+    paymentAccountId: integer('payment_account_id').references(
+      () => subscriptionPaymentAccounts.id,
+      { onDelete: 'set null' },
+    ),
+    paymentAccountSnapshot: jsonb('payment_account_snapshot').$type<{
+      bankName: string;
+      accountName: string;
+      accountNumber: string;
+      accountType: string;
+      paymentInstructions: string;
+      altBankName?: string | null;
+      altAccountName?: string | null;
+      altAccountNumber?: string | null;
+      altAccountType?: string | null;
+      altPaymentInstructions?: string | null;
+      capturedAt: string;
+    }>(),
+    paymentReference: text('payment_reference'),
+
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('subscription_requests_reference_idx').on(
+      table.requestReference,
+    ),
+    index('subscription_requests_org_idx').on(table.organizationId),
+    index('subscription_requests_status_idx').on(table.status),
+    index('subscription_requests_type_idx').on(table.requestType),
+    index('subscription_requests_submitted_idx').on(table.submittedAt),
+  ],
+);
+
+export const subscriptionPaymentAccounts = pgTable(
+  'subscription_payment_accounts',
+  {
+    id: serial('id').primaryKey(),
+    isPrimary: boolean('is_primary').notNull().default(true),
+    bankName: text('bank_name').notNull(),
+    accountName: text('account_name').notNull(),
+    accountNumber: text('account_number').notNull(),
+    accountType: text('account_type').notNull(),
+    paymentInstructions: text('payment_instructions').notNull(),
+    altBankName: text('alt_bank_name'),
+    altAccountName: text('alt_account_name'),
+    altAccountNumber: text('alt_account_number'),
+    altAccountType: text('alt_account_type'),
+    altPaymentInstructions: text('alt_payment_instructions'),
+    status: text('status').notNull().default('ACTIVE'), // ACTIVE | INACTIVE
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('sub_payment_accounts_status_idx').on(table.status),
+    index('sub_payment_accounts_updated_idx').on(table.updatedAt),
+  ],
+);
+
 

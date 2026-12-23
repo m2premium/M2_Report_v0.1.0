@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Send,
   Square,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import {
   LoadingState,
   SuccessBanner,
 } from '../components/StateViews.tsx';
+import { InteractiveSheetValidator } from '../components/validation/InteractiveSheetValidator.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
 
 type RecordTabFilter =
@@ -138,6 +140,10 @@ export default function ValidationView() {
   );
   const [exporting, setExporting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDeleteJobId, setConfirmDeleteJobId] = useState<string | null>(
+    null,
+  );
+  const [deletingJob, setDeletingJob] = useState(false);
 
   const isJobRunning = Boolean(
     activeJob &&
@@ -578,6 +584,41 @@ export default function ValidationView() {
     }
   };
 
+  const handleDeleteJob = async (jobId: string) => {
+    setError(null);
+    setNotice(null);
+    setDeletingJob(true);
+    try {
+      const res = await apiClient.delete<{
+        deletedJobId: string;
+        jobCode: string;
+        fileName: string;
+      }>(`/validation/jobs/${jobId}`);
+      setConfirmDeleteJobId(null);
+      setJobs((prev) => {
+        const remaining = prev.filter((j) => j.id !== jobId);
+        if (selectedJobId === jobId) {
+          setSelectedJobId(remaining[0]?.id ?? null);
+          setActiveJob(null);
+          setRecords(null);
+          setInspection(null);
+        }
+        return remaining;
+      });
+      setNotice(
+        `Deleted uploaded file "${res.data.fileName}" (${res.data.jobCode}).`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to delete uploaded validation file.',
+      );
+    } finally {
+      setDeletingJob(false);
+    }
+  };
+
   const handleSubmitForApproval = async () => {
     if (!activeJob) return;
     setError(null);
@@ -648,8 +689,8 @@ export default function ValidationView() {
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">M2 Validation</h1>
           <p className="mt-1 text-xs sm:text-sm text-blue-100">
-            Upload Excel workbooks, verify account records, fix errors, and
-            submit approved reports.
+            Open uploaded files in any format, edit/add/delete rows, delete
+            unwanted uploads, and highlight account &amp; bank errors in red.
           </p>
         </div>
 
@@ -684,6 +725,11 @@ export default function ValidationView() {
 
       {error ? <ErrorState title="Validation notice" message={error} /> : null}
       {notice ? <SuccessBanner message={notice} /> : null}
+
+      <InteractiveSheetValidator
+        apiClient={apiClient}
+        onSendXlsxToServerJob={(file) => void handleUploadExcel(file)}
+      />
 
       {/* Job Selector Strip */}
       {jobs.length > 0 ? (
@@ -727,6 +773,41 @@ export default function ValidationView() {
                 <span className="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 text-slate-800">
                   Submission: {statusText(activeJob.linkedSubmissionStatus)}
                 </span>
+              ) : null}
+
+              {!isLockedBySubmission ? (
+                confirmDeleteJobId === activeJob.id ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1">
+                    <span className="text-rose-800 font-semibold">
+                      Delete this file?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={deletingJob}
+                      onClick={() => void handleDeleteJob(activeJob.id)}
+                      className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-semibold disabled:opacity-50"
+                    >
+                      {deletingJob ? 'Deleting...' : 'Yes, Delete'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingJob}
+                      onClick={() => setConfirmDeleteJobId(null)}
+                      className="px-2 py-0.5 rounded border border-slate-300 bg-white text-slate-700"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteJobId(activeJob.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Delete File</span>
+                  </button>
+                )
               ) : null}
             </div>
           ) : null}

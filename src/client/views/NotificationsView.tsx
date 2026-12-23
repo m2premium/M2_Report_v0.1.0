@@ -260,14 +260,16 @@ export default function NotificationsView({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            data-role-plain="true"
-            onClick={() => onNavigate('sync_jobs')}
-            className="min-h-[40px] px-4 py-2 text-xs font-semibold text-amber-950 bg-amber-200/80 hover:bg-amber-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Open Synchronization
-          </button>
+          {effectiveRole === 'super_admin' ? (
+            <button
+              type="button"
+              data-role-plain="true"
+              onClick={() => onNavigate('sync_jobs')}
+              className="min-h-[40px] px-4 py-2 text-xs font-semibold text-amber-950 bg-amber-200/80 hover:bg-amber-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open Synchronization
+            </button>
+          ) : null}
         </section>
       ) : null}
 
@@ -320,6 +322,11 @@ export default function NotificationsView({
                     <span className="text-sm font-semibold text-slate-900">
                       {item.title}
                     </span>
+                    {item.category ? (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold uppercase tracking-wide text-slate-700">
+                        {item.category.replace(/_/g, ' ')}
+                      </span>
+                    ) : null}
                     {!item.isRead ? (
                       <span className="text-[11px] font-semibold text-blue-700">
                         · Unread
@@ -333,20 +340,31 @@ export default function NotificationsView({
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {item.submissionId ? (
+                  {item.targetView || item.submissionId ? (
                     <button
                       type="button"
                       data-role-plain="true"
-                      onClick={() =>
+                      onClick={() => {
+                        const target = item.targetView as NavViewId | null;
+                        if (target) {
+                          onNavigate(target);
+                          return;
+                        }
                         onNavigate(
                           effectiveRole === 'org_admin'
                             ? 'queue'
                             : 'my_submissions',
-                        )
-                      }
+                        );
+                      }}
                       className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap cursor-pointer"
                     >
-                      Open Submissions
+                      {item.targetView === 'users'
+                        ? 'Open Staff & Registrations'
+                        : item.targetView === 'attendance_gps'
+                          ? 'Open Attendance & GPS'
+                          : item.targetView === 'org_profile'
+                            ? 'Open Org Settings'
+                            : 'Open Submissions'}
                     </button>
                   ) : null}
                   {!item.isRead ? (

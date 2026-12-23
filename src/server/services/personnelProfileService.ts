@@ -23,6 +23,10 @@ import {
 } from '../errors/AppError.ts';
 import { auditLogger } from './platformServices.ts';
 import {
+  PERMITTED_FILE_FORMATS,
+  verifyMagicBytesMatchesFormat,
+} from './fileSecurity.ts';
+import {
   decryptAccountNumber,
   encryptAccountNumber,
 } from './validationSecurity.ts';
@@ -114,6 +118,15 @@ export function validateAvatarDataUrl(raw?: string | null): string | null {
   if (lowerPayload.includes('<svg') || lowerPayload.includes('<script')) {
     throw new ValidationError('Invalid image payload rejected for security reasons.');
   }
+  const declaredSubtype = match[1].toLowerCase();
+  const formatRule =
+    PERMITTED_FILE_FORMATS[declaredSubtype === 'jpg' ? 'jpg' : declaredSubtype];
+  if (!formatRule) {
+    throw new ValidationError(
+      'Profile photo must be a valid PNG, JPEG, or WebP image.',
+    );
+  }
+  verifyMagicBytesMatchesFormat(decoded, formatRule);
   return trimmed;
 }
 

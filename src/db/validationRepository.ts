@@ -1631,3 +1631,53 @@ export async function setValidationJobLinkedSubmission(
       ),
     );
 }
+
+export async function deleteValidationJobById(
+  organizationId: number,
+  jobId: number,
+): Promise<{
+  jobId: number;
+  jobCode: string;
+  fileName: string;
+  storedFileId: number;
+  remainingJobsForFile: number;
+} | null> {
+  return db.transaction(async (tx) => {
+    const [deleted] = await tx
+      .delete(validationJobs)
+      .where(
+        and(
+          eq(validationJobs.id, jobId),
+          eq(validationJobs.organizationId, organizationId),
+        ),
+      )
+      .returning({
+        id: validationJobs.id,
+        jobCode: validationJobs.jobCode,
+        fileName: validationJobs.fileName,
+        storedFileId: validationJobs.storedFileId,
+      });
+
+    if (!deleted) {
+      return null;
+    }
+
+    const [{ remaining }] = await tx
+      .select({ remaining: count() })
+      .from(validationJobs)
+      .where(
+        and(
+          eq(validationJobs.organizationId, organizationId),
+          eq(validationJobs.storedFileId, deleted.storedFileId),
+        ),
+      );
+
+    return {
+      jobId: deleted.id,
+      jobCode: deleted.jobCode,
+      fileName: deleted.fileName,
+      storedFileId: deleted.storedFileId,
+      remainingJobsForFile: Number(remaining ?? 0),
+    };
+  });
+}

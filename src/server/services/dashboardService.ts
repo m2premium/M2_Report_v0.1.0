@@ -1,7 +1,9 @@
-import { and, desc, eq, gte, inArray, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, or } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { buildActorScopeKey } from '../../db/reportingRepository.ts';
 import {
+  attendanceExceptions,
+  attendanceSessions,
   auditEvents,
   collectFormAssignments,
   collectForms,
@@ -13,11 +15,15 @@ import {
   organizations,
   organizationSubscriptions,
   savedAnalyses,
+  staffRegistrationLinks,
   submissions,
   subscriptionApprovals,
+  userRegistrationRequests,
   users,
   validationJobs,
 } from '../../db/schema.ts';
+import { getActiveSubscriptionForEnforcement } from '../../db/subscriptionRepository.ts';
+import { evaluateOrganizationOnboardingState } from './onboardingSubscriptionService.ts';
 import { evaluateMemberModulePermission } from '../../db/userManagementRepository.ts';
 import type { AnalysisChartProjection } from '../../shared/types/analysis.ts';
 import type {
@@ -672,6 +678,76 @@ export async function getOrgAdminDashboardData(input: {
   const activeMembers = members.filter(
     (m) => m.membershipStatus === 'active' && m.accountStatus === 'active',
   );
+  const suspendedMembersCount = members.filter(
+    (m) =>
+      m.membershipStatus === 'suspended' ||
+      m.membershipStatus === 'deactivated' ||
+      m.accountStatus === 'suspended',
+  ).length;
+
+  const nowTs = new Date();
+  const todayIso = nowTs.toISOString().slice(0, 10);
+
+  const [pendingRegRows, activeLinkRows, todayAttendanceRows, attendanceExceptionRows] =
+    await Promise.all([
+      db
+        .select({ id: userRegistrationRequests.id })
+        .from(userRegistrationRequests)
+        .where(
+          and(
+            eq(userRegistrationRequests.organizationId, input.organizationId),
+            eq(userRegistrationRequests.status, 'PENDING'),
+          ),
+        ),
+      db
+        .select({ id: staffRegistrationLinks.id })
+        .from(staffRegistrationLinks)
+        .where(
+          and(
+            eq(staffRegistrationLinks.organizationId, input.organizationId),
+            eq(staffRegistrationLinks.status, 'ACTIVE'),
+            or(
+              isNull(staffRegistrationLinks.expiresAt),
+              gt(staffRegistrationLinks.expiresAt, nowTs),
+            ),
+            or(
+              isNull(staffRegistrationLinks.maxRegistrations),
+              lt(
+                staffRegistrationLinks.registrationsCount,
+                staffRegistrationLinks.maxRegistrations,
+              ),
+            ),
+          ),
+        ),
+      db
+        .select({
+          id: attendanceSessions.id,
+          userId: attendanceSessions.userId,
+          status: attendanceSessions.status,
+        })
+        .from(attendanceSessions)
+        .where(
+          and(
+            eq(attendanceSessions.organizationId, input.organizationId),
+            eq(attendanceSessions.workDate, todayIso),
+          ),
+        ),
+      db
+        .select({ id: attendanceExceptions.id })
+        .from(attendanceExceptions)
+        .where(
+          and(
+            eq(attendanceExceptions.organizationId, input.organizationId),
+            gte(attendanceExceptions.createdAt, fromDate),
+            lte(attendanceExceptions.createdAt, toDate),
+          ),
+        ),
+    ]);
+
+  const presentUserIds = new Set(todayAttendanceRows.map((a) => a.userId));
+  const workingNowCount = todayAttendanceRows.filter(
+    (a) => a.status === 'CLOCKED_IN',
+  ).length;
 
   // Validation jobs
   const valJobs = moduleMatchesFilter(filterModule, 'm2-validation')
@@ -853,9 +929,15 @@ export async function getOrgAdminDashboardData(input: {
   const shortcuts: DashboardShortcut[] = [
     {
       id: 'users',
-      label: 'Manage Users',
-      description: 'Add members, manage seats, and adjust permissions',
+      label: 'Staff Management',
+      description: 'Manage staff, registration links, and pending approvals',
       targetView: 'users',
+    },
+    {
+      id: 'attendance_gps',
+      label: 'Attendance Management',
+      description: 'Monitor live staff clock-ins, GPS verification, and shifts',
+      targetView: 'attendance_gps',
     },
     {
       id: 'queue',
@@ -883,17 +965,34 @@ export async function getOrgAdminDashboardData(input: {
     },
     {
       id: 'reports',
-      label: 'Unified Reports',
+      label: 'Reports & Analytics',
       description: 'Generate & export cross-module reports',
       targetView: 'reports',
     },
     {
-      id: 'exports',
-      label: 'Exports',
-      description: 'Download generated Excel, CSV, and PDF files',
-      targetView: 'exports',
+      id: 'org_profile',
+      label: 'Organization Settings',
+      description: 'Manage contact profile, Work LGA view, and defaults',
+      targetView: 'org_profile',
+    },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      description: 'View registration, email, and attendance alerts',
+      targetView: 'notifications',
+    },
+    {
+      id: 'audit',
+      label: 'Audit Activity',
+      description: 'Review organization operational audit logs',
+      targetView: 'audit',
     },
   ];
+
+  const [subEnforcement, onboardingSubscription] = await Promise.all([
+    getActiveSubscriptionForEnforcement(input.organizationId),
+    evaluateOrganizationOnboardingState(input.organizationId).catch(() => undefined),
+  ]);
 
   const payload: OrgAdminDashboardData = {
     role: 'org_admin',
@@ -908,6 +1007,25 @@ export async function getOrgAdminDashboardData(input: {
       organizationType: org.organizationType,
       subscriptionTier: org.subscriptionTier,
       subscriptionStatus: org.subscriptionStatus,
+      subscriptionSummary: {
+        isActive: subEnforcement.active,
+        isRestricted: !subEnforcement.active,
+        status: subEnforcement.status,
+        displayStatus:
+          subEnforcement.subscription?.displayStatus ?? subEnforcement.status,
+        effectiveAccessStatus: subEnforcement.effectiveAccessStatus,
+        planName: subEnforcement.subscription?.planName ?? null,
+        tierCode: subEnforcement.subscription?.tierCode ?? null,
+        durationLabel: subEnforcement.subscription?.durationLabel ?? null,
+        expiresAt: subEnforcement.subscription?.expiresAt ?? null,
+        paidExpiresAt: subEnforcement.subscription?.paidExpiresAt ?? null,
+        gracePeriodDays: subEnforcement.subscription?.gracePeriodDays ?? 25,
+        graceExpiresAt: subEnforcement.subscription?.graceExpiresAt ?? null,
+        inGracePeriod: subEnforcement.inGracePeriod,
+        graceDaysRemaining: subEnforcement.graceDaysRemaining,
+        approvedMaxUsers: subEnforcement.subscription?.maxUsers ?? null,
+      },
+      onboardingSubscription,
     },
     dateRange,
     appliedFilters: {
@@ -916,6 +1034,12 @@ export async function getOrgAdminDashboardData(input: {
     kpis: {
       totalUsers: members.length,
       activeUsers: activeMembers.length,
+      suspendedUsers: suspendedMembersCount,
+      pendingRegistrationRequests: pendingRegRows.length,
+      activeRegistrationLinks: activeLinkRows.length,
+      attendancePresentToday: presentUserIds.size,
+      attendanceCurrentlyWorking: workingNowCount,
+      attendanceExceptionsCount: attendanceExceptionRows.length,
       totalValidationTasks: valJobs.length,
       totalValidationReports: subRows.filter(
         (s) => s.sourceModuleId === 'm2-validation',

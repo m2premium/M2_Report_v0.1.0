@@ -5,9 +5,15 @@
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+html,
+body {
+  overscroll-behavior-y: none;
+  background-color: var(--m2-bg-app, #f6f9fe);
+}
+
 /* =========================================================================
    M2 SKIN AUTHORITATIVE CSS VARIABLES (Default: Arctic White)
-   Overridden dynamically on :root by M2GlobalThemeProvider for all 6 presets.
+   Overridden dynamically on :root by M2GlobalThemeProvider for all 10 presets.
    ========================================================================= */
 :root {
   --m2-mode: light;
@@ -129,16 +135,29 @@
 }
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
     background-color: var(--m2-bg-app);
     color: var(--m2-text-primary);
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
 
   body {
     background-color: var(--m2-bg-app);
     color: var(--m2-text-primary);
+    overflow-x: clip;
+    min-height: 100dvh;
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
     transition: background-color 180ms ease, color 180ms ease;
   }
 
@@ -155,9 +174,24 @@
   input[type="submit"],
   input[type="reset"],
   .m2-btn-gradient {
-    border-radius: 0.5rem;
+    border-radius: 0.625rem;
     font-weight: 600;
     letter-spacing: 0.005em;
+  }
+
+  @media (max-width: 639px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([data-skin-preview-elem="true"]),
+    select:not([data-skin-preview-elem="true"]),
+    textarea:not([data-skin-preview-elem="true"]) {
+      font-size: 16px;
+    }
+  }
+
+  [role="dialog"] > .bg-white:not([data-skin-preview-card="true"]),
+  [role="dialog"] > .m2-blue-card:not([data-skin-preview-card="true"]) {
+    max-width: calc(100vw - 1.5rem);
+    max-height: min(92dvh, 92vh);
+    overflow-y: auto;
   }
 
   .tabular-nums {
@@ -220,6 +254,70 @@
 }
 
 /* =========================================================================
+   GLOBAL LUMINOUS BACKDROP & DESCRIPTION LANDING UTILITIES
+   Driven dynamically by active M2 Skin tokens across light & dark skins.
+   ========================================================================= */
+.m2-app-canvas {
+  background-color: var(--m2-bg-app);
+  background-image:
+    radial-gradient(ellipse 85% 42% at 50% -6%, var(--m2-accent-soft), transparent 72%),
+    radial-gradient(ellipse 70% 34% at 88% 102%, var(--m2-accent-soft), transparent 74%);
+  color: var(--m2-text-primary);
+}
+
+.m2-landing-backdrop {
+  background-color: var(--m2-bg-app);
+  background-image:
+    radial-gradient(ellipse 92% 40% at 50% 0%, var(--m2-accent-glow), transparent 68%),
+    radial-gradient(ellipse 105% 44% at 50% 32%, var(--m2-accent-soft), transparent 70%),
+    radial-gradient(ellipse 95% 38% at 50% 100%, var(--m2-accent-glow), transparent 70%);
+  color: var(--m2-text-primary);
+}
+
+.m2-landing-frame {
+  background-color: var(--m2-bg-surface);
+  background-image: var(--m2-grad-surface);
+  border: 1.5px solid var(--m2-border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    var(--m2-shadow-header);
+  backdrop-filter: blur(14px);
+}
+
+.m2-landing-card {
+  background-color: var(--m2-bg-surface);
+  background-image: linear-gradient(
+    98deg,
+    var(--m2-bg-elevated) 0%,
+    var(--m2-bg-surface) 58%,
+    var(--m2-bg-elevated) 100%
+  );
+  border: 1.5px solid var(--m2-border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    var(--m2-shadow-card);
+  backdrop-filter: blur(12px);
+}
+
+.m2-landing-card:hover {
+  border-color: var(--m2-border-focus);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.30),
+    0 0 24px -6px var(--m2-accent-glow),
+    var(--m2-shadow-card);
+}
+
+.m2-landing-icon-tile {
+  background-color: var(--m2-accent);
+  background-image: var(--m2-grad-primary);
+  color: var(--m2-btn-text);
+  border: 1.5px solid var(--m2-border-strong);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.35),
+    var(--m2-shadow-btn);
+}
+
+/* =========================================================================
    GLOBAL BUTTON SYSTEM — Driven by M2 Skin Global Tokens
    ========================================================================= */
 button:not([data-card-surface="true"]):not([data-skin-preview-elem="true"]),
@@ -234,7 +332,9 @@ input[type="reset"],
   text-shadow: var(--m2-btn-text-shadow);
   -webkit-font-smoothing: antialiased;
   border: 1.5px solid var(--m2-blue-border);
-  box-shadow: var(--m2-shadow-btn);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    var(--m2-shadow-btn);
   transition:
     background-image 150ms ease,
     background-color 150ms ease,
@@ -263,7 +363,9 @@ input[type="reset"]:hover:not(:disabled),
   background-image: var(--m2-grad-hover);
   border-color: var(--m2-border-strong);
   color: var(--m2-btn-text);
-  box-shadow: var(--m2-shadow-btn-hover);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.30),
+    var(--m2-shadow-btn-hover);
 }
 
 button:not([data-card-surface="true"]):not([data-skin-preview-elem="true"]):active:not(:disabled),
@@ -301,28 +403,53 @@ input[type="reset"]:disabled {
   filter: saturate(0.78);
 }
 
+/* Unselected tab buttons step back cleanly so the active tab stands out sharply */
+button[role="tab"][aria-selected="false"]:not([data-skin-preview-elem="true"]),
+[data-m2-mode] button[role="tab"][aria-selected="false"]:not([data-skin-preview-elem="true"]) {
+  background-image: none;
+  background-color: var(--m2-bg-elevated);
+  color: var(--m2-text-secondary);
+  text-shadow: none;
+  border: 1.5px solid var(--m2-border-subtle);
+  box-shadow: none;
+  opacity: 0.88;
+}
+
+button[role="tab"][aria-selected="false"]:not([data-skin-preview-elem="true"]):hover:not(:disabled),
+[data-m2-mode] button[role="tab"][aria-selected="false"]:not([data-skin-preview-elem="true"]):hover:not(:disabled) {
+  background-image: none;
+  background-color: var(--m2-bg-hover);
+  color: var(--m2-text-primary);
+  border-color: var(--m2-border-strong);
+  box-shadow: none;
+  opacity: 1;
+}
+
 /* Active navigation item, selected tab, or pressed toggle */
 button[aria-selected="true"]:not([data-skin-preview-elem="true"]),
 button[aria-pressed="true"]:not([data-skin-preview-elem="true"]),
 button[data-role-nav-active="true"]:not([data-skin-preview-elem="true"]) {
   background-image: var(--m2-grad-selected);
   color: var(--m2-btn-text);
-  font-weight: 600;
-  border: 2px solid var(--m2-accent);
+  font-weight: 700;
+  border: 2px solid var(--m2-border-strong);
   box-shadow:
-    0 0 0 2px var(--m2-focus-ring),
-    var(--m2-shadow-btn-hover);
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 0 0 3px var(--m2-focus-ring),
+    0 8px 22px -4px var(--m2-accent-glow);
+  opacity: 1;
 }
 
 button[aria-selected="true"]:not([data-skin-preview-elem="true"]):hover:not(:disabled),
 button[aria-pressed="true"]:not([data-skin-preview-elem="true"]):hover:not(:disabled),
 button[data-role-nav-active="true"]:not([data-skin-preview-elem="true"]):hover:not(:disabled) {
   background-image: var(--m2-grad-active);
-  border-color: var(--m2-accent-hover);
+  border-color: var(--m2-border-focus);
   color: var(--m2-btn-text);
   box-shadow:
-    0 0 0 2px var(--m2-focus-ring),
-    var(--m2-shadow-btn-hover);
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 0 0 3px var(--m2-focus-ring),
+    0 10px 26px -4px var(--m2-accent-glow);
 }
 
 /* =========================================================================
@@ -337,7 +464,9 @@ div.bg-blue-700.rounded-2xl {
   background-image: var(--m2-grad-surface);
   color: var(--m2-navy-text);
   border-color: var(--m2-border-strong);
-  box-shadow: var(--m2-shadow-header);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    var(--m2-shadow-header);
 }
 
 :is(.m2-gradient-header, [data-role-header], header.bg-blue-700, section.bg-blue-700.rounded-2xl, div.bg-blue-700.rounded-2xl)
@@ -361,6 +490,115 @@ div.bg-blue-700.rounded-2xl {
 [data-badge="true"] *:not([data-skin-preview-elem="true"]) {
   color: inherit !important;
 }
+
+/* =========================================================================
+   PROTECTED PERMANENT ROLE HEADER LAYER (M2R-SKIN-ROLE-COLORS-022)
+   Takes precedence over Global Skin tokens for the role header ONLY.
+   Never overrides Grace Period, Expired, Restricted, Success, Error, or Warning indicators.
+   ========================================================================= */
+[data-role-header="super_admin"],
+[data-role-theme="super_admin"] [data-role-header] {
+  --m2-role-header-bg: #FACC15;
+  --m2-role-header-text: #111827;
+  --m2-role-header-icon: #111827;
+  --m2-role-header-border: #CA8A04;
+  --m2-role-header-badge-bg: rgba(17, 24, 39, 0.12);
+  --m2-role-header-badge-border: rgba(17, 24, 39, 0.30);
+  --m2-role-header-btn-bg: rgba(17, 24, 39, 0.08);
+  --m2-role-header-btn-border: rgba(17, 24, 39, 0.26);
+  --m2-role-header-btn-hover-bg: rgba(17, 24, 39, 0.16);
+  --m2-role-header-btn-hover-border: rgba(17, 24, 39, 0.44);
+  --m2-role-header-count-bg: #111827;
+  --m2-role-header-count-border: #111827;
+  --m2-role-header-count-text: #FFFFFF;
+}
+
+[data-role-header="org_admin"],
+[data-role-theme="org_admin"] [data-role-header] {
+  --m2-role-header-bg: #0B2E59;
+  --m2-role-header-text: #FFFFFF;
+  --m2-role-header-icon: #FFFFFF;
+  --m2-role-header-border: #071F3D;
+  --m2-role-header-badge-bg: rgba(255, 255, 255, 0.16);
+  --m2-role-header-badge-border: rgba(255, 255, 255, 0.35);
+}
+
+[data-role-header="org_user"],
+[data-role-theme="org_user"] [data-role-header] {
+  --m2-role-header-bg: #14532D;
+  --m2-role-header-text: #FFFFFF;
+  --m2-role-header-icon: #FFFFFF;
+  --m2-role-header-border: #0D3B20;
+  --m2-role-header-badge-bg: rgba(255, 255, 255, 0.16);
+  --m2-role-header-badge-border: rgba(255, 255, 255, 0.35);
+}
+
+[data-role-header],
+[data-m2-mode="dark"] [data-role-header],
+[data-m2-mode="light"] [data-role-header] {
+  background-image: none !important;
+  background-color: var(--m2-role-header-bg) !important;
+  color: var(--m2-role-header-text, #FFFFFF) !important;
+  border-color: var(--m2-role-header-border) !important;
+  box-shadow: 0 4px 14px -4px rgba(15, 23, 42, 0.28) !important;
+}
+
+[data-role-header]
+  :is(h1, h2, h3, h4, p, div, span, strong, a, svg):not([role="region"]):not([role="region"] *):not([role="menu"]):not([role="menu"] *):not([data-badge="true"]):not([data-badge="true"] *):not([data-m2-status]):not([data-m2-status] *) {
+  color: var(--m2-role-header-text, #FFFFFF) !important;
+}
+
+[data-role-header]
+  svg:not([role="region"] *):not([role="menu"] *):not([data-m2-status] *) {
+  color: var(--m2-role-header-icon, #FFFFFF) !important;
+}
+
+[data-role-header]
+  :is(button, [role="button"]):not([role="region"] *):not([role="menu"] *):not([data-m2-status]):not([data-m2-status] *) {
+  background-image: none !important;
+  background-color: var(--m2-role-header-btn-bg, rgba(255, 255, 255, 0.14)) !important;
+  border: 1px solid var(--m2-role-header-btn-border, rgba(255, 255, 255, 0.32)) !important;
+  color: var(--m2-role-header-text, #FFFFFF) !important;
+  text-shadow: none !important;
+  box-shadow: none !important;
+}
+
+[data-role-header]
+  :is(button, [role="button"]):not([role="region"] *):not([role="menu"] *):not([data-m2-status]):not([data-m2-status] *):hover:not(:disabled) {
+  background-color: var(--m2-role-header-btn-hover-bg, rgba(255, 255, 255, 0.24)) !important;
+  border-color: var(--m2-role-header-btn-hover-border, rgba(255, 255, 255, 0.50)) !important;
+  color: var(--m2-role-header-text, #FFFFFF) !important;
+}
+
+[data-role-header]
+  :is(button, [role="button"]):not([role="region"] *):not([role="menu"] *):not([data-m2-status]):not([data-m2-status] *):focus-visible {
+  outline: 2px solid var(--m2-role-header-text, #FFFFFF) !important;
+  outline-offset: 2px;
+}
+
+[data-role-header] [data-role-header-pill="true"] {
+  background-color: var(--m2-role-header-badge-bg, rgba(255, 255, 255, 0.16)) !important;
+  border: 1px solid var(--m2-role-header-badge-border, rgba(255, 255, 255, 0.35)) !important;
+  color: var(--m2-role-header-text, #FFFFFF) !important;
+}
+
+[data-role-header="super_admin"] [data-badge="true"]:not([role="region"] *):not([role="menu"] *),
+[data-role-theme="super_admin"] [data-role-header] [data-badge="true"]:not([role="region"] *):not([role="menu"] *) {
+  background-color: var(--m2-role-header-count-bg, #111827) !important;
+  border-color: var(--m2-role-header-count-border, #111827) !important;
+  color: var(--m2-role-header-count-text, #FFFFFF) !important;
+}
+
+[data-role-header] [data-m2-status="restricted"] {
+  background-color: #FEF2F2 !important;
+  border-color: #FCA5A5 !important;
+  color: #991B1B !important;
+}
+
+[data-role-header] [data-m2-status="restricted"] * {
+  color: #991B1B !important;
+}
+
 
 .m2-gradient-sidebar,
 [data-role-sidebar] {
@@ -398,7 +636,9 @@ div.bg-blue-700.rounded-2xl {
 .bg-white.border.rounded-xl:not([data-card-surface="true"]):not([data-skin-preview-elem="true"]):not(.border-red-200):not(.border-amber-200):not(.border-emerald-200):not(.border-rose-200),
 .bg-white.border.rounded-2xl:not([data-card-surface="true"]):not([data-skin-preview-elem="true"]):not(.border-red-200):not(.border-amber-200):not(.border-emerald-200):not(.border-rose-200) {
   border-color: var(--m2-border-subtle);
-  box-shadow: var(--m2-shadow-card);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    var(--m2-shadow-card);
 }
 
 .m2-blue-subpanel {

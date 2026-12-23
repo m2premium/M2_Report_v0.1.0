@@ -8,9 +8,11 @@ import {
   ilike,
   inArray,
   isNull,
+  lt,
   lte,
   ne,
   or,
+  sql,
   type SQL,
 } from 'drizzle-orm';
 import { db } from './index.ts';
@@ -22,17 +24,21 @@ import {
   organizationMemberships,
   organizations,
   roleDefinitions,
+  staffRegistrationLinks,
   userCredentials,
   userInvitations,
+  userRegistrationRequests,
   userRoleAssignments,
   users,
 } from './schema.ts';
 import { getActiveSubscriptionForEnforcement } from './subscriptionRepository.ts';
 import {
+  LOCKED_SUPER_ADMIN_EMAIL,
   generateOpaqueToken,
   generateTemporaryPassword,
   hashPassword,
   hashToken,
+  isLockedSuperAdminEmail,
   validatePasswordStrength,
   verifyPassword,
 } from '../server/auth/password.ts';
@@ -43,7 +49,10 @@ import {
   dispatchRegistrationEmailNotification,
   recordRegistrationLifecycleNotification,
 } from '../server/services/registrationNotificationService.ts';
-import { allocateNextMemberUidTx } from '../server/services/uidService.ts';
+import {
+  allocateNextMemberUidTx,
+  isUidTakenTx,
+} from '../server/services/uidService.ts';
 import type { PaginatedResult } from '../shared/types/common.ts';
 import {
   ALL_GRANULAR_PERMISSIONS,
@@ -229,7 +238,7 @@ function normalizeLoginId(value?: string | null): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function isPermissionAllowedBySubscription(
+export function isPermissionAllowedBySubscription(
   code: GranularPermissionCode,
   features?: SubscriptionPlanFeatures | null,
 ): boolean {
@@ -372,6 +381,8 @@ export async function getOrganizationSeatPolicy(
 
   const subCheck = await getActiveSubscriptionForEnforcement(organizationId, now);
 
+  // M2R-SUBSCRIPTION-TERMS-018: Subscription user limits count Organization Users ONLY.
+  // The Team Admin (org_admin) account MUST NOT count toward the subscription limit.
   const [activeMembersRow] = await db
     .select({ total: count() })
     .from(organizationMemberships)
@@ -379,6 +390,7 @@ export async function getOrganizationSeatPolicy(
       and(
         eq(organizationMemberships.organizationId, organizationId),
         eq(organizationMemberships.status, 'active'),
+        eq(organizationMemberships.role, 'org_user'),
       ),
     );
 
@@ -441,7 +453,7 @@ export async function getOrganizationSeatPolicy(
   };
 }
 
-function assertSeatPolicyAllowsAddition(policy: OrganizationSeatPolicy): void {
+export function assertSeatPolicyAllowsAddition(policy: OrganizationSeatPolicy): void {
   if (!policy.hasActiveSubscription) {
     throw new UserDomainError(
       'SUBSCRIPTION_INACTIVE',
@@ -460,20 +472,63 @@ export async function getOrgUsersDashboardSummary(
   organizationId: number,
   now: Date = new Date(),
 ): Promise<OrgUsersDashboardSummary> {
-  const [seatPolicy, subCheck] = await Promise.all([
-    getOrganizationSeatPolicy(organizationId, now),
-    getActiveSubscriptionForEnforcement(organizationId, now),
-  ]);
+  const [seatPolicy, subCheck, membershipRows, pendingRegRow, activeLinksRow] =
+    await Promise.all([
+      getOrganizationSeatPolicy(organizationId, now),
+      getActiveSubscriptionForEnforcement(organizationId, now),
+      db
+        .select({ status: organizationMemberships.status })
+        .from(organizationMemberships)
+        .where(eq(organizationMemberships.organizationId, organizationId)),
+      db
+        .select({ total: count() })
+        .from(userRegistrationRequests)
+        .where(
+          and(
+            eq(userRegistrationRequests.organizationId, organizationId),
+            eq(userRegistrationRequests.status, 'PENDING'),
+          ),
+        ),
+      db
+        .select({ total: count() })
+        .from(staffRegistrationLinks)
+        .where(
+          and(
+            eq(staffRegistrationLinks.organizationId, organizationId),
+            eq(staffRegistrationLinks.status, 'ACTIVE'),
+            or(
+              isNull(staffRegistrationLinks.expiresAt),
+              gt(staffRegistrationLinks.expiresAt, now),
+            ),
+            or(
+              isNull(staffRegistrationLinks.maxRegistrations),
+              lt(
+                staffRegistrationLinks.registrationsCount,
+                staffRegistrationLinks.maxRegistrations,
+              ),
+            ),
+          ),
+        ),
+    ]);
 
-  const [totalRow] = await db
-    .select({ total: count() })
-    .from(organizationMemberships)
-    .where(eq(organizationMemberships.organizationId, organizationId));
+  let suspendedUsers = 0;
+  let deactivatedUsers = 0;
+  for (const row of membershipRows) {
+    if (row.status === 'suspended') {
+      suspendedUsers += 1;
+    } else if (row.status === 'deactivated') {
+      deactivatedUsers += 1;
+    }
+  }
 
   return {
-    totalUsers: Number(totalRow?.total ?? 0),
+    totalUsers: membershipRows.length,
     activeUsers: seatPolicy.activeUsers,
+    suspendedUsers,
+    deactivatedUsers,
     pendingInvites: seatPolicy.pendingInvites,
+    pendingRegistrations: Number(pendingRegRow[0]?.total ?? 0),
+    activeRegistrationLinks: Number(activeLinksRow[0]?.total ?? 0),
     availableSeats: seatPolicy.availableSeats,
     seatPolicy,
     subscriptionFeatures: subCheck.active
@@ -621,6 +676,7 @@ export async function addUserDirectlyToOrganization(input: {
   password?: string | null;
   issueTemporaryPassword?: boolean;
   sendActivationInvite?: boolean;
+  emergencyCredentials?: boolean;
   memberRole: OrganizationMemberRole;
   initialPermissions?: readonly string[];
   actorUserId: number;
@@ -644,8 +700,36 @@ export async function addUserDirectlyToOrganization(input: {
 
   const env = getServerEnv();
   const normalizedLoginId = normalizeLoginId(input.loginId);
+  const isTeamAdminRole = input.memberRole === 'org_admin';
+  const useEmergencyCredentials = Boolean(
+    !isTeamAdminRole && input.emergencyCredentials,
+  );
+
+  if (useEmergencyCredentials) {
+    if (!normalizedLoginId || normalizedLoginId.length < 3) {
+      throw new UserDomainError(
+        'INVALID_OPERATION',
+        'A generated or custom Emergency Unique ID is required.',
+      );
+    }
+    if (!input.password || !input.password.trim()) {
+      throw new UserDomainError(
+        'INVALID_PASSWORD',
+        'A strong emergency password is required for direct registration.',
+      );
+    }
+    if (input.sendActivationInvite) {
+      throw new UserDomainError(
+        'INVALID_OPERATION',
+        'Emergency direct registration cannot use an activation link.',
+      );
+    }
+  }
+
   const useActivationInviteFlow = Boolean(
-    input.sendActivationInvite &&
+    !isTeamAdminRole &&
+      !useEmergencyCredentials &&
+      input.sendActivationInvite &&
       !input.issueTemporaryPassword &&
       (!input.password || !input.password.trim()),
   );
@@ -686,7 +770,9 @@ export async function addUserDirectlyToOrganization(input: {
       );
 
   const isTempCredential = Boolean(
-    !useActivationInviteFlow &&
+    !isTeamAdminRole &&
+      !useEmergencyCredentials &&
+      !useActivationInviteFlow &&
       (input.issueTemporaryPassword || !input.password || !input.password.trim()),
   );
   let passwordHash: string | null = null;
@@ -695,18 +781,25 @@ export async function addUserDirectlyToOrganization(input: {
   let tempPasswordExpiresAt: Date | null = null;
 
   if (!useActivationInviteFlow) {
-    const rawPasswordToHash =
-      input.password && input.password.trim().length > 0
-        ? input.password
-        : generateTemporaryPassword(14);
-    generatedTempPassword = isTempCredential ? rawPasswordToHash : undefined;
+    const hasCustomPassword = Boolean(
+      input.password && input.password.trim().length > 0,
+    );
+    const rawPasswordToHash = hasCustomPassword
+      ? input.password!
+      : generateTemporaryPassword();
+    generatedTempPassword =
+      isTempCredential || (!hasCustomPassword && isTeamAdminRole)
+        ? rawPasswordToHash
+        : undefined;
 
-    const strength = validatePasswordStrength(rawPasswordToHash);
-    if (!strength.valid) {
-      throw new UserDomainError(
-        'INVALID_PASSWORD',
-        strength.errors.join(' '),
-      );
+    if (hasCustomPassword) {
+      const strength = validatePasswordStrength(rawPasswordToHash);
+      if (!strength.valid) {
+        throw new UserDomainError(
+          'INVALID_PASSWORD',
+          strength.errors.join(' '),
+        );
+      }
     }
     passwordHash = await hashPassword(rawPasswordToHash);
     tempPasswordExpiresAt = isTempCredential
@@ -799,16 +892,32 @@ export async function addUserDirectlyToOrganization(input: {
         );
       }
     } else {
-      const uidAlloc = await allocateNextMemberUidTx(tx, input.organizationId);
-      const effectiveLoginId =
-        normalizedLoginId ?? uidAlloc.assignedUid.toLowerCase();
+      let assignedUid: string;
+      let effectiveLoginId: string;
+      if (useEmergencyCredentials && normalizedLoginId) {
+        const candidateUpper = normalizedLoginId.toUpperCase();
+        const taken = await isUidTakenTx(tx, candidateUpper);
+        if (taken) {
+          throw new UserDomainError(
+            'LOGIN_ID_ALREADY_EXISTS',
+            'This Emergency Unique ID is already assigned. Please generate a new one.',
+          );
+        }
+        assignedUid = candidateUpper;
+        effectiveLoginId = normalizedLoginId;
+      } else {
+        const uidAlloc = await allocateNextMemberUidTx(tx, input.organizationId);
+        assignedUid = uidAlloc.assignedUid;
+        effectiveLoginId =
+          normalizedLoginId ?? uidAlloc.assignedUid.toLowerCase();
+      }
 
       const [insertedUser] = await tx
         .insert(users)
         .values({
           uid: `local_${crypto.randomUUID()}`,
           loginId: effectiveLoginId,
-          assignedUid: uidAlloc.assignedUid,
+          assignedUid,
           email: normalizedEmail,
           displayName: input.displayName?.trim() || null,
           platformRole: input.memberRole,
@@ -825,6 +934,7 @@ export async function addUserDirectlyToOrganization(input: {
           algorithm: 'scrypt',
           failedAttempts: 0,
           mustChangePassword: isTempCredential,
+          optionalPasswordChange: false,
           tempPasswordExpiresAt,
         });
       }
@@ -977,49 +1087,47 @@ export async function addUserDirectlyToOrganization(input: {
       assignedUid: created.user.assignedUid ?? null,
       memberRole: input.memberRole,
       activationRequired: Boolean(created.rawInviteToken),
+      emergencyCredentials: useEmergencyCredentials,
       mustChangePassword: isTempCredential,
       permissionCount: created.grantedPermissions.length,
     },
     requestId: input.requestId,
   }).catch(() => undefined);
 
-  const notifEvent =
-    input.memberRole === 'org_admin' ? 'company_admin.created' : 'user.created';
-  const activationUrl = created.rawInviteToken
-    ? buildActivationUrl(created.rawInviteToken)
-    : null;
-  const roleLabel = input.memberRole === 'org_admin' ? 'Team Admin' : 'User';
-  const notification = await dispatchRegistrationEmailNotification({
-    organizationId: input.organizationId,
-    userId: created.user.id,
-    invitationId: created.inviteRow?.id ?? undefined,
-    eventType: notifEvent,
-    recipientEmail: created.user.email,
-    subject: activationUrl
-      ? `${created.org.name} — Activate Your M2 Report Account (${created.user.assignedUid ?? created.user.loginId})`
-      : `${created.org.name} — M2 Report Account Provisioned (${created.user.assignedUid ?? created.user.loginId ?? 'Active'})`,
-    bodyText: activationUrl
-      ? buildM2ActivationEmailBody({
-          recipientName: created.user.displayName,
-          organizationName: created.org.name,
-          roleLabel,
-          assignedUid: created.user.assignedUid ?? null,
-          activationUrl,
-          expiresAt: created.inviteRow?.expiresAt ?? now,
-        })
-      : `Your M2 Report ${roleLabel} account for ${created.org.name} has been provisioned. Assigned UID: ${created.user.assignedUid ?? 'N/A'}. Sign in with your Login ID and change your password on first login.`,
-    assignedUid: created.user.assignedUid ?? null,
-    metadata: {
-      memberRole: input.memberRole,
-      activationRequired: Boolean(created.rawInviteToken),
-      mustChangePassword: isTempCredential,
-      expiresAt: created.inviteRow
-        ? created.inviteRow.expiresAt.toISOString()
-        : tempPasswordExpiresAt
-          ? tempPasswordExpiresAt.toISOString()
-          : null,
-    },
-  }).catch(() => undefined);
+  const notification =
+    isTeamAdminRole || useEmergencyCredentials
+      ? undefined
+      : await dispatchRegistrationEmailNotification({
+        organizationId: input.organizationId,
+        userId: created.user.id,
+        invitationId: created.inviteRow?.id ?? undefined,
+        eventType: 'user.created',
+        recipientEmail: created.user.email,
+        subject: created.rawInviteToken
+          ? `${created.org.name} — Activate Your M2 Report Account (${created.user.assignedUid ?? created.user.loginId})`
+          : `${created.org.name} — M2 Report Account Provisioned (${created.user.assignedUid ?? created.user.loginId ?? 'Active'})`,
+        bodyText: created.rawInviteToken
+          ? buildM2ActivationEmailBody({
+              recipientName: created.user.displayName,
+              organizationName: created.org.name,
+              roleLabel: 'User',
+              assignedUid: created.user.assignedUid ?? null,
+              activationUrl: buildActivationUrl(created.rawInviteToken),
+              expiresAt: created.inviteRow?.expiresAt ?? now,
+            })
+          : `Your M2 Report User account for ${created.org.name} has been provisioned. Assigned UID: ${created.user.assignedUid ?? 'N/A'}. Sign in with your Login ID and change your password on first login.`,
+        assignedUid: created.user.assignedUid ?? null,
+        metadata: {
+          memberRole: input.memberRole,
+          activationRequired: Boolean(created.rawInviteToken),
+          mustChangePassword: isTempCredential,
+          expiresAt: created.inviteRow
+            ? created.inviteRow.expiresAt.toISOString()
+            : tempPasswordExpiresAt
+              ? tempPasswordExpiresAt.toISOString()
+              : null,
+        },
+      }).catch(() => undefined);
 
   const invitationRecord: UserInvitationRecord | undefined = created.inviteRow
     ? {
@@ -1235,31 +1343,31 @@ export async function createUserInvitation(input: {
 
   const activationUrl = buildActivationUrl(rawInviteToken);
   const roleLabel = input.invitedRole === 'org_admin' ? 'Team Admin' : 'User';
-  const notification = await dispatchRegistrationEmailNotification({
-    organizationId: input.organizationId,
-    invitationId: created.inserted.id,
-    eventType:
-      input.invitedRole === 'org_admin'
-        ? 'company_admin.created'
-        : 'user.created',
-    recipientEmail: created.inserted.email,
-    subject: `${created.orgName} — M2 Report Activation Invitation (${created.inserted.assignedUid ?? 'Member'})`,
-    bodyText: buildM2ActivationEmailBody({
-      recipientName: created.inserted.displayName,
-      organizationName: created.orgName,
-      roleLabel,
-      assignedUid: created.inserted.assignedUid ?? null,
-      activationUrl,
-      expiresAt,
-    }),
-    assignedUid: created.inserted.assignedUid ?? null,
-    metadata: {
-      invitationId: String(created.inserted.id),
-      invitedRole: input.invitedRole,
-      activationRequired: true,
-      expiresAt: expiresAt.toISOString(),
-    },
-  }).catch(() => undefined);
+  const notification =
+    input.invitedRole === 'org_admin'
+      ? undefined
+      : await dispatchRegistrationEmailNotification({
+          organizationId: input.organizationId,
+          invitationId: created.inserted.id,
+          eventType: 'user.created',
+          recipientEmail: created.inserted.email,
+          subject: `${created.orgName} — M2 Report Activation Invitation (${created.inserted.assignedUid ?? 'Member'})`,
+          bodyText: buildM2ActivationEmailBody({
+            recipientName: created.inserted.displayName,
+            organizationName: created.orgName,
+            roleLabel,
+            assignedUid: created.inserted.assignedUid ?? null,
+            activationUrl,
+            expiresAt,
+          }),
+          assignedUid: created.inserted.assignedUid ?? null,
+          metadata: {
+            invitationId: String(created.inserted.id),
+            invitedRole: input.invitedRole,
+            activationRequired: true,
+            expiresAt: expiresAt.toISOString(),
+          },
+        }).catch(() => undefined);
 
   return {
     invitation: {
@@ -1387,31 +1495,31 @@ export async function resendUserInvitation(input: {
 
   const activationUrl = buildActivationUrl(rawInviteToken);
   const roleLabel = updated.invitedRole === 'org_admin' ? 'Team Admin' : 'User';
-  const notification = await dispatchRegistrationEmailNotification({
-    organizationId: input.organizationId,
-    invitationId: updated.id,
-    eventType:
-      updated.invitedRole === 'org_admin'
-        ? 'company_admin.created'
-        : 'user.created',
-    recipientEmail: updated.email,
-    subject: `${orgRow?.name ?? 'M2 Report'} — Activation Invitation Resent (${updated.assignedUid ?? 'Member'})`,
-    bodyText: buildM2ActivationEmailBody({
-      recipientName: updated.displayName,
-      organizationName: orgRow?.name ?? 'M2 Report Organization',
-      roleLabel,
-      assignedUid: updated.assignedUid ?? null,
-      activationUrl,
-      expiresAt: newExpiresAt,
-    }),
-    assignedUid: updated.assignedUid ?? null,
-    metadata: {
-      invitationId: String(updated.id),
-      resendCount: updated.resendCount,
-      activationRequired: true,
-      expiresAt: newExpiresAt.toISOString(),
-    },
-  }).catch(() => undefined);
+  const notification =
+    updated.invitedRole === 'org_admin'
+      ? undefined
+      : await dispatchRegistrationEmailNotification({
+          organizationId: input.organizationId,
+          invitationId: updated.id,
+          eventType: 'user.created',
+          recipientEmail: updated.email,
+          subject: `${orgRow?.name ?? 'M2 Report'} — Activation Invitation Resent (${updated.assignedUid ?? 'Member'})`,
+          bodyText: buildM2ActivationEmailBody({
+            recipientName: updated.displayName,
+            organizationName: orgRow?.name ?? 'M2 Report Organization',
+            roleLabel,
+            assignedUid: updated.assignedUid ?? null,
+            activationUrl,
+            expiresAt: newExpiresAt,
+          }),
+          assignedUid: updated.assignedUid ?? null,
+          metadata: {
+            invitationId: String(updated.id),
+            resendCount: updated.resendCount,
+            activationRequired: true,
+            expiresAt: newExpiresAt.toISOString(),
+          },
+        }).catch(() => undefined);
 
   return {
     invitation: {
@@ -1752,6 +1860,7 @@ export async function acceptUserInvitation(input: {
         and(
           eq(organizationMemberships.organizationId, org.id),
           eq(organizationMemberships.status, 'active'),
+          eq(organizationMemberships.role, 'org_user'),
         ),
       );
     const activeCount = Number(activeMembersRow?.total ?? 0);
@@ -2169,6 +2278,16 @@ export async function updateOrgMemberDetailsAndStatus(input: {
       throw new UserDomainError(
         'SELF_ESCALATION_BLOCKED',
         'You cannot modify your own role assignment.',
+      );
+    }
+
+    if (
+      row.user.platformRole === 'super_admin' ||
+      isLockedSuperAdminEmail(row.user.email)
+    ) {
+      throw new UserDomainError(
+        'CANNOT_MODIFY_SUPER_ADMIN',
+        `The permanent Super Admin account (${LOCKED_SUPER_ADMIN_EMAIL}) cannot be modified or deactivated.`,
       );
     }
 
@@ -2723,6 +2842,16 @@ export async function setPlatformUserAccountStatus(input: {
       throw new UserDomainError('USER_NOT_FOUND', 'User account was not found.');
     }
 
+    if (
+      isLockedSuperAdminEmail(existing.email) ||
+      existing.platformRole === 'super_admin'
+    ) {
+      throw new UserDomainError(
+        'CANNOT_DISABLE_SELF',
+        `The permanent Super Admin account (${LOCKED_SUPER_ADMIN_EMAIL}) cannot be suspended, disabled, or modified.`,
+      );
+    }
+
     const [saved] = await tx
       .update(users)
       .set({
@@ -2810,38 +2939,28 @@ export async function provisionTeamAdminAccount(input: {
     );
   }
 
-  const useActivationInviteFlow = Boolean(
-    input.sendActivationInvite &&
-      !input.issueTemporaryPassword &&
-      (!input.password || !input.password.trim()),
-  );
-
-  if (useActivationInviteFlow && (!input.email || !input.email.trim())) {
-    throw new UserDomainError(
-      'INVALID_OPERATION',
-      'A valid email address is required to send an account activation link.',
-    );
-  }
-
-  const isTempCredential = Boolean(
-    !useActivationInviteFlow &&
-      (input.issueTemporaryPassword || !input.password || !input.password.trim()),
-  );
+  // Team Admins activate immediately for UID + password login (no email activation or forced password change).
+  const useActivationInviteFlow = false;
+  const isTempCredential = false;
   let passwordHash: string | null = null;
   let generatedTempPassword: string | undefined;
   const now = new Date();
   let tempPasswordExpiresAt: Date | null = null;
 
   if (!useActivationInviteFlow) {
-    const rawPasswordToHash =
-      input.password && input.password.trim().length > 0
-        ? input.password
-        : generateTemporaryPassword(14);
-    generatedTempPassword = isTempCredential ? rawPasswordToHash : undefined;
+    const hasCustomPassword = Boolean(
+      input.password && input.password.trim().length > 0,
+    );
+    const rawPasswordToHash = hasCustomPassword
+      ? input.password!
+      : generateTemporaryPassword();
+    generatedTempPassword = hasCustomPassword ? undefined : rawPasswordToHash;
 
-    const strength = validatePasswordStrength(rawPasswordToHash);
-    if (!strength.valid) {
-      throw new UserDomainError('INVALID_PASSWORD', strength.errors.join(' '));
+    if (hasCustomPassword) {
+      const strength = validatePasswordStrength(rawPasswordToHash);
+      if (!strength.valid) {
+        throw new UserDomainError('INVALID_PASSWORD', strength.errors.join(' '));
+      }
     }
     passwordHash = await hashPassword(rawPasswordToHash);
     tempPasswordExpiresAt = isTempCredential
@@ -3054,41 +3173,7 @@ export async function provisionTeamAdminAccount(input: {
     requestId: input.requestId,
   }).catch(() => undefined);
 
-  const activationUrl = created.rawInviteToken
-    ? buildActivationUrl(created.rawInviteToken)
-    : null;
-
-  const notification = await dispatchRegistrationEmailNotification({
-    organizationId: input.organizationId,
-    userId: created.user.id,
-    invitationId: created.inviteRow?.id ?? undefined,
-    eventType: 'company_admin.created',
-    recipientEmail: created.user.email,
-    subject: activationUrl
-      ? `${created.org.name} — Activate Your Team Admin Account (${created.user.assignedUid ?? created.user.loginId})`
-      : `${created.org.name} — Company Admin Account Provisioned (${created.user.assignedUid ?? created.user.loginId})`,
-    bodyText: activationUrl
-      ? buildM2ActivationEmailBody({
-          recipientName: created.user.displayName,
-          organizationName: created.org.name,
-          roleLabel: 'Team Admin',
-          assignedUid: created.user.assignedUid ?? null,
-          activationUrl,
-          expiresAt: created.inviteRow?.expiresAt ?? now,
-        })
-      : `Your Company Admin account for ${created.org.name} is ready. Assigned UID: ${created.user.assignedUid ?? 'N/A'}. Sign in with your Login ID and complete your password update on first login.`,
-    assignedUid: created.user.assignedUid ?? null,
-    metadata: {
-      loginId: created.user.loginId,
-      activationRequired: Boolean(created.rawInviteToken),
-      mustChangePassword: isTempCredential,
-      expiresAt: created.inviteRow
-        ? created.inviteRow.expiresAt.toISOString()
-        : tempPasswordExpiresAt
-          ? tempPasswordExpiresAt.toISOString()
-          : null,
-    },
-  }).catch(() => undefined);
+  const notification = undefined;
 
   const invitationRecord: UserInvitationRecord | undefined = created.inviteRow
     ? {
@@ -3165,15 +3250,19 @@ export async function adminResetUserPasswordDirect(input: {
   const isTempCredential = Boolean(
     input.issueTemporaryPassword || !input.newPassword || !input.newPassword.trim(),
   );
-  const rawPasswordToHash =
-    input.newPassword && input.newPassword.trim().length > 0
-      ? input.newPassword
-      : generateTemporaryPassword(14);
+  const hasCustomPassword = Boolean(
+    input.newPassword && input.newPassword.trim().length > 0,
+  );
+  const rawPasswordToHash = hasCustomPassword
+    ? input.newPassword!
+    : generateTemporaryPassword();
   const generatedTempPassword = isTempCredential ? rawPasswordToHash : undefined;
 
-  const strength = validatePasswordStrength(rawPasswordToHash);
-  if (!strength.valid) {
-    throw new UserDomainError('INVALID_PASSWORD', strength.errors.join(' '));
+  if (hasCustomPassword) {
+    const strength = validatePasswordStrength(rawPasswordToHash);
+    if (!strength.valid) {
+      throw new UserDomainError('INVALID_PASSWORD', strength.errors.join(' '));
+    }
   }
   const newPasswordHash = await hashPassword(rawPasswordToHash);
   const now = new Date();
@@ -3190,6 +3279,13 @@ export async function adminResetUserPasswordDirect(input: {
 
     if (!targetUser) {
       throw new UserDomainError('USER_NOT_FOUND', 'User account was not found.');
+    }
+
+    if (isLockedSuperAdminEmail(targetUser.email)) {
+      throw new UserDomainError(
+        'CANNOT_MODIFY_SUPER_ADMIN',
+        `The protected owner Super Admin account (${LOCKED_SUPER_ADMIN_EMAIL}) cannot be reset through standard user management.`,
+      );
     }
 
     if (input.actorRole !== 'super_admin') {

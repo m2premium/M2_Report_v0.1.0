@@ -205,6 +205,25 @@ describe('Module 003: Subscription & Payment Engine Integration Tests', () => {
     );
     orgBId = regB.data.organization.id;
     createdOrgIds.push(Number(orgBId));
+
+    const acceptTermsFor = async (token: string, orgId: string) => {
+      const client = new M2ApiClient({
+        baseUrl,
+        getAccessToken: async () => token,
+        getOrganizationId: () => orgId,
+      });
+      const cur = await client.get<{
+        activeVersion: { id: string; versionCode: string; documentHash: string };
+      }>('/terms/current');
+      await client.post('/terms/accept', {
+        termsVersionId: Number(cur.data.activeVersion.id),
+        versionCode: cur.data.activeVersion.versionCode,
+        documentHash: cur.data.activeVersion.documentHash,
+        accepted: true,
+      });
+    };
+    await acceptTermsFor(adminAToken, orgAId);
+    await acceptTermsFor(adminBToken, orgBId);
   });
 
   afterAll(async () => {
@@ -444,7 +463,7 @@ describe('Module 003: Subscription & Payment Engine Integration Tests', () => {
     expect(validJson.data.payment.status).toBe('SUCCEEDED');
     expect(validJson.data.payment.verificationStatus).toBe('VERIFIED');
     expect(validJson.data.subscription.status).toBe('PENDING_APPROVAL');
-    expect(validJson.data.subscription.autoApproveAt).not.toBeNull();
+    expect(validJson.data.subscription.autoApproveAt).toBeNull();
 
     // Duplicate webhook with same eventId must be safely ignored
     const dupResp = await fetch(`${baseUrl}/api/v1/payments/webhook`, {
@@ -541,8 +560,8 @@ describe('Module 003: Subscription & Payment Engine Integration Tests', () => {
     );
     expect(reactivated.data.status).toBe('ACTIVE');
 
-    // Simulated future expiry (+35 days) expires subscription while preserving org data
-    const futureExpiryDate = new Date(Date.now() + 35 * 24 * 60 * 60 * 1000);
+    // Simulated future expiry (+60 days, past paid duration + 25-day free grace period)
+    const futureExpiryDate = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
     const expirySweep = await runSubscriptionLifecycleSweep(futureExpiryDate);
     expect(expirySweep.expiredCount).toBeGreaterThanOrEqual(1);
 
@@ -632,7 +651,7 @@ describe('Module 003: Subscription & Payment Engine Integration Tests', () => {
       'Organization billing details mismatch',
     );
 
-    // C) Verified payment auto-approves after 24 hours via lifecycle sweep (and stays idempotent)
+    // C) M2R-MANUAL-SUBSCRIPTION-019: Verified payment must NEVER auto-approve automatically; manual Super Admin approval is required
     const autoInit = await adminBClient.post<{
       subscription: OrganizationSubscriptionRecord;
       payment: PaymentTransactionRecord;
@@ -645,43 +664,35 @@ describe('Module 003: Subscription & Payment Engine Integration Tests', () => {
       simulateOutcome: 'succeeded',
     });
     expect(autoVerify.data.subscription.status).toBe('PENDING_APPROVAL');
-    const autoApproveTarget = new Date(
-      autoVerify.data.subscription.autoApproveAt!,
-    );
+    expect(autoVerify.data.subscription.autoApproveAt).toBeNull();
 
-    // Before 24h (at +23h): must NOT auto-approve yet
-    await runSubscriptionLifecycleSweep(
-      new Date(autoApproveTarget.getTime() - 60 * 60 * 1000),
+    // Even +72h and +60d later, lifecycle sweep must NEVER auto-approve or auto-renew
+    const sweep72h = await runSubscriptionLifecycleSweep(
+      new Date(Date.now() + 72 * 3600 * 1000),
     );
-    const [before24h] = await db
+    expect(sweep72h.autoApprovedCount).toBe(0);
+    const sweep60d = await runSubscriptionLifecycleSweep(
+      new Date(Date.now() + 60 * 24 * 3600 * 1000),
+    );
+    expect(sweep60d.autoApprovedCount).toBe(0);
+
+    const [stillPending] = await db
       .select()
       .from(organizationSubscriptions)
       .where(
         eq(organizationSubscriptions.id, Number(autoInit.data.subscription.id)),
       );
-    expect(before24h.status).toBe('PENDING_APPROVAL');
+    expect(stillPending.status).toBe('PENDING_APPROVAL');
 
-    // At +24h 1m: auto-approves cleanly!
-    const sweep24h = await runSubscriptionLifecycleSweep(
-      new Date(autoApproveTarget.getTime() + 60 * 1000),
+    // Authorized Super Admin manually approves the verified payment
+    const manualApproved = await superClient.post<OrganizationSubscriptionRecord>(
+      `/admin/subscriptions/${autoInit.data.subscription.id}/approve`,
+      {},
     );
-    expect(sweep24h.autoApprovedCount).toBe(1);
+    expect(manualApproved.data.status).toBe('ACTIVE');
+    expect(manualApproved.data.approvalType).toBe('MANUAL');
 
-    const [after24h] = await db
-      .select()
-      .from(organizationSubscriptions)
-      .where(
-        eq(organizationSubscriptions.id, Number(autoInit.data.subscription.id)),
-      );
-    expect(after24h.status).toBe('ACTIVE');
-    expect(after24h.approvalType).toBe('AUTO_24H');
-
-    // Re-running sweep and trying manual approval must be idempotent / fail cleanly without duplicate activation
-    const sweepRepeat = await runSubscriptionLifecycleSweep(
-      new Date(autoApproveTarget.getTime() + 120 * 1000),
-    );
-    expect(sweepRepeat.autoApprovedCount).toBe(0);
-
+    // Duplicate manual approval must fail cleanly with 409 Conflict
     await expect(
       superClient.post(
         `/admin/subscriptions/${autoInit.data.subscription.id}/approve`,

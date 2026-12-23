@@ -7,6 +7,7 @@ import {
   Play,
   RefreshCw,
   Save,
+  Send,
   Share2,
   Trash2,
 } from 'lucide-react';
@@ -110,6 +111,7 @@ export default function ReportingView() {
     useState<ExportJobRecord | null>(null);
   const [shareLink, setShareLink] = useState<FileShareLinkRecord | null>(null);
   const [creatingShare, setCreatingShare] = useState(false);
+  const [submittingToAdmin, setSubmittingToAdmin] = useState(false);
 
   const isAdmin = effectiveRole === 'super_admin' || effectiveRole === 'org_admin';
 
@@ -453,6 +455,54 @@ export default function ReportingView() {
     }
   };
 
+  const handleSubmitReportToTeamAdmin = async () => {
+    if (!activeOrganizationId) {
+      setError('Select an organization workspace to submit this report to your Team Admin.');
+      return;
+    }
+    if (!result) {
+      setError('Run the report first before submitting it to your Team Admin.');
+      return;
+    }
+    setSubmittingToAdmin(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const catLabel =
+        metadata?.categories.find((c) => c.id === category)?.label ?? category;
+      await apiClient.post('/org/submissions', {
+        submissionType: 'analysis_report',
+        title: saveTitle.trim() || `${catLabel} Report (${preset.replace(/_/g, ' ')})`,
+        summary:
+          saveDescription.trim() ||
+          `Submitted from Reporting (${result.totalRows} row(s), ${preset.replace(/_/g, ' ')}).`,
+        action: 'submit',
+        payload: {
+          source: 'm2-reporting',
+          category,
+          preset,
+          fromDate: fromDate || null,
+          toDate: toDate || null,
+          moduleFilter,
+          totalRows: result.totalRows,
+          columns: result.columns,
+          sampleRows: result.rows.slice(0, 100),
+        },
+      });
+      setNotice(
+        'Report submitted directly to your Team Admin for review. It was not sent to the central server.',
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit report to Team Admin.',
+      );
+    } finally {
+      setSubmittingToAdmin(false);
+    }
+  };
+
   const handleDownloadExport = async (job: ExportJobRecord) => {
     setError(null);
     try {
@@ -496,14 +546,14 @@ export default function ReportingView() {
   };
 
   if (metaLoading && !metadata) {
-    return <LoadingState label="Loading Unified Reporting Engine..." rows={4} />;
+    return <LoadingState label="Loading Unified Analysis Engine..." rows={4} />;
   }
 
   if (metadata && !metadata.permissions.canViewReports) {
     return (
       <ErrorState
-        title="Reporting access disabled"
-        message="Your organization permissions do not include report viewing. Contact your Team Admin."
+        title="Analysis access disabled"
+        message="Your organization permissions do not include analysis report viewing. Contact your Team Admin."
       />
     );
   }
@@ -519,17 +569,17 @@ export default function ReportingView() {
       <section className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-            {effectiveRole === 'org_user' ? 'My Reports' : 'Unified Reports'}
+            {effectiveRole === 'org_user' ? 'My Analysis' : 'Unified Analysis'}
           </h1>
           <p className="mt-1 text-xs sm:text-sm">
-            Generate live, role-scoped reports across Validation, Collect, Approval, Analysis, and Sync workflows.
+            Generate live, role-scoped analysis and reports across Validation, Collect, Approval, Analysis, and Sync workflows.
           </p>
         </div>
 
         <div
           className="inline-flex items-center gap-1.5 p-1.5 bg-white/85 border-[1.5px] border-[#1677D2] rounded-xl shrink-0"
           role="tablist"
-          aria-label="Reporting workspace tabs"
+          aria-label="Analysis workspace tabs"
         >
           {(
             [
@@ -798,8 +848,24 @@ export default function ReportingView() {
                   </button>
                 </div>
 
-                {canExport ? (
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeOrganizationId && result ? (
+                    <button
+                      type="button"
+                      disabled={submittingToAdmin}
+                      onClick={() => void handleSubmitReportToTeamAdmin()}
+                      className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {submittingToAdmin
+                          ? 'Submitting...'
+                          : 'Submit to Team Admin'}
+                      </span>
+                    </button>
+                  ) : null}
+                  {canExport ? (
+                    <>
                     <button
                       type="button"
                       disabled={
@@ -844,8 +910,9 @@ export default function ReportingView() {
                         {exportingFormat === 'pdf' ? 'Exporting...' : 'PDF (.pdf)'}
                       </span>
                     </button>
-                  </div>
-                ) : null}
+                    </>
+                  ) : null}
+                </div>
               </div>
 
               {needsOrgSelectionForExport ? (

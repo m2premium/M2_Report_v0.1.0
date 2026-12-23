@@ -9,7 +9,7 @@ import {
   ValidationError,
   sendSuccess,
 } from '../../errors/AppError.ts';
-import { requireAuth } from '../../middleware/auth.ts';
+import { requireAuth, requirePermission } from '../../middleware/auth.ts';
 import { m2ThemePermissionService } from '../../services/m2ThemePermissionService.ts';
 import { m2ThemePersistenceService } from '../../services/m2ThemePersistenceService.ts';
 import { m2ThemeSynchronizationService } from '../../services/m2ThemeSynchronizationService.ts';
@@ -70,7 +70,7 @@ export function createM2SkinRouter(): Router {
         state,
         presets: M2ThemeRegistry.listThemes(),
         permissions: {
-          canView: true,
+          canView: principal?.platformRole === 'super_admin',
           canManageGlobalTheme,
         },
       };
@@ -103,16 +103,21 @@ export function createM2SkinRouter(): Router {
     }
   });
 
-  router.get('/m2-skin/history', requireAuth, async (req, res, next) => {
-    try {
-      const rawLimit = Number(req.query.limit ?? 20);
-      const limit = Number.isFinite(rawLimit) ? rawLimit : 20;
-      const history = await m2ThemePersistenceService.getThemeHistory(limit);
-      return sendSuccess(req, res, { items: history });
-    } catch (err) {
-      next(err);
-    }
-  });
+  router.get(
+    '/m2-skin/history',
+    requireAuth,
+    requirePermission('platform:theme:manage'),
+    async (req, res, next) => {
+      try {
+        const rawLimit = Number(req.query.limit ?? 20);
+        const limit = Number.isFinite(rawLimit) ? rawLimit : 20;
+        const history = await m2ThemePersistenceService.getThemeHistory(limit);
+        return sendSuccess(req, res, { items: history });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.put('/m2-skin/active', requireAuth, async (req, res, next) => {
     try {

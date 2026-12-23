@@ -1,6 +1,11 @@
+import ExcelJS from 'exceljs';
 import express, { Router } from 'express';
 import { z } from 'zod';
 import { APP_CONFIG } from '../../../shared/config/appConfig.ts';
+import {
+  autoDetectSheetMapping,
+  parseTextFileToEditableSheet,
+} from '../../../shared/validation/nubanAndSheet.ts';
 import type {
   ValidationJobStatus,
   ValidationRecordOverallStatus,
@@ -25,6 +30,7 @@ import {
   cancelValidationJob,
   confirmValidationJobMapping,
   createValidationJobFromStoredFile,
+  deleteValidationJobAndFile,
   editValidationRecordEntry,
   exportValidationJobResults,
   getValidationJobById,
@@ -206,6 +212,122 @@ export function createValidationRouter(): Router {
     return sendSuccess(req, res, { banks: BANK_DIRECTORY });
   });
 
+  router.post(
+    '/validation/parse-preview',
+    express.raw({ type: '*/*', limit: '12mb' }),
+    async (req, res, next) => {
+      try {
+        const principal = req.principal!;
+        const tenant = req.tenantContext!;
+        const rateCheck = uploadLimiter.consume(
+          `val-preview:${tenant.organizationId}:${principal.userId}`,
+        );
+        if (!rateCheck.allowed) {
+          throw new RateLimitError(rateCheck.retryAfterSeconds);
+        }
+
+        const rawNameHeader = req.header('x-file-name') ?? 'uploaded.csv';
+        let fileName = rawNameHeader;
+        try {
+          fileName = decodeURIComponent(rawNameHeader);
+        } catch {
+          fileName = rawNameHeader;
+        }
+        const lower = fileName.trim().toLowerCase();
+        const payload = Buffer.isBuffer(req.body)
+          ? req.body
+          : Buffer.from(typeof req.body === 'string' ? req.body : '', 'utf8');
+
+        if (payload.length === 0) {
+          throw new ValidationError('Uploaded file is empty.');
+        }
+
+        const MAX_PREVIEW_ROWS = 5000;
+        let headers: string[] = [];
+        let rows: Record<string, string>[] = [];
+        let sheetNames: string[] = [];
+        const requestedSheetIndex = Math.max(
+          0,
+          Number.parseInt(req.header('x-sheet-index') ?? '0', 10) || 0,
+        );
+        let selectedSheetName = 'Sheet1';
+
+        if (lower.endsWith('.xlsx')) {
+          const wb = new ExcelJS.Workbook();
+          // Cast avoids Node 22 generic Buffer<ArrayBufferLike> mismatch with exceljs types
+          await wb.xlsx.load(payload as unknown as ArrayBuffer);
+          sheetNames = wb.worksheets.map((ws) => ws.name);
+          const ws =
+            wb.worksheets[requestedSheetIndex] ?? wb.worksheets[0];
+          if (!ws) {
+            throw new ValidationError('Workbook contains no worksheets.');
+          }
+          selectedSheetName = ws.name;
+          const cellText = (val: ExcelJS.CellValue): string => {
+            if (val === null || val === undefined) return '';
+            if (typeof val === 'object') {
+              if ('text' in val && typeof val.text === 'string') return val.text.trim();
+              if ('result' in val && val.result !== undefined && val.result !== null) {
+                return String(val.result).trim();
+              }
+              if ('richText' in val && Array.isArray(val.richText)) {
+                return val.richText.map((rt) => rt.text).join('').trim();
+              }
+              if (val instanceof Date) return val.toISOString().slice(0, 10);
+              return '';
+            }
+            return String(val).trim();
+          };
+          ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+            if (rowNumber === 1) {
+              const vals: string[] = [];
+              const maxCol = Math.max(row.cellCount, row.actualCellCount, 1);
+              for (let c = 1; c <= maxCol; c += 1) {
+                vals.push(cellText(row.getCell(c).value) || `Column_${c}`);
+              }
+              headers = vals;
+            } else if (rows.length < MAX_PREVIEW_ROWS) {
+              const rec: Record<string, string> = {};
+              let hasContent = false;
+              headers.forEach((h, idx) => {
+                const v = cellText(row.getCell(idx + 1).value);
+                if (v) hasContent = true;
+                rec[h] = v;
+              });
+              if (hasContent) rows.push(rec);
+            }
+          });
+        } else {
+          const parsed = parseTextFileToEditableSheet(
+            payload.toString('utf8'),
+            fileName,
+          );
+          headers = parsed.headers;
+          rows = parsed.rows.slice(0, MAX_PREVIEW_ROWS);
+          sheetNames = [fileName];
+          selectedSheetName = fileName;
+        }
+
+        const detectedMapping = autoDetectSheetMapping(headers);
+        return sendSuccess(req, res, {
+          fileName,
+          headers,
+          rows,
+          sheetNames,
+          selectedSheetIndex: Math.min(
+            requestedSheetIndex,
+            Math.max(0, sheetNames.length - 1),
+          ),
+          selectedSheetName,
+          detectedMapping,
+          truncated: rows.length >= MAX_PREVIEW_ROWS,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.get('/validation/jobs', async (req, res, next) => {
     try {
       const parsed = ListJobsQuerySchema.safeParse(req.query);
@@ -332,6 +454,29 @@ export function createValidationRouter(): Router {
       next(err);
     }
   });
+
+  router.delete(
+    '/validation/jobs/:jobId',
+    requireModuleAction('validation', 'edit'),
+    async (req, res, next) => {
+      try {
+        const orgId = Number(req.tenantContext!.organizationId);
+        const jobId = parsePositiveIntParam(req.params.jobId, 'jobId');
+        const result = await deleteValidationJobAndFile({
+          organizationId: orgId,
+          jobId,
+          userId: Number(req.principal!.userId),
+          actorRole: req.tenantContext!.effectiveRole,
+          ipAddress: extractClientIp(req),
+          userAgent: req.header('user-agent') ?? null,
+          requestId: req.requestId,
+        });
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.get('/validation/jobs/:jobId/inspect', async (req, res, next) => {
     try {

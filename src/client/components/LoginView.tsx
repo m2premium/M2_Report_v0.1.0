@@ -53,10 +53,12 @@ const UNIFIED_LOGIN_THEME = {
 export function LoginView({
   portal = 'organization',
   initialAccessScope = 'team_admin',
+  onOpenUserRegistration,
   onCancel,
 }: {
   portal?: LoginPortal;
   initialAccessScope?: 'team_admin' | 'user';
+  onOpenUserRegistration?: () => void;
   onCancel?: () => void;
 }) {
   const {
@@ -89,10 +91,9 @@ export function LoginView({
   const [orgAccessScope, setOrgAccessScope] = useState<'team_admin' | 'user'>(
     initialAccessScope,
   );
-  const [teamAdminLoginStage, setTeamAdminLoginStage] = useState<
-    'regular' | 'first_login'
-  >('regular');
-  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginIdentifier, setLoginIdentifier] = useState(() =>
+    portal === 'super_admin' ? 'm2premium.bus@gmail.com' : '',
+  );
   const [bootstrapEmail, setBootstrapEmail] = useState('');
   const [bootstrapLoginId, setBootstrapLoginId] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -158,7 +159,13 @@ export function LoginView({
     setErrorMessage(null);
     setSuccessMessage(null);
     clearSessionAlerts();
-  }, [portal, clearSessionAlerts]);
+    setLoginIdentifier((prev) => {
+      if (isSuperAdminPortal) {
+        return prev.trim() ? prev : 'm2premium.bus@gmail.com';
+      }
+      return prev.trim().toLowerCase() === 'm2premium.bus@gmail.com' ? '' : prev;
+    });
+  }, [portal, isSuperAdminPortal, clearSessionAlerts]);
 
   useEffect(() => {
     if (mode !== 'accept_invite' || inviteToken.trim().length < 16) {
@@ -211,30 +218,22 @@ export function LoginView({
     clearSessionAlerts();
 
     const trimmedId = loginIdentifier.trim();
-    const isTeamAdminFirstLogin =
-      !isSuperAdminPortal &&
-      orgAccessScope === 'team_admin' &&
-      teamAdminLoginStage === 'first_login';
-    const isTeamAdminRegularLogin =
-      !isSuperAdminPortal &&
-      orgAccessScope === 'team_admin' &&
-      teamAdminLoginStage === 'regular';
+    const isTeamAdminLogin =
+      !isSuperAdminPortal && orgAccessScope === 'team_admin';
 
     if (!trimmedId || trimmedId.length < 2) {
       setErrorMessage(
         isSuperAdminPortal
           ? 'Please enter your Login ID or email.'
-          : isTeamAdminFirstLogin
-            ? 'Please enter your registered Organization Email.'
-            : isTeamAdminRegularLogin
-              ? 'Please enter your Organization UID (e.g. M2MULTIP-001-M2).'
-              : 'Please enter your Assigned User UID, Login ID, or email.',
+          : isTeamAdminLogin
+            ? 'Please enter your Organization UID (e.g. M2MULTIP-001-M2).'
+            : 'Please enter your Assigned User UID, Login ID, or email.',
       );
       return;
     }
-    if (isTeamAdminFirstLogin && !trimmedId.includes('@')) {
+    if (isTeamAdminLogin && trimmedId.includes('@')) {
       setErrorMessage(
-        'First login requires your registered Organization Email address and initial password.',
+        'Team Admin sign-in uses ONLY your Organization UID (e.g. M2MULTIP-001-M2) and password.',
       );
       return;
     }
@@ -246,8 +245,7 @@ export function LoginView({
     const accessScope: LoginAccessScope = isSuperAdminPortal
       ? 'super_admin'
       : orgAccessScope;
-    const loginStage =
-      accessScope === 'team_admin' ? teamAdminLoginStage : undefined;
+    const loginStage = accessScope === 'team_admin' ? 'regular' : undefined;
 
     setSubmitting(true);
     try {
@@ -495,33 +493,6 @@ export function LoginView({
                   />
                   <span>{displayError}</span>
                 </div>
-                {!isSuperAdminPortal && orgAccessScope === 'team_admin' ? (
-                  teamAdminLoginStage === 'regular' &&
-                  /first login|organization email/i.test(displayError) ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTeamAdminLoginStage('first_login');
-                        setErrorMessage(null);
-                      }}
-                      className="text-xs font-semibold underline text-red-950 cursor-pointer"
-                    >
-                      Switch to First Login (Organization Email)
-                    </button>
-                  ) : teamAdminLoginStage === 'first_login' &&
-                    /organization uid|already completed/i.test(displayError) ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTeamAdminLoginStage('regular');
-                        setErrorMessage(null);
-                      }}
-                      className="text-xs font-semibold underline text-red-950 cursor-pointer"
-                    >
-                      Switch to Regular Login (Organization UID)
-                    </button>
-                  ) : null
-                ) : null}
               </div>
             ) : null}
 
@@ -571,7 +542,7 @@ export function LoginView({
               <div
                 role="tablist"
                 aria-label="Organization access options"
-                className="grid grid-cols-2 gap-2.5"
+                className="grid grid-cols-2 gap-2 p-1.5 bg-[var(--m2-bg-input)] border-[1.5px] border-[var(--m2-border-subtle)] rounded-xl"
               >
                 <button
                   type="button"
@@ -582,10 +553,15 @@ export function LoginView({
                     setErrorMessage(null);
                     clearSessionAlerts();
                   }}
-                  className="m2-tactile-btn min-h-[42px] px-3 py-2 rounded-lg text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className={`m2-tactile-btn min-h-[44px] px-3 py-2 rounded-lg text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-all ${
+                    orgAccessScope === 'team_admin' ? 'scale-[1.01]' : ''
+                  }`}
                 >
                   <Shield className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>A. TEAM ADMIN</span>
+                  {orgAccessScope === 'team_admin' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : null}
                 </button>
                 <button
                   type="button"
@@ -596,55 +572,15 @@ export function LoginView({
                     setErrorMessage(null);
                     clearSessionAlerts();
                   }}
-                  className="m2-tactile-btn min-h-[42px] px-3 py-2 rounded-lg text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className={`m2-tactile-btn min-h-[44px] px-3 py-2 rounded-lg text-xs font-bold tracking-wide flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-all ${
+                    orgAccessScope === 'user' ? 'scale-[1.01]' : ''
+                  }`}
                 >
                   <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>B. USER</span>
-                </button>
-              </div>
-            ) : null}
-
-            {!isSuperAdminPortal &&
-            mode === 'login' &&
-            orgAccessScope === 'team_admin' ? (
-              <div
-                role="tablist"
-                aria-label="Team Admin login stage"
-                className="grid grid-cols-2 gap-1.5 p-1 bg-[var(--m2-bg-subtle)] border border-[var(--m2-border-subtle)] rounded-lg"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={teamAdminLoginStage === 'regular'}
-                  onClick={() => {
-                    setTeamAdminLoginStage('regular');
-                    setErrorMessage(null);
-                    clearSessionAlerts();
-                  }}
-                  className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    teamAdminLoginStage === 'regular'
-                      ? 'bg-[var(--m2-bg-surface)] text-[var(--m2-text-primary)] border border-[var(--m2-border-strong)] shadow-xs'
-                      : 'text-[var(--m2-text-muted)]'
-                  }`}
-                >
-                  Regular Login (Org UID)
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={teamAdminLoginStage === 'first_login'}
-                  onClick={() => {
-                    setTeamAdminLoginStage('first_login');
-                    setErrorMessage(null);
-                    clearSessionAlerts();
-                  }}
-                  className={`min-h-[36px] px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    teamAdminLoginStage === 'first_login'
-                      ? 'bg-[var(--m2-bg-surface)] text-[var(--m2-text-primary)] border border-[var(--m2-border-strong)] shadow-xs'
-                      : 'text-[var(--m2-text-muted)]'
-                  }`}
-                >
-                  First Login (Org Email)
+                  {orgAccessScope === 'user' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : null}
                 </button>
               </div>
             ) : null}
@@ -663,42 +599,25 @@ export function LoginView({
                     {isSuperAdminPortal
                       ? 'Login ID / Email'
                       : orgAccessScope === 'team_admin'
-                        ? teamAdminLoginStage === 'first_login'
-                          ? 'Registered Organization Email'
-                          : 'Organization UID'
-                        : 'User UID / Login ID'}
+                        ? 'Organization UID'
+                        : 'User UID'}
                   </label>
                   <input
                     id="login-identifier"
-                    type={
-                      !isSuperAdminPortal &&
-                      orgAccessScope === 'team_admin' &&
-                      teamAdminLoginStage === 'first_login'
-                        ? 'email'
-                        : 'text'
-                    }
+                    type="text"
                     autoComplete="username"
                     required
                     value={loginIdentifier}
                     onChange={(e) => setLoginIdentifier(e.target.value)}
                     placeholder={
                       isSuperAdminPortal
-                        ? 'Enter Login ID or email'
+                        ? 'm2premium.bus@gmail.com'
                         : orgAccessScope === 'team_admin'
-                          ? teamAdminLoginStage === 'first_login'
-                            ? 'Enter registered Organization Email'
-                            : 'Enter Organization UID (e.g. M2MULTIP-001-M2)'
-                          : 'User UID (e.g. M2MULTIP-002-M2), Login ID, or email'
+                          ? 'Enter Organization UID (e.g. M2MULTIP-001-M2)'
+                          : 'Enter User UID (e.g. M2MULTIP-002-M2)'
                     }
                     className={`w-full min-h-[42px] px-3.5 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 ${theme.inputFocus}`}
                   />
-                  {!isSuperAdminPortal && orgAccessScope === 'team_admin' ? (
-                    <p className="mt-1 text-[11px] text-slate-600 leading-snug">
-                      {teamAdminLoginStage === 'first_login'
-                        ? 'First-time organization verification requires your registered Organization Email and initial password. Every sign-in afterward uses ONLY your Organization UID.'
-                        : 'Verified Team Admins sign in using ONLY their permanent Organization UID and password (no email needed).'}
-                    </p>
-                  ) : null}
                 </div>
 
                 <div>
@@ -709,13 +628,15 @@ export function LoginView({
                     >
                       Password
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => switchMode('reset_request')}
-                      className="px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer"
-                    >
-                      Forgot Password?
-                    </button>
+                    {!isSuperAdminPortal ? (
+                      <button
+                        type="button"
+                        onClick={() => switchMode('reset_request')}
+                        className="px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    ) : null}
                   </div>
                   <div className="relative">
                     <input
@@ -750,6 +671,20 @@ export function LoginView({
                 >
                   {submitting ? 'Signing in...' : 'Sign In'}
                 </button>
+
+                {!isSuperAdminPortal &&
+                orgAccessScope === 'user' &&
+                onOpenUserRegistration ? (
+                  <div className="pt-2 border-t border-[var(--m2-border-subtle)] text-center">
+                    <button
+                      type="button"
+                      onClick={onOpenUserRegistration}
+                      className="text-xs font-semibold text-[var(--m2-text-accent)] hover:underline cursor-pointer"
+                    >
+                      New user? Submit Registration Request
+                    </button>
+                  </div>
+                ) : null}
               </form>
             ) : null}
 

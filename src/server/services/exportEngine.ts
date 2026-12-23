@@ -5,6 +5,7 @@ import { db } from '../../db/index.ts';
 import {
   centralServerAcknowledgements,
   collectForms,
+  collectFormVersions,
   collectRecords,
   collectRepeatEntries,
   organizationAuditEvents,
@@ -42,6 +43,7 @@ import {
   type PdfColumnDefinition,
   type PdfSummaryItem,
 } from './pdfGenerator.ts';
+import { extractFlatFormColumns } from '../../shared/collect/formEngine.ts';
 import { generateFullDatasetForExport } from './reportingService.ts';
 import type { StorageProvider, StoredObjectResult } from './storageProvider.ts';
 
@@ -317,6 +319,69 @@ function summarizeAnswersMap(ans: Record<string, unknown>): string {
     .join('; ');
 }
 
+async function loadFormDynamicRootColumns(
+  organizationId: number,
+  filters: Record<string, unknown>,
+  records: ReadonlyArray<{ rec: typeof collectRecords.$inferSelect }>,
+): Promise<Array<{ name: string; header: string; isNumeric: boolean }>> {
+  const result: Array<{ name: string; header: string; isNumeric: boolean }> = [];
+  const seen = new Set<string>();
+  const formId = Number(filters.formId);
+
+  if (Number.isInteger(formId) && formId > 0) {
+    const [formRow] = await db
+      .select({ latestVersionId: collectForms.latestVersionId })
+      .from(collectForms)
+      .where(
+        and(
+          eq(collectForms.organizationId, organizationId),
+          eq(collectForms.id, formId),
+        ),
+      )
+      .limit(1);
+
+    if (formRow?.latestVersionId) {
+      const [verRow] = await db
+        .select({ schemaJson: collectFormVersions.schemaJson })
+        .from(collectFormVersions)
+        .where(eq(collectFormVersions.id, formRow.latestVersionId))
+        .limit(1);
+
+      if (verRow?.schemaJson) {
+        const flatCols = extractFlatFormColumns(verRow.schemaJson).filter(
+          (c) => c.groupPath === null,
+        );
+        for (const col of flatCols) {
+          if (!seen.has(col.name)) {
+            seen.add(col.name);
+            result.push({
+              name: col.name,
+              header: col.sectionLabel
+                ? `${col.sectionLabel} - ${col.label}`
+                : col.label,
+              isNumeric:
+                col.type === 'number' ||
+                col.type === 'decimal' ||
+                col.type === 'calculation',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  for (const r of records) {
+    for (const k of Object.keys(r.rec.rootAnswers ?? {})) {
+      if (!seen.has(k) && result.length < 80) {
+        seen.add(k);
+        result.push({ name: k, header: k, isNumeric: false });
+      }
+    }
+  }
+
+  return result;
+}
+
 async function* streamCollectFormRecordRows(
   organizationId: number,
   filters: Record<string, unknown>,
@@ -335,7 +400,7 @@ async function* streamCollectFormRecordRows(
         ? `${row.rec.gpsLatitude.toFixed(5)}, ${row.rec.gpsLongitude.toFixed(5)}`
         : row.rec.gpsStatus;
 
-    yield {
+    const baseObj: Record<string, unknown> = {
       recordCode: row.rec.recordCode,
       rowType: 'RECORD',
       entryKey: 'ROOT',
@@ -351,6 +416,14 @@ async function* streamCollectFormRecordRows(
       answersText: summarizeAnswersMap(row.rec.rootAnswers),
       syncedAt: row.rec.syncedAt,
     };
+    for (const [k, v] of Object.entries(row.rec.rootAnswers ?? {})) {
+      baseObj[`ans_${k}`] = Array.isArray(v)
+        ? v.join('; ')
+        : v !== null && typeof v === 'object'
+          ? JSON.stringify(v)
+          : (v ?? '');
+    }
+    yield baseObj;
 
     const children = repeatEntries.filter((re) => re.recordId === row.rec.id);
     for (const child of children) {
@@ -751,7 +824,7 @@ export const EXPORT_DATASET_ADAPTERS: readonly ExportDatasetAdapter[] = [
     resourceType: 'unified_report',
     columns: FUTURE_MODULE_DATASET_COLUMNS,
     async getSummary() {
-      return [{ label: 'Source Module', value: 'M2 Reporting Engine' }];
+      return [{ label: 'Source Module', value: 'M2 Analysis Engine' }];
     },
     async *streamRows() {
       // Handled dynamically by unified_report execution builder
@@ -1452,18 +1525,44 @@ export async function generateStreamingExportObject(input: {
       'text/csv',
     );
 
-    const headerLine =
-      adapter.columns.map((c) => escapeCsvField(c.header)).join(',') + '\n';
-    pass.write(headerLine);
-
     let rowCount = 0;
     try {
+      let csvColumns: readonly ExportColumnSpec[] = adapter.columns;
+      if (input.resourceType === 'collect_form_records') {
+        const { records } = await queryCollectExportDataset(
+          input.organizationId,
+          input.filters,
+        );
+        if (input.filters.failOnEmpty === true && records.length === 0) {
+          throw new NotFoundError('No M2 Collect records matched the export filters.');
+        }
+        const dynamicCols = await loadFormDynamicRootColumns(
+          input.organizationId,
+          input.filters,
+          records,
+        );
+        csvColumns = [
+          ...adapter.columns,
+          ...dynamicCols.map((c) => ({
+            key: `ans_${c.name}`,
+            header: c.header,
+            type: (c.isNumeric ? 'number' : 'string') as ExportColumnSpec['type'],
+            widthWeight: 1.5,
+            excelWidth: 22,
+          })),
+        ];
+      }
+
+      const headerLine =
+        csvColumns.map((c) => escapeCsvField(c.header)).join(',') + '\n';
+      pass.write(headerLine);
+
       for await (const row of adapter.streamRows(
         input.organizationId,
         input.filters,
       )) {
         const line =
-          adapter.columns.map((c) => escapeCsvField(row[c.key])).join(',') +
+          csvColumns.map((c) => escapeCsvField(row[c.key])).join(',') +
           '\n';
         if (!pass.write(line)) {
           await new Promise<void>((resolve) => pass.once('drain', resolve));
@@ -1520,9 +1619,11 @@ export async function generateStreamingExportObject(input: {
         }
 
         const parentSheet = workbook.addWorksheet('Records');
-        const dynamicRootKeys = Array.from(
-          new Set(records.flatMap((r) => Object.keys(r.rec.rootAnswers ?? {}))),
-        ).slice(0, 60);
+        const dynamicCols = await loadFormDynamicRootColumns(
+          input.organizationId,
+          input.filters,
+          records,
+        );
 
         parentSheet.columns = [
           { header: 'Record Code', key: 'recordCode', width: 20 },
@@ -1537,10 +1638,10 @@ export async function generateStreamingExportObject(input: {
           { header: 'Repeat Entries', key: 'repeatEntryCount', width: 14 },
           { header: 'Attachments', key: 'attachmentCount', width: 14 },
           { header: 'Synced At', key: 'syncedAt', width: 22 },
-          ...dynamicRootKeys.map((k) => ({
-            header: k,
-            key: `ans_${k}`,
-            width: 22,
+          ...dynamicCols.map((c) => ({
+            header: c.header,
+            key: `ans_${c.name}`,
+            width: 24,
           })),
         ];
         parentSheet.getRow(1).font = { bold: true };
@@ -1564,13 +1665,18 @@ export async function generateStreamingExportObject(input: {
             attachmentCount: r.rec.attachmentRefs.length,
             syncedAt: r.rec.syncedAt,
           };
-          for (const k of dynamicRootKeys) {
-            const val = (r.rec.rootAnswers ?? {})[k];
-            rowObj[`ans_${k}`] = Array.isArray(val)
-              ? val.join('; ')
-              : val !== null && typeof val === 'object'
-                ? JSON.stringify(val)
-                : (val ?? '');
+          for (const col of dynamicCols) {
+            const val = (r.rec.rootAnswers ?? {})[col.name];
+            if (col.isNumeric && val !== null && val !== undefined && val !== '') {
+              const num = Number(val);
+              rowObj[`ans_${col.name}`] = Number.isFinite(num) ? num : val;
+            } else {
+              rowObj[`ans_${col.name}`] = Array.isArray(val)
+                ? val.join('; ')
+                : val !== null && typeof val === 'object'
+                  ? JSON.stringify(val)
+                  : (val ?? '');
+            }
           }
           parentSheet.addRow(rowObj).commit();
           totalWrittenRows += 1;

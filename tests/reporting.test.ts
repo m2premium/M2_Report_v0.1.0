@@ -786,7 +786,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
   });
 
   describe('Integration: Unified Reporting Categories, Async Runs, Saved Reports & Granular RBAC', () => {
-    it('executes all 8 report categories for Team Admin and enforces org_user boundaries', async () => {
+    it('executes all 9 report categories for Team Admin and enforces org_user boundaries', async () => {
       const orgAAdmin = await signInClient(orgAUid, orgAId);
       const user1 = await signInClient(orgAUser1Email, orgAId);
 
@@ -794,7 +794,7 @@ describe('Module 010: Dashboard & Reporting Engine', () => {
       const adminMeta = await orgAAdmin.get<ReportingMetadataResponse>(
         '/reports/metadata',
       );
-      expect(adminMeta.data.categories).toHaveLength(8);
+      expect(adminMeta.data.categories).toHaveLength(9);
       const userMeta = await user1.get<ReportingMetadataResponse>(
         '/reports/metadata',
       );

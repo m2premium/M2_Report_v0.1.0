@@ -231,7 +231,6 @@ export function createSyncJobsRouter(): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('module:collect:access'),
-    requirePermission('module:sync_jobs:access'),
     requireActiveSubscription('collect'),
     async (req, res, next) => {
       try {

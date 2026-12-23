@@ -397,8 +397,8 @@ describe('M2R-ORG-REGISTRATION-UID-004: Organization Registration, Auto UID, Wor
     expect(createOrg1.data.organization.assignedWorkLgaCode).toBe(polyLgaCode);
     expect(createOrg1.data.organization.assignedWorkLgaName).toBe('Ikeja');
     expect(createOrg1.data.organization.assignedWorkStateName).toBe('Lagos');
-    expect(org1InitialPassword.length).toBeGreaterThanOrEqual(12);
-    expect(createOrg1.data.optionalPasswordChange).toBe(true);
+    expect(org1InitialPassword).toBe('123456');
+    expect(createOrg1.data.optionalPasswordChange).toBe(false);
 
     // Organization attendance policy synchronized with assigned Work LGA
     const [policyRow] = await db
@@ -511,41 +511,27 @@ describe('M2R-ORG-REGISTRATION-UID-004: Organization Registration, Auto UID, Wor
       true,
     );
 
-    // Before first email login, attempting to use Organization UID directly must be rejected (403)
+    // Organization Email login is disabled for Team Admin accounts
     await expect(
-      loginUser(org1Uid.toLowerCase(), org1InitialPassword),
+      loginUser(org1Email.toUpperCase(), org1InitialPassword),
     ).rejects.toMatchObject({ status: 403 });
 
-    // First login MUST use registered Organization Email + Initial Password (case-insensitive)
-    const emailLogin = await loginUser(
-      org1Email.toUpperCase(),
-      org1InitialPassword,
-    );
-    expect(emailLogin.data.memberships[0]?.organizationId).toBe(org1Id);
-    expect(emailLogin.data.principal.mustChangePassword).toBe(false);
-    expect(emailLogin.data.principal.optionalPasswordChange).toBe(true);
-
-    // After first login, repeating email login is rejected (must use Org UID)
-    await expect(
-      loginUser(org1Email, org1InitialPassword),
-    ).rejects.toMatchObject({ status: 403 });
-
-    // Subsequent login works using ONLY Organization UID + Password
+    // Immediate login works using ONLY Organization UID + Initial Password (case-insensitive)
     const uidLogin = await loginUser(
       org1Uid.toLowerCase(),
       org1InitialPassword,
     );
     expect(uidLogin.data.memberships[0]?.organizationId).toBe(org1Id);
-    expect(uidLogin.data.principal.optionalPasswordChange).toBe(true);
+    expect(uidLogin.data.principal.mustChangePassword).toBe(false);
+    expect(uidLogin.data.principal.optionalPasswordChange).toBe(false);
 
-    // Optional first-login flow: Continue Without Changing clears optionalPasswordChange & audits skip
     const adminClient = new M2ApiClient({
       baseUrl,
-      getAccessToken: () => emailLogin.data.token,
+      getAccessToken: () => uidLogin.data.token,
       getOrganizationId: () => org1Id,
     });
 
-    // Protected route works immediately (optional change doesn't block API calls like forced temp password does)
+    // Protected route works immediately
     const profileCheck = await adminClient.get<{ organization: Organization }>(
       `/organizations/${org1Id}`,
     );

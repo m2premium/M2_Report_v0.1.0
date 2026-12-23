@@ -342,7 +342,7 @@ describe('M2 Skin: Global Application Theme Engine Integration Tests', () => {
     });
   }, 30_000);
 
-  it('Scenario 6: validates all 7 built-in presets and complete CSS token mappings (buttons, forms, tables, charts, navigation)', () => {
+  it('Scenario 6: validates all 10 built-in presets and complete CSS token mappings (buttons, forms, tables, charts, navigation)', () => {
     const check = M2ThemeRegistry.validateRegistry();
     expect(check.valid).toBe(true);
     expect(check.errors).toEqual([]);
@@ -356,6 +356,9 @@ describe('M2 Skin: Global Application Theme Engine Integration Tests', () => {
       'arctic_white',
       'black_gold',
       'm2_blue',
+      'cosmic_violet',
+      'aurora_sapphire',
+      'crimson_plasma',
     ]);
     expect(M2ThemeRegistry.getDefaultThemeId()).toBe('arctic_white');
 
@@ -630,26 +633,31 @@ describe('M2 Skin: Global Application Theme Engine Integration Tests', () => {
       .where(eq(auditEvents.action, 'skin.theme_update_denied'));
     expect(deniedAudits.length).toBeGreaterThanOrEqual(4);
 
-    // Super Admin explicitly grants Org Admin global theme permission, then revokes
-    await superClient.post('/m2-skin/admins', {
-      userId: orgAdminId,
-      enabled: true,
-    });
-    const delegatedUpdate = await adminClient.put<{
-      state: M2GlobalThemeState;
-    }>('/m2-skin/active', {
-      themeId: 'carbon_orange',
-      reason: 'Delegated theme admin publish',
-    });
-    expect(delegatedUpdate.data.state.activeThemeId).toBe('carbon_orange');
+    // Super Admin cannot delegate M2 Skin management to org_admin (strictly Super Admin-only)
+    await expect(
+      superClient.post('/m2-skin/admins', {
+        userId: orgAdminId,
+        enabled: true,
+      }),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
 
-    await superClient.post('/m2-skin/admins', {
-      userId: orgAdminId,
-      enabled: false,
-    });
+    await expect(
+      adminClient.get('/m2-skin/history?limit=10'),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      userClient.get('/m2-skin/history?limit=10'),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
     await expect(
       adminClient.put('/m2-skin/active', { themeId: 'royal_purple' }),
     ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    // Super Admin publishes carbon_orange for rollback/reset checks
+    await superClient.put('/m2-skin/active', {
+      themeId: 'carbon_orange',
+      reason: 'Super Admin theme publish for rollback test',
+    });
   });
 
   it('Scenario 8: rejects invalid theme IDs with fallback retention, supports rollback, reset to default, and records history', async () => {

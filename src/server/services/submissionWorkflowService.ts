@@ -11,7 +11,10 @@ import {
   ValidationError,
 } from '../errors/AppError.ts';
 import { createLogger } from '../logging/logger.ts';
-import { getActiveCentralServerTransport } from './centralServerClient.ts';
+import {
+  getActiveCentralServerTransport,
+  type EphemeralServerCredentials,
+} from './centralServerClient.ts';
 
 const logger = createLogger('submission-workflow-service');
 
@@ -19,7 +22,8 @@ export function mapSubmissionDomainError(err: unknown): never {
   if (err instanceof SubmissionDomainError) {
     if (
       err.reason === 'SELF_APPROVAL_FORBIDDEN' ||
-      err.reason === 'NOT_SUBMISSION_OWNER'
+      err.reason === 'NOT_SUBMISSION_OWNER' ||
+      err.reason === 'INVALID_SERVER_CREDENTIALS'
     ) {
       throw new AuthorizationError(err.message);
     }
@@ -63,6 +67,7 @@ export async function processPendingForwardingJobs(
     now?: Date;
     retryDelayMs?: number;
     requestId?: string;
+    ephemeralOrgAuth?: EphemeralServerCredentials;
   } = {},
 ): Promise<ForwardingBatchReport> {
   const claimedJobs = await claimDueForwardingJobs({
@@ -117,7 +122,10 @@ export async function processPendingForwardingJobs(
       continue;
     }
 
-    const dispatch = await transport.forwardApprovedSubmission(job.envelope);
+    const dispatch = await transport.forwardApprovedSubmission(
+      job.envelope,
+      options.ephemeralOrgAuth,
+    );
 
     const finalized = await finalizeForwardingAttemptOutcome({
       jobId: job.jobId,

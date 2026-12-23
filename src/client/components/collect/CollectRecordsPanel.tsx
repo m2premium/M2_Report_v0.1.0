@@ -380,11 +380,44 @@ export function CollectRecordsPanel({
                 </p>
               </div>
 
-              <div className="space-y-1.5">
-                <h4 className="font-semibold text-slate-800">Root Answers</h4>
-                <pre className="p-3 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] overflow-x-auto">
-                  {JSON.stringify(detailRecord.rootAnswers, null, 2)}
-                </pre>
+              <div className="space-y-2">
+                <h4 className="font-semibold text-slate-800">
+                  Collected Answers & Calculations
+                </h4>
+                {Object.keys(detailRecord.rootAnswers).length === 0 ? (
+                  <p className="text-slate-500">No root answers captured.</p>
+                ) : (
+                  <div className="border border-slate-200 rounded-lg overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">Column / Field</th>
+                          <th className="px-3 py-2 font-medium">Value</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {Object.entries(detailRecord.rootAnswers).map(
+                          ([key, value]) => (
+                            <tr key={key}>
+                              <td className="px-3 py-2 font-mono text-slate-600 align-top">
+                                {key}
+                              </td>
+                              <td className="px-3 py-2 text-slate-900 font-medium tabular-nums break-words">
+                                {value === null || value === undefined || value === ''
+                                  ? '—'
+                                  : Array.isArray(value)
+                                    ? value.join(', ')
+                                    : typeof value === 'object'
+                                      ? JSON.stringify(value)
+                                      : String(value)}
+                              </td>
+                            </tr>
+                          ),
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               {detailRecord.repeatEntries.length > 0 ? (

@@ -19,6 +19,10 @@ import {
   recordAuditEvent,
 } from './repositories.ts';
 import {
+  OFFICIAL_ONBOARDING_INITIAL_DAYS,
+  addCalendarDaysUtc,
+} from '../shared/config/subscriptionTiers.ts';
+import {
   attendanceSessions,
   auditEvents,
   authSessions,
@@ -46,11 +50,15 @@ import {
   validationJobs,
 } from './schema.ts';
 import {
+  DEFAULT_INITIAL_PASSWORD,
+  LOCKED_SUPER_ADMIN_EMAIL,
   generateOpaqueToken,
   generateTemporaryPassword,
   hashPassword,
   hashToken,
+  isLockedSuperAdminEmail,
   validatePasswordStrength,
+  verifyPassword,
 } from '../server/auth/password.ts';
 import { getServerEnv } from '../server/config/env.ts';
 import { ValidationError } from '../server/errors/AppError.ts';
@@ -78,6 +86,7 @@ import type {
 import {
   ALL_GRANULAR_PERMISSIONS,
   type AccountStatus,
+  type AdminCredentialStatus,
   type EligibleAdminCandidate,
   type Organization,
   type OrganizationAdminSummary,
@@ -90,6 +99,7 @@ import {
   type OrganizationStatus,
   type OrganizationType,
   type PlatformRole,
+  type ResetOrganizationAdminCredentialsResult,
 } from '../shared/types/tenant.ts';
 
 export class OrganizationDomainError extends Error {
@@ -110,6 +120,7 @@ export class OrganizationDomainError extends Error {
     | 'DUPLICATE_INITIAL_ADMIN_LOGIN'
     | 'INVALID_WORK_LGA'
     | 'BOUNDARY_MISSING'
+    | 'MEMBERSHIP_MISSING'
     | 'DELETE_BLOCKED';
 
   constructor(
@@ -136,6 +147,15 @@ function normalizeMemberRole(value: string): OrganizationMemberRole {
   return value === 'org_admin' ? 'org_admin' : 'org_user';
 }
 
+function normalizeMembershipStatus(
+  value: string,
+): 'active' | 'invited' | 'revoked' {
+  if (value === 'active' || value === 'invited' || value === 'revoked') {
+    return value;
+  }
+  return 'revoked';
+}
+
 function normalizeAccountStatus(value: string): AccountStatus {
   if (
     value === 'active' ||
@@ -148,6 +168,72 @@ function normalizeAccountStatus(value: string): AccountStatus {
     return value;
   }
   return 'active';
+}
+
+async function resolveAdminCredentialMeta(
+  accountStatusRaw: string,
+  cred:
+    | {
+        passwordHash: string;
+        mustChangePassword: boolean;
+        tempPasswordExpiresAt: Date | null;
+      }
+    | undefined
+    | null,
+): Promise<{
+  accountStatus: AccountStatus;
+  mustChangePassword: boolean;
+  usesDefaultPassword: boolean;
+  defaultPassword: string | null;
+  credentialStatus: AdminCredentialStatus;
+}> {
+  const accountStatus = normalizeAccountStatus(accountStatusRaw);
+  const mustChangePassword = Boolean(cred?.mustChangePassword);
+
+  if (accountStatus === 'pending_activation' || accountStatus === 'invited') {
+    return {
+      accountStatus,
+      mustChangePassword,
+      usesDefaultPassword: false,
+      defaultPassword: null,
+      credentialStatus: 'pending_activation',
+    };
+  }
+
+  if (!cred) {
+    return {
+      accountStatus,
+      mustChangePassword,
+      usesDefaultPassword: false,
+      defaultPassword: null,
+      credentialStatus: 'missing',
+    };
+  }
+
+  if (
+    cred.tempPasswordExpiresAt &&
+    cred.tempPasswordExpiresAt.getTime() <= Date.now()
+  ) {
+    return {
+      accountStatus,
+      mustChangePassword,
+      usesDefaultPassword: false,
+      defaultPassword: null,
+      credentialStatus: 'expired',
+    };
+  }
+
+  const usesDefaultPassword = await verifyPassword(
+    DEFAULT_INITIAL_PASSWORD,
+    cred.passwordHash,
+  );
+  return {
+    accountStatus,
+    mustChangePassword,
+    usesDefaultPassword,
+    defaultPassword: usesDefaultPassword ? DEFAULT_INITIAL_PASSWORD : null,
+    credentialStatus: usesDefaultPassword ? 'default' : 'custom',
+  };
 }
 
 function mapSettingsRow(
@@ -391,24 +477,14 @@ export async function registerOrganizationWithInitialAdmin(input: {
   const resolvedPrefix = deriveOrgPrefixFromCode(normalizedCode, input.orgPrefix);
   const env = getServerEnv();
 
-  const useActivationInviteFlow = Boolean(
-    input.sendActivationInvite &&
-      !input.issueTemporaryPassword &&
-      (!input.initialAdminPassword || !input.initialAdminPassword.trim()),
-  );
+  // Team Admins activate immediately and log in with UID + password only (no email activation or forced password change).
+  const useActivationInviteFlow = false;
 
   const allowAutoCreateAdmin =
     input.createInitialAdmin !== false && !input.initialAdminUserId;
 
-  const strictMustChangePassword = Boolean(
-    !useActivationInviteFlow && input.issueTemporaryPassword === true,
-  );
-  const enableOptionalFirstLoginChange = Boolean(
-    !useActivationInviteFlow &&
-      !strictMustChangePassword &&
-      input.optionalInitialPasswordChange !== false &&
-      (allowAutoCreateAdmin || Boolean(input.initialAdminPassword)),
-  );
+  const strictMustChangePassword = false;
+  const enableOptionalFirstLoginChange = false;
 
   let generatedInitialPassword: string | undefined;
   let passwordHashToProvision: string | null = null;
@@ -545,6 +621,10 @@ export async function registerOrganizationWithInitialAdmin(input: {
       }
 
       const now = new Date();
+      const onboardingDeadline = addCalendarDaysUtc(
+        now,
+        OFFICIAL_ONBOARDING_INITIAL_DAYS,
+      );
       const [insertedOrg] = await tx
         .insert(organizations)
         .values({
@@ -570,8 +650,13 @@ export async function registerOrganizationWithInitialAdmin(input: {
             input.subscriptionReference?.trim() || 'PENDING-MODULE-003',
           subscriptionTier: 'foundation',
           subscriptionStatus: 'unverified',
+          organizationCreatedAt: now,
+          subscriptionCompletionDeadline: onboardingDeadline,
+          restrictedNotificationStartAt: onboardingDeadline,
+          onboardingSubscriptionStatus: 'PENDING_SUBSCRIPTION',
           seatLimit: 10,
           primaryAdminUserId: adminUser?.id ?? null,
+          firstLoginCompletedAt: now,
         })
         .returning();
 
@@ -1021,21 +1106,68 @@ export async function listOrganizationsAdvancedPaginated(input: {
             assignedUid: users.assignedUid,
             email: users.email,
             displayName: users.displayName,
+            accountStatus: users.accountStatus,
+            platformRole: users.platformRole,
           })
           .from(users)
           .where(inArray(users.id, adminIds));
 
-        for (const admin of adminUsers) {
-          primaryAdminMap.set(admin.id, {
-            userId: String(admin.id),
-            loginId: admin.loginId ?? null,
-            assignedUid: admin.assignedUid ?? null,
-            email: admin.email,
-            displayName: admin.displayName,
-            role: 'org_admin',
-            status: 'active',
-          });
+        const credByUserId = new Map<
+          number,
+          {
+            passwordHash: string;
+            mustChangePassword: boolean;
+            tempPasswordExpiresAt: Date | null;
+          }
+        >();
+
+        if (input.platformRole === 'super_admin') {
+          const credRows = await db
+            .select({
+              userId: userCredentials.userId,
+              passwordHash: userCredentials.passwordHash,
+              mustChangePassword: userCredentials.mustChangePassword,
+              tempPasswordExpiresAt: userCredentials.tempPasswordExpiresAt,
+            })
+            .from(userCredentials)
+            .where(inArray(userCredentials.userId, adminIds));
+
+          for (const cred of credRows) {
+            credByUserId.set(cred.userId, cred);
+          }
         }
+
+        await Promise.all(
+          adminUsers.map(async (admin) => {
+            const isProtectedSuperAdmin =
+              admin.platformRole === 'super_admin' ||
+              isLockedSuperAdminEmail(admin.email);
+            const baseSummary: OrganizationAdminSummary = {
+              userId: String(admin.id),
+              loginId: admin.loginId ?? null,
+              assignedUid: admin.assignedUid ?? null,
+              email: admin.email,
+              displayName: admin.displayName,
+              role: 'org_admin',
+              status:
+                admin.accountStatus === 'pending_activation' ||
+                admin.accountStatus === 'invited'
+                  ? 'invited'
+                  : 'active',
+              isProtectedSuperAdmin,
+            };
+
+            if (input.platformRole === 'super_admin' && !isProtectedSuperAdmin) {
+              const credMeta = await resolveAdminCredentialMeta(
+                admin.accountStatus,
+                credByUserId.get(admin.id),
+              );
+              Object.assign(baseSummary, credMeta);
+            }
+
+            primaryAdminMap.set(admin.id, baseSummary);
+          }),
+        );
       }
     }
 
@@ -1065,6 +1197,7 @@ export async function listOrganizationsAdvancedPaginated(input: {
 
 export async function getOrganizationProfileById(
   organizationId: number,
+  options?: { includeSuperAdminCredentialMeta?: boolean },
 ): Promise<OrganizationProfileDetails | null> {
   try {
     const orgRows = await db
@@ -1125,6 +1258,7 @@ export async function getOrganizationProfileById(
       );
 
     let primaryAdmin: OrganizationAdminSummary | null = null;
+    let primaryAdminAccountStatus = 'active';
     if (org.primaryAdminUserId !== null) {
       const adminRows = await db
         .select({
@@ -1133,12 +1267,15 @@ export async function getOrganizationProfileById(
           assignedUid: users.assignedUid,
           email: users.email,
           displayName: users.displayName,
+          accountStatus: users.accountStatus,
+          platformRole: users.platformRole,
         })
         .from(users)
         .where(eq(users.id, org.primaryAdminUserId))
         .limit(1);
 
       if (adminRows[0]) {
+        primaryAdminAccountStatus = adminRows[0].accountStatus;
         primaryAdmin = {
           userId: String(adminRows[0].id),
           loginId: adminRows[0].loginId ?? null,
@@ -1146,7 +1283,14 @@ export async function getOrganizationProfileById(
           email: adminRows[0].email,
           displayName: adminRows[0].displayName,
           role: 'org_admin',
-          status: 'active',
+          status:
+            adminRows[0].accountStatus === 'pending_activation' ||
+            adminRows[0].accountStatus === 'invited'
+              ? 'invited'
+              : 'active',
+          isProtectedSuperAdmin:
+            adminRows[0].platformRole === 'super_admin' ||
+            isLockedSuperAdminEmail(adminRows[0].email),
         };
       }
     }
@@ -1159,6 +1303,8 @@ export async function getOrganizationProfileById(
           assignedUid: users.assignedUid,
           email: users.email,
           displayName: users.displayName,
+          accountStatus: users.accountStatus,
+          platformRole: users.platformRole,
         })
         .from(organizationMemberships)
         .innerJoin(users, eq(organizationMemberships.userId, users.id))
@@ -1172,6 +1318,7 @@ export async function getOrganizationProfileById(
         .limit(1);
 
       if (fallbackAdminRows[0]) {
+        primaryAdminAccountStatus = fallbackAdminRows[0].accountStatus;
         primaryAdmin = {
           userId: String(fallbackAdminRows[0].userId),
           loginId: fallbackAdminRows[0].loginId ?? null,
@@ -1180,8 +1327,36 @@ export async function getOrganizationProfileById(
           displayName: fallbackAdminRows[0].displayName,
           role: 'org_admin',
           status: 'active',
+          isProtectedSuperAdmin:
+            fallbackAdminRows[0].platformRole === 'super_admin' ||
+            isLockedSuperAdminEmail(fallbackAdminRows[0].email),
         };
       }
+    }
+
+    if (
+      primaryAdmin &&
+      !primaryAdmin.isProtectedSuperAdmin &&
+      options?.includeSuperAdminCredentialMeta
+    ) {
+      const [credRow] = await db
+        .select({
+          passwordHash: userCredentials.passwordHash,
+          mustChangePassword: userCredentials.mustChangePassword,
+          tempPasswordExpiresAt: userCredentials.tempPasswordExpiresAt,
+        })
+        .from(userCredentials)
+        .where(eq(userCredentials.userId, Number(primaryAdmin.userId)))
+        .limit(1);
+
+      const credMeta = await resolveAdminCredentialMeta(
+        primaryAdminAccountStatus,
+        credRow,
+      );
+      primaryAdmin = {
+        ...primaryAdmin,
+        ...credMeta,
+      };
     }
 
     const userCount = Number(totalUsersRow?.total ?? 0);
@@ -1981,6 +2156,30 @@ export async function correctOrganizationEmailIdentity(input: {
     let primaryAdminSynced = false;
 
     if (input.syncPrimaryAdminEmail && existing.primaryAdminUserId !== null) {
+      const [primaryAdmin] = await tx
+        .select({ id: users.id, email: users.email, platformRole: users.platformRole })
+        .from(users)
+        .where(eq(users.id, existing.primaryAdminUserId))
+        .limit(1);
+
+      if (
+        primaryAdmin &&
+        (primaryAdmin.platformRole === 'super_admin' ||
+          isLockedSuperAdminEmail(primaryAdmin.email))
+      ) {
+        throw new OrganizationDomainError(
+          'CANNOT_DOWNGRADE_SUPER_ADMIN',
+          `The permanent Super Admin email (${LOCKED_SUPER_ADMIN_EMAIL}) cannot be modified.`,
+        );
+      }
+
+      if (isLockedSuperAdminEmail(normalizedNewEmail)) {
+        throw new OrganizationDomainError(
+          'DUPLICATE_CONTACT_EMAIL',
+          `${LOCKED_SUPER_ADMIN_EMAIL} is reserved exclusively for the platform Super Admin account.`,
+        );
+      }
+
       const [dupUser] = await tx
         .select({ id: users.id })
         .from(users)
@@ -2241,9 +2440,205 @@ export async function getOrganizationDeleteImpact(
   };
 }
 
+export async function resetOrganizationPrimaryAdminCredentials(input: {
+  organizationId: number;
+  mode: 'default' | 'custom';
+  newPassword?: string | null;
+  actorUserId: number;
+}): Promise<ResetOrganizationAdminCredentialsResult> {
+  let rawPasswordToHash = DEFAULT_INITIAL_PASSWORD;
+  if (input.mode === 'custom') {
+    const candidate = input.newPassword?.trim() ?? '';
+    const strength = validatePasswordStrength(candidate);
+    if (!strength.valid) {
+      throw new OrganizationDomainError(
+        'INVALID_INITIAL_ADMIN_DATA',
+        strength.errors.join(' '),
+      );
+    }
+    rawPasswordToHash = candidate;
+  }
+
+  const newPasswordHash = await hashPassword(rawPasswordToHash);
+  const now = new Date();
+
+  return db.transaction(async (tx) => {
+    const [org] = await tx
+      .select()
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.id, input.organizationId),
+          isNull(organizations.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!org) {
+      throw new OrganizationDomainError(
+        'ORG_NOT_FOUND',
+        'Organization was not found.',
+      );
+    }
+
+    let adminUser: typeof users.$inferSelect | undefined;
+    if (org.primaryAdminUserId !== null) {
+      [adminUser] = await tx
+        .select()
+        .from(users)
+        .where(eq(users.id, org.primaryAdminUserId))
+        .limit(1);
+    }
+
+    if (!adminUser) {
+      const [fallback] = await tx
+        .select({ user: users })
+        .from(organizationMemberships)
+        .innerJoin(users, eq(organizationMemberships.userId, users.id))
+        .where(
+          and(
+            eq(organizationMemberships.organizationId, input.organizationId),
+            eq(organizationMemberships.role, 'org_admin'),
+            ne(organizationMemberships.status, 'revoked'),
+            ne(users.platformRole, 'super_admin'),
+          ),
+        )
+        .limit(1);
+      adminUser = fallback?.user;
+    }
+
+    if (!adminUser) {
+      throw new OrganizationDomainError(
+        'TARGET_USER_NOT_FOUND',
+        'No primary Team Admin account is assigned to this organization.',
+      );
+    }
+
+    if (
+      adminUser.platformRole === 'super_admin' ||
+      isLockedSuperAdminEmail(adminUser.email)
+    ) {
+      throw new OrganizationDomainError(
+        'CANNOT_DOWNGRADE_SUPER_ADMIN',
+        'Super Admin account passwords cannot be reset from the organization panel. Assign a dedicated Team Admin to this organization first.',
+      );
+    }
+
+    if (
+      adminUser.accountStatus === 'pending_activation' ||
+      adminUser.accountStatus === 'invited' ||
+      adminUser.accountStatus === 'locked'
+    ) {
+      const [activated] = await tx
+        .update(users)
+        .set({ accountStatus: 'active', updatedAt: now })
+        .where(eq(users.id, adminUser.id))
+        .returning();
+      adminUser = activated;
+    }
+
+    const [existingMembership] = await tx
+      .select()
+      .from(organizationMemberships)
+      .where(
+        and(
+          eq(organizationMemberships.organizationId, org.id),
+          eq(organizationMemberships.userId, adminUser.id),
+        ),
+      )
+      .limit(1);
+
+    if (!existingMembership) {
+      throw new OrganizationDomainError(
+        'MEMBERSHIP_MISSING',
+        'The assigned primary Team Admin is missing an organization membership record. Re-assign the Team Admin through organization administration before resetting credentials.',
+      );
+    }
+
+    let membershipStatus = normalizeMembershipStatus(existingMembership.status);
+    if (membershipStatus === 'invited') {
+      await tx
+        .update(organizationMemberships)
+        .set({ status: 'active', updatedAt: now })
+        .where(eq(organizationMemberships.id, existingMembership.id));
+      membershipStatus = 'active';
+    }
+
+    await tx
+      .insert(userCredentials)
+      .values({
+        userId: adminUser.id,
+        passwordHash: newPasswordHash,
+        algorithm: 'scrypt',
+        failedAttempts: 0,
+        lockedUntil: null,
+        mustChangePassword: false,
+        optionalPasswordChange: false,
+        tempPasswordExpiresAt: null,
+        passwordChangedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [userCredentials.userId],
+        set: {
+          passwordHash: newPasswordHash,
+          algorithm: 'scrypt',
+          failedAttempts: 0,
+          lockedUntil: null,
+          mustChangePassword: false,
+          optionalPasswordChange: false,
+          tempPasswordExpiresAt: null,
+          passwordChangedAt: now,
+          updatedAt: now,
+        },
+      });
+
+    const revokedRows = await tx
+      .update(authSessions)
+      .set({
+        revokedAt: now,
+        revokedReason: 'admin_credential_reset',
+      })
+      .where(
+        and(
+          eq(authSessions.userId, adminUser.id),
+          isNull(authSessions.revokedAt),
+        ),
+      )
+      .returning({ id: authSessions.id });
+
+    const usesDefaultPassword = input.mode === 'default';
+    return {
+      organizationId: String(org.id),
+      organizationName: org.name,
+      orgUid: org.orgUid ?? null,
+      organizationEmail: org.contactEmail ?? null,
+      primaryAdmin: {
+        userId: String(adminUser.id),
+        loginId: adminUser.loginId ?? null,
+        assignedUid: adminUser.assignedUid ?? null,
+        email: adminUser.email,
+        displayName: adminUser.displayName,
+        role: normalizeMemberRole(existingMembership.role),
+        status: membershipStatus,
+        accountStatus: normalizeAccountStatus(adminUser.accountStatus),
+        mustChangePassword: false,
+        usesDefaultPassword,
+        defaultPassword: usesDefaultPassword ? DEFAULT_INITIAL_PASSWORD : null,
+        credentialStatus: usesDefaultPassword ? 'default' : 'custom',
+      },
+      mode: input.mode,
+      defaultPassword: usesDefaultPassword ? DEFAULT_INITIAL_PASSWORD : null,
+      revokedSessions: revokedRows.length,
+    };
+  });
+}
+
 export async function deleteOrArchiveOrganization(input: {
   organizationId: number;
   mode: 'delete' | 'archive';
+  force?: boolean;
   reason?: string | null;
   actorUserId: number;
 }): Promise<{
@@ -2259,7 +2654,7 @@ export async function deleteOrArchiveOrganization(input: {
     );
   }
 
-  if (input.mode === 'delete' && !impact.canHardDelete) {
+  if (input.mode === 'delete' && !impact.canHardDelete && !input.force) {
     throw new OrganizationDomainError(
       'DELETE_BLOCKED',
       `Organization cannot be deleted because protected records exist (${impact.blockReasons.join('; ')}). Suspend, close, or archive this organization instead to preserve history.`,

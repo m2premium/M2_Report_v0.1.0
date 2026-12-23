@@ -8,6 +8,7 @@ import { getServerEnv } from '../config/env.ts';
 export interface CentralForwardingEnvelope {
   readonly idempotencyKey: string;
   readonly organizationId: string;
+  readonly organizationUid?: string | null;
   readonly organizationCode: string;
   readonly organizationName: string;
   readonly submissionId: string;
@@ -23,6 +24,11 @@ export interface CentralForwardingEnvelope {
   readonly submittedByUserId: string;
   readonly approvedByUserId: string | null;
   readonly approvedAt: string | null;
+}
+
+export interface EphemeralServerCredentials {
+  readonly username: string;
+  readonly password: string;
 }
 
 export interface CentralForwardingDispatchResult {
@@ -46,6 +52,7 @@ export interface CentralServerTransport {
   getTargetEndpointLabel(): string;
   forwardApprovedSubmission(
     envelope: CentralForwardingEnvelope,
+    ephemeralOrgAuth?: EphemeralServerCredentials,
   ): Promise<CentralForwardingDispatchResult>;
 }
 
@@ -111,6 +118,7 @@ export class HttpCentralServerClient implements CentralServerTransport {
 
   public async forwardApprovedSubmission(
     envelope: CentralForwardingEnvelope,
+    ephemeralOrgAuth?: EphemeralServerCredentials,
   ): Promise<CentralForwardingDispatchResult> {
     const startedAt = Date.now();
     const env = getServerEnv();
@@ -147,12 +155,24 @@ export class HttpCentralServerClient implements CentralServerTransport {
       Accept: 'application/json',
       'X-Idempotency-Key': envelope.idempotencyKey,
       'X-M2-Organization-Id': envelope.organizationId,
+      'X-M2-Organization-Uid':
+        envelope.organizationUid || envelope.organizationCode,
       'X-M2-Organization-Code': envelope.organizationCode,
       'X-M2-Timestamp': timestamp,
     };
 
+    if (ephemeralOrgAuth?.username) {
+      headers['X-M2-Server-Username'] = ephemeralOrgAuth.username;
+    }
+
     if (env.centralServerApiToken) {
       headers.Authorization = `Bearer ${env.centralServerApiToken}`;
+    } else if (ephemeralOrgAuth?.username && ephemeralOrgAuth?.password) {
+      const encoded = Buffer.from(
+        `${ephemeralOrgAuth.username}:${ephemeralOrgAuth.password}`,
+        'utf8',
+      ).toString('base64');
+      headers.Authorization = `Basic ${encoded}`;
     }
     if (env.centralServerHmacSecret) {
       const sigPayload = `${timestamp}.${envelope.idempotencyKey}.${bodyString}`;

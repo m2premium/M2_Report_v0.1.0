@@ -60,6 +60,7 @@ const ReportCategorySchema = z.enum([
   'organization_activities',
   'analysis_results',
   'synchronization_activities',
+  'attendance_activities',
 ]);
 
 const DashboardQuerySchema = z.object({

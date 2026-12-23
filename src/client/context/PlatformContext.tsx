@@ -577,7 +577,8 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     }
 
     let cancelled = false;
-    void (async () => {
+    const runBackgroundSyncIfReady = async () => {
+      if (cancelled || syncInFlightRef.current) return;
       try {
         const store = getDefaultCollectOfflineStore();
         const drafts = await store.listDraftsForOrg(
@@ -601,10 +602,21 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
       } catch {
         // Non-blocking background sync check
       }
-    })();
+    };
+
+    void runBackgroundSyncIfReady();
+    const retryInterval =
+      typeof window !== 'undefined'
+        ? window.setInterval(() => {
+            void runBackgroundSyncIfReady();
+          }, 30_000)
+        : null;
 
     return () => {
       cancelled = true;
+      if (retryInterval !== null && typeof window !== 'undefined') {
+        window.clearInterval(retryInterval);
+      }
     };
   }, [
     activeOrganizationId,

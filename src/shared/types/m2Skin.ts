@@ -5,7 +5,10 @@ export type M2ThemeId =
   | 'carbon_orange'
   | 'arctic_white'
   | 'black_gold'
-  | 'm2_blue';
+  | 'm2_blue'
+  | 'cosmic_violet'
+  | 'aurora_sapphire'
+  | 'crimson_plasma';
 
 export type M2ThemeMode = 'dark' | 'light';
 
@@ -127,3 +130,17 @@ export interface M2ThemeSyncEvent {
   readonly state: M2GlobalThemeState;
   readonly timestamp: string;
 }
+
+export interface M2RoleHeaderTokenSpec {
+  readonly role: 'super_admin' | 'org_admin' | 'org_user';
+  readonly roleCode: 'SUPER_ADMIN' | 'TEAM_ADMIN' | 'ORGANIZATION_USER';
+  readonly label: 'SUPER ADMIN' | 'TEAM ADMIN' | 'ORGANIZATION USER';
+  readonly colorName: string;
+  readonly bg: string;
+  readonly text: string;
+  readonly icon: string;
+  readonly border: string;
+  readonly badgeBg: string;
+  readonly badgeBorder: string;
+}
+

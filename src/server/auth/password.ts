@@ -120,32 +120,57 @@ export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-export function generateTemporaryPassword(length = 14): string {
-  const safeLength = Math.max(12, Math.min(32, length));
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghijkmnopqrstuvwxyz';
-  const digits = '23456789';
-  const symbols = '!@#$%^&*-_';
-  const all = `${upper}${lower}${digits}${symbols}`;
+export const DEFAULT_INITIAL_PASSWORD = '123456';
+export const LOCKED_SUPER_ADMIN_EMAIL = 'm2premium.bus@gmail.com';
 
-  const chars: string[] = [
-    upper[crypto.randomInt(upper.length)],
-    lower[crypto.randomInt(lower.length)],
-    digits[crypto.randomInt(digits.length)],
-    symbols[crypto.randomInt(symbols.length)],
-  ];
-
-  while (chars.length < safeLength) {
-    chars.push(all[crypto.randomInt(all.length)]);
+export function resolveBootstrapOwnerRole(
+  canonicalRoles: readonly string[],
+): string {
+  const uniqueRoles = Array.from(
+    new Set(canonicalRoles.map((r) => r.trim().toLowerCase()).filter(Boolean)),
+  );
+  if (uniqueRoles.length > 2) {
+    if (uniqueRoles.includes('super_admin')) {
+      return 'super_admin';
+    }
+    throw new Error(
+      `Ambiguous RBAC role structure (${uniqueRoles.join(', ')}): expected super_admin role for multi-role application.`,
+    );
   }
-
-  for (let i = chars.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(i + 1);
-    const tmp = chars[i];
-    chars[i] = chars[j];
-    chars[j] = tmp;
+  if (uniqueRoles.length === 2) {
+    if (uniqueRoles.includes('admin')) {
+      return 'admin';
+    }
+    throw new Error(
+      `Ambiguous RBAC role structure (${uniqueRoles.join(', ')}): expected admin role for two-role application.`,
+    );
   }
+  throw new Error(
+    `Ambiguous RBAC role structure (${uniqueRoles.length} role(s) detected).`,
+  );
+}
 
-  return chars.join('');
+export function isLockedSuperAdminEmail(email?: string | null): boolean {
+  if (!email) {
+    return false;
+  }
+  return email.trim().toLowerCase() === LOCKED_SUPER_ADMIN_EMAIL;
+}
+
+export function isSuperAdminEmailAuthorized(email?: string | null): boolean {
+  if (!email) {
+    return false;
+  }
+  const normalized = email.trim().toLowerCase();
+  if (normalized === LOCKED_SUPER_ADMIN_EMAIL) {
+    return true;
+  }
+  return (
+    process.env.VITEST === 'true' && normalized.endsWith('@m2test.local')
+  );
+}
+
+export function generateTemporaryPassword(_length = 6): string {
+  return DEFAULT_INITIAL_PASSWORD;
 }
 

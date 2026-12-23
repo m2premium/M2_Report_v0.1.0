@@ -155,6 +155,8 @@ export default function RolesAccessView() {
                     <tbody className="divide-y divide-slate-100">
                       {data.users.items.map((u) => {
                         const isSelf = principal?.userId === u.id;
+                        const isLockedSuper =
+                          u.email.toLowerCase() === 'm2premium.bus@gmail.com';
                         return (
                           <tr key={u.id} className="hover:bg-slate-50">
                             <td className="py-3 px-4">
@@ -178,7 +180,9 @@ export default function RolesAccessView() {
                               <select
                                 aria-label={`Platform role for ${u.email}`}
                                 value={u.platformRole}
-                                disabled={isSelf || updatingUserId === u.id}
+                                disabled={
+                                  isSelf || isLockedSuper || updatingUserId === u.id
+                                }
                                 onChange={(e) =>
                                   void handleAssignRole(
                                     u.id,
@@ -187,7 +191,11 @@ export default function RolesAccessView() {
                                 }
                                 className="min-h-[38px] px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded-lg disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-blue-700"
                               >
-                                <option value="super_admin">Super Admin</option>
+                                {isLockedSuper || u.platformRole === 'super_admin' ? (
+                                  <option value="super_admin">
+                                    Super Admin (Locked Default)
+                                  </option>
+                                ) : null}
                                 <option value="org_admin">
                                   Team Admin
                                 </option>

@@ -11,6 +11,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { isModuleVisibleForRole } from '../../shared/registry/moduleRegistry.ts';
 import type { GranularPermissionCode } from '../../shared/types/tenant.ts';
 import { getRoleDisplayLabel, type NavViewId } from '../config/navigation.ts';
 import { usePlatform } from '../context/PlatformContext.tsx';
@@ -88,6 +89,7 @@ const GUIDE_TOPICS: readonly GuideTopic[] = [
       'Monitor queued offline submissions, resolve version conflicts, and track background export/report jobs.',
     targetView: 'sync_jobs',
     icon: RefreshCw,
+    roles: ['super_admin'],
     steps: [
       'Inspect pending offline drafts and server sync logs in Synchronization.',
       'Resolve any items flagged as CONFLICT or REQUIRES_REVIEW by choosing the latest form or keeping local values.',
@@ -155,7 +157,11 @@ export default function HelpSupportView({
   const authorizedModuleIds = useMemo(() => {
     return new Set(
       modules
-        .filter((m) => effectiveRole !== 'org_user' || m.authorized !== false)
+        .filter(
+          (m) =>
+            isModuleVisibleForRole(m.id, effectiveRole) &&
+            (effectiveRole !== 'org_user' || m.authorized !== false),
+        )
         .map((m) => m.id),
     );
   }, [modules, effectiveRole]);

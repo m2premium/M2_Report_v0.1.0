@@ -121,17 +121,34 @@ export function ChangePasswordGate({
           </button>
         </div>
         <div className="p-6 sm:p-7 space-y-5">
-          {isOptional && permanentOrgUid ? (
+          {isOptional &&
+          (effectiveRole === 'org_user' ? principal?.assignedUid : permanentOrgUid) ? (
             <div className="bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5 text-xs text-blue-950 space-y-1">
-              <p className="font-semibold">
-                Organization Verified — Permanent Login UID:{' '}
-                <span className="font-mono font-bold select-all">
-                  {permanentOrgUid}
-                </span>
-              </p>
-              <p className="text-blue-900">
-                Save this Organization UID. For all subsequent logins, use ONLY this Organization UID and your password (whether you change your password now or continue as-is).
-              </p>
+              {effectiveRole === 'org_user' && principal?.assignedUid ? (
+                <>
+                  <p className="font-semibold">
+                    Permanent User UID:{' '}
+                    <span className="font-mono font-bold select-all">
+                      {principal.assignedUid}
+                    </span>
+                  </p>
+                  <p className="text-blue-900">
+                    Your User UID is your permanent login identity. Use your User UID and password whenever you log in (email is not required).
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-semibold">
+                    Organization Verified — Permanent Login UID:{' '}
+                    <span className="font-mono font-bold select-all">
+                      {permanentOrgUid}
+                    </span>
+                  </p>
+                  <p className="text-blue-900">
+                    Save this Organization UID. For all subsequent logins, use ONLY this Organization UID and your password (whether you change your password now or continue as-is).
+                  </p>
+                </>
+              )}
             </div>
           ) : null}
 

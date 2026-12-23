@@ -1,4 +1,5 @@
 import type { AnalysisChartProjection } from './analysis.ts';
+import type { OnboardingSubscriptionSummary } from './subscriptionRequest.ts';
 import type { ExportJobRecord, OrganizationStatus, PlatformRole } from './tenant.ts';
 
 export type DateRangePreset =
@@ -24,7 +25,8 @@ export type ReportCategoryId =
   | 'user_activities'
   | 'organization_activities'
   | 'analysis_results'
-  | 'synchronization_activities';
+  | 'synchronization_activities'
+  | 'attendance_activities';
 
 export type ReportRunStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
 
@@ -79,7 +81,9 @@ export interface DashboardShortcut {
     | 'exports'
     | 'org_profile'
     | 'audit'
-    | 'activity';
+    | 'activity'
+    | 'attendance_gps'
+    | 'notifications';
 }
 
 export interface SuperAdminOrganizationFilterOption {
@@ -155,6 +159,24 @@ export interface OrgAdminDashboardData {
     readonly organizationType: string;
     readonly subscriptionTier: string;
     readonly subscriptionStatus: string;
+    readonly subscriptionSummary?: {
+      readonly isActive: boolean;
+      readonly isRestricted: boolean;
+      readonly status: string;
+      readonly displayStatus: string;
+      readonly effectiveAccessStatus?: string;
+      readonly planName: string | null;
+      readonly tierCode: string | null;
+      readonly durationLabel: string | null;
+      readonly expiresAt: string | null;
+      readonly paidExpiresAt?: string | null;
+      readonly gracePeriodDays?: number;
+      readonly graceExpiresAt?: string | null;
+      readonly inGracePeriod?: boolean;
+      readonly graceDaysRemaining?: number;
+      readonly approvedMaxUsers?: number | null;
+    };
+    readonly onboardingSubscription?: OnboardingSubscriptionSummary;
   };
   readonly dateRange: ResolvedDateRange;
   readonly appliedFilters: {
@@ -163,6 +185,12 @@ export interface OrgAdminDashboardData {
   readonly kpis: {
     readonly totalUsers: number;
     readonly activeUsers: number;
+    readonly suspendedUsers?: number;
+    readonly pendingRegistrationRequests?: number;
+    readonly activeRegistrationLinks?: number;
+    readonly attendancePresentToday?: number;
+    readonly attendanceCurrentlyWorking?: number;
+    readonly attendanceExceptionsCount?: number;
     readonly totalValidationTasks: number;
     readonly totalValidationReports: number;
     readonly totalCollectForms: number;

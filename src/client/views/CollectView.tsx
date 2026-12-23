@@ -2,6 +2,7 @@ import {
   CloudDownload,
   ClipboardList,
   Database,
+  Plus,
   RefreshCw,
   Settings2,
   UploadCloud,
@@ -10,6 +11,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type {
   CollectCachedFormVersion,
   CollectFormRecord,
+  CollectFormReleaseResultItem,
   CollectFormSourceRecord,
   CollectLocalDraft,
   CollectSubmissionRecord,
@@ -20,6 +22,7 @@ import type { PaginatedResult } from '../../shared/types/common.ts';
 import { CollectFormRenderer } from '../components/collect/CollectFormRenderer.tsx';
 import { CollectRecordsPanel } from '../components/collect/CollectRecordsPanel.tsx';
 import { DraftsUpdatePanel } from '../components/collect/DraftsUpdatePanel.tsx';
+import { FormBuilderModal } from '../components/collect/FormBuilderModal.tsx';
 import { FormsManagerPanel } from '../components/collect/FormsManagerPanel.tsx';
 import { SyncQueuePanel } from '../components/collect/SyncQueuePanel.tsx';
 import {
@@ -62,7 +65,11 @@ export default function CollectView() {
   const isAdmin =
     effectiveRole === 'super_admin' || effectiveRole === 'org_admin';
 
-  const [activeTab, setActiveTab] = useState<CollectTab>('capture');
+  const [activeTab, setActiveTab] = useState<CollectTab>(() =>
+    !activeOrganizationId && effectiveRole === 'super_admin'
+      ? 'manage'
+      : 'capture',
+  );
   const [forms, setForms] = useState<CollectFormRecord[]>([]);
   const [sources, setSources] = useState<CollectFormSourceRecord[]>([]);
   const [cachedForms, setCachedForms] = useState<CollectCachedFormVersion[]>(
@@ -89,6 +96,7 @@ export default function CollectView() {
   const [notice, setNotice] = useState<string | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [showCaptureBuilder, setShowCaptureBuilder] = useState(false);
   const [lastUpdateResult, setLastUpdateResult] =
     useState<ManualUpdateResult | null>(null);
 
@@ -168,6 +176,12 @@ export default function CollectView() {
     recordsPageNum,
     refreshLocalOfflineData,
   ]);
+
+  useEffect(() => {
+    if (!activeOrganizationId && effectiveRole === 'super_admin') {
+      setActiveTab('manage');
+    }
+  }, [activeOrganizationId, effectiveRole]);
 
   useEffect(() => {
     void loadWorkspaceData();
@@ -316,7 +330,7 @@ export default function CollectView() {
     }
   };
 
-  if (!activeOrganizationId) {
+  if (!activeOrganizationId && effectiveRole !== 'super_admin') {
     return (
       <EmptyState
         title="No active organization selected"
@@ -325,7 +339,12 @@ export default function CollectView() {
     );
   }
 
-  if (loading && forms.length === 0 && cachedForms.length === 0) {
+  if (
+    activeOrganizationId &&
+    loading &&
+    forms.length === 0 &&
+    cachedForms.length === 0
+  ) {
     return <LoadingState label="Loading M2 Collect workspace..." rows={3} />;
   }
 
@@ -358,21 +377,23 @@ export default function CollectView() {
             Field Data Collection
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-blue-100">
-            Capture offline-resilient records with nested repeats, GPS, and attachments, then sync to Organization Admin approval and exports.
+            Capture offline-resilient records with live calculations, GPS, and attachments — automatically routed to Organization Admin and organization storage.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={!isOnline || checkingUpdates}
-          onClick={() => void handleManualUpdateCheck()}
-          className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`w-4 h-4 ${checkingUpdates ? 'animate-spin' : ''}`}
-          />
-          <span>Update Forms</span>
-        </button>
+        {activeOrganizationId ? (
+          <button
+            type="button"
+            disabled={!isOnline || checkingUpdates}
+            onClick={() => void handleManualUpdateCheck()}
+            className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${checkingUpdates ? 'animate-spin' : ''}`}
+            />
+            <span>Update Forms</span>
+          </button>
+        ) : null}
       </section>
 
       {error ? <ErrorState message={error} /> : null}
@@ -385,47 +406,51 @@ export default function CollectView() {
         aria-label="M2 Collect sections"
         className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-blue-200"
       >
-        <button
-          type="button"
-          aria-selected={activeTab === 'capture'}
-          onClick={() => setActiveTab('capture')}
-          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-        >
-          <ClipboardList className="w-4 h-4" />
-          <span>Capture & Forms</span>
-        </button>
+        {activeOrganizationId ? (
+          <>
+            <button
+              type="button"
+              aria-selected={activeTab === 'capture'}
+              onClick={() => setActiveTab('capture')}
+              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>Capture & Forms</span>
+            </button>
 
-        <button
-          type="button"
-          aria-selected={activeTab === 'offline'}
-          onClick={() => setActiveTab('offline')}
-          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-        >
-          <CloudDownload className="w-4 h-4" />
-          <span>
-            Offline & Drafts ({drafts.filter((d) => d.syncState === 'DRAFT').length})
-          </span>
-        </button>
+            <button
+              type="button"
+              aria-selected={activeTab === 'offline'}
+              onClick={() => setActiveTab('offline')}
+              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <CloudDownload className="w-4 h-4" />
+              <span>
+                Offline & Drafts ({drafts.filter((d) => d.syncState === 'DRAFT').length})
+              </span>
+            </button>
 
-        <button
-          type="button"
-          aria-selected={activeTab === 'queue'}
-          onClick={() => setActiveTab('queue')}
-          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-        >
-          <UploadCloud className="w-4 h-4" />
-          <span>Sync Queue ({waitingCount})</span>
-        </button>
+            <button
+              type="button"
+              aria-selected={activeTab === 'queue'}
+              onClick={() => setActiveTab('queue')}
+              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <UploadCloud className="w-4 h-4" />
+              <span>Sync Queue ({waitingCount})</span>
+            </button>
 
-        <button
-          type="button"
-          aria-selected={activeTab === 'records'}
-          onClick={() => setActiveTab('records')}
-          className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-        >
-          <Database className="w-4 h-4" />
-          <span>Records & Submit</span>
-        </button>
+            <button
+              type="button"
+              aria-selected={activeTab === 'records'}
+              onClick={() => setActiveTab('records')}
+              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Database className="w-4 h-4" />
+              <span>Records & Exports</span>
+            </button>
+          </>
+        ) : null}
 
         {isAdmin ? (
           <button
@@ -435,13 +460,17 @@ export default function CollectView() {
             className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
           >
             <Settings2 className="w-4 h-4" />
-            <span>Manage Forms & Sources</span>
+            <span>
+              {activeOrganizationId
+                ? 'Manage Forms & Sources'
+                : 'Form Builder & Multi-Org Release'}
+            </span>
           </button>
         ) : null}
       </nav>
 
       {/* Tab Content */}
-      {activeTab === 'capture' ? (
+      {activeTab === 'capture' && activeOrganizationId ? (
         activeCapture ? (
           <CollectFormRenderer
             cachedForm={activeCapture.cachedForm}
@@ -467,11 +496,25 @@ export default function CollectView() {
                   apiClient,
                   store,
                   localId: queuedDraft.localId,
+                  autoSubmitToAdmin: true,
                 });
                 if (syncRes.status === 'SYNCED') {
-                  setNotice(
-                    `Record synced cleanly (${syncRes.record?.recordCode ?? 'saved'}).`,
-                  );
+                  const parts: string[] = [
+                    `Report submitted (${syncRes.record?.recordCode ?? 'saved'}).`,
+                  ];
+                  if (syncRes.autoSubmittedSubmissionId) {
+                    parts.push('Sent to Organization Admin review queue.');
+                  }
+                  if (syncRes.archivedStorageFile?.safeName) {
+                    parts.push(
+                      `Saved to dedicated storage (${syncRes.archivedStorageFile.safeName}).`,
+                    );
+                  } else if (syncRes.storageArchiveError) {
+                    parts.push(
+                      `Storage archive notice: ${syncRes.storageArchiveError}`,
+                    );
+                  }
+                  setNotice(parts.join(' '));
                 } else if (syncRes.status === 'REQUIRES_REVIEW') {
                   setError(
                     syncRes.message ??
@@ -503,13 +546,50 @@ export default function CollectView() {
           />
         ) : (
           <div className="space-y-5">
+            {isAdmin ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900">
+                    {effectiveRole === 'super_admin'
+                      ? 'Field Collection Forms & Builder'
+                      : 'Active Collection Forms'}
+                  </p>
+                  <p className="text-xs text-slate-600">
+                    {effectiveRole === 'super_admin'
+                      ? 'Create a form here to connect it directly to Team Admin & User Collect dashboards, or fill any active form below.'
+                      : 'Select any assigned form below to capture field records online or offline.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowCaptureBuilder(true)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Build New Form</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('manage')}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  >
+                    <Settings2 className="w-3.5 h-3.5" />
+                    <span>Manage Forms</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             {activeFormsList.length === 0 && latestOfflineForms.length === 0 ? (
               <EmptyState
                 title="No forms assigned yet"
                 description={
-                  isAdmin
-                    ? 'Switch to "Manage Forms & Sources" to build an internal form or import from ODK, Kobo, XLSForm, or Google Forms.'
-                    : 'Ask your Organization Admin to assign a collection form to your account.'
+                  effectiveRole === 'super_admin'
+                    ? 'Click "Build New Form" above to create a field data collection form and connect it to Team Admin and User dashboards.'
+                    : isAdmin
+                      ? 'Click "Build New Form" above or switch to "Manage Forms & Sources" to build a form or import from ODK, Kobo, XLSForm, or Google Forms.'
+                      : 'Ask your Organization Admin to assign a collection form to your account.'
                 }
               />
             ) : (
@@ -579,7 +659,7 @@ export default function CollectView() {
             )}
           </div>
         )
-      ) : activeTab === 'offline' ? (
+      ) : activeTab === 'offline' && activeOrganizationId ? (
         <DraftsUpdatePanel
           cachedForms={cachedForms}
           drafts={drafts}
@@ -603,7 +683,7 @@ export default function CollectView() {
             await refreshLocalOfflineData();
           }}
         />
-      ) : activeTab === 'queue' ? (
+      ) : activeTab === 'queue' && activeOrganizationId ? (
         <SyncQueuePanel
           queueDrafts={queueDrafts}
           syncOperations={syncOperations}
@@ -665,6 +745,54 @@ export default function CollectView() {
           onReload={loadWorkspaceData}
           onDownloadOffline={handleDownloadFormOffline}
           onOpenCollectForm={handleOpenFormToFill}
+        />
+      ) : null}
+
+      {showCaptureBuilder && isAdmin ? (
+        <FormBuilderModal
+          mode="create"
+          onClose={() => setShowCaptureBuilder(false)}
+          onReleaseToOrgs={
+            effectiveRole === 'super_admin'
+              ? async (payload) => {
+                  const res = await apiClient.post<{
+                    totalOrganizations: number;
+                    released: CollectFormReleaseResultItem[];
+                  }>('/collect/admin/release-form', {
+                    formCode: payload.formCode,
+                    title: payload.title,
+                    description: payload.description,
+                    schema: payload.schema,
+                    versionLabel: payload.versionLabel,
+                    changelog: payload.changelog,
+                    assignToAllOrgUsers: payload.assignToAllOrgUsers,
+                    targetOrganizationIds: payload.targetOrganizationIds,
+                  });
+                  const orgNames = res.data.released
+                    .map((r) => r.organizationName)
+                    .join(', ');
+                  setNotice(
+                    `Created "${payload.title}" and connected it to ${res.data.totalOrganizations} organization(s): ${orgNames}.`,
+                  );
+                  setShowCaptureBuilder(false);
+                  await loadWorkspaceData();
+                }
+              : undefined
+          }
+          onSave={async (payload) => {
+            await apiClient.post('/collect/forms', {
+              formCode: payload.formCode,
+              title: payload.title,
+              description: payload.description,
+              schema: payload.schema,
+              versionLabel: payload.versionLabel,
+              changelog: payload.changelog,
+              assignToAllOrgUsers: payload.assignToAllOrgUsers,
+            });
+            setNotice(`Created and published "${payload.title}".`);
+            setShowCaptureBuilder(false);
+            await loadWorkspaceData();
+          }}
         />
       ) : null}
     </div>

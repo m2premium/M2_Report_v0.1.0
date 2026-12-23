@@ -87,7 +87,7 @@ export function createSecurityRouter(): Router {
     '/security/overview',
     requireAuth,
     resolveTenantContext({ required: false }),
-    requirePermission('module:security:access'),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const principal = req.principal!;
@@ -112,6 +112,7 @@ export function createSecurityRouter(): Router {
     '/security/health',
     requireAuth,
     resolveTenantContext({ required: false }),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const principal = req.principal!;
@@ -154,6 +155,7 @@ export function createSecurityRouter(): Router {
     '/security/audit/integrity',
     requireAuth,
     resolveTenantContext({ required: false }),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const principal = req.principal!;
@@ -188,7 +190,7 @@ export function createSecurityRouter(): Router {
     '/security/sessions',
     requireAuth,
     resolveTenantContext({ required: false }),
-    requirePermission('module:security:access'),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const principal = req.principal!;
@@ -214,7 +216,7 @@ export function createSecurityRouter(): Router {
     '/security/sessions/:sessionId/revoke',
     requireAuth,
     resolveTenantContext({ required: false }),
-    requirePermission('module:security:access'),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const sessionId = String(req.params.sessionId ?? '').trim();
@@ -251,7 +253,7 @@ export function createSecurityRouter(): Router {
     '/security/alerts',
     requireAuth,
     resolveTenantContext({ required: false }),
-    requirePermission('module:security:access'),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const parsed = AlertFilterSchema.safeParse(req.query);
@@ -284,6 +286,7 @@ export function createSecurityRouter(): Router {
     '/security/alerts/:alertId/acknowledge',
     requireAuth,
     resolveTenantContext({ required: false }),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const alertId = parsePositiveId(req.params.alertId, 'alert identifier');
@@ -303,6 +306,7 @@ export function createSecurityRouter(): Router {
           actorUserId: Number(principal.userId),
           actorRole: effectiveRole,
           organizationId: tenant ? Number(tenant.organizationId) : null,
+          requestId: req.requestId,
         });
 
         return sendSuccess(req, res, updated);
@@ -316,6 +320,7 @@ export function createSecurityRouter(): Router {
     '/security/alerts/:alertId/resolve',
     requireAuth,
     resolveTenantContext({ required: false }),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const alertId = parsePositiveId(req.params.alertId, 'alert identifier');
@@ -335,6 +340,7 @@ export function createSecurityRouter(): Router {
           actorUserId: Number(principal.userId),
           actorRole: effectiveRole,
           organizationId: tenant ? Number(tenant.organizationId) : null,
+          requestId: req.requestId,
         });
 
         return sendSuccess(req, res, updated);
@@ -348,6 +354,7 @@ export function createSecurityRouter(): Router {
     '/security/alerts/:alertId/retry-email',
     requireAuth,
     resolveTenantContext({ required: false }),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const alertId = parsePositiveId(req.params.alertId, 'alert identifier');
@@ -366,6 +373,7 @@ export function createSecurityRouter(): Router {
           actorUserId: Number(principal.userId),
           actorRole: effectiveRole,
           organizationId: tenant ? Number(tenant.organizationId) : null,
+          requestId: req.requestId,
         });
 
         return sendSuccess(req, res, outcome);
@@ -443,6 +451,7 @@ export function createSecurityRouter(): Router {
     '/security/retention',
     requireAuth,
     resolveTenantContext({ required: false }),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const principal = req.principal!;
@@ -472,6 +481,7 @@ export function createSecurityRouter(): Router {
     '/security/retention/run',
     requireAuth,
     resolveTenantContext({ required: false }),
+    requirePermission('platform:security:manage'),
     async (req, res, next) => {
       try {
         const parsed = RetentionRunSchema.safeParse(req.body ?? {});

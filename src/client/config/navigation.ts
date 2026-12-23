@@ -34,7 +34,10 @@ export type NavViewId =
   | 'personnel'
   | 'settings'
   | 'help'
-  | 'audit';
+  | 'audit'
+  | 'terms'
+  | 'chat'
+  | 'ask_alpha';
 
 export type NavSectionId =
   | 'core'
@@ -92,8 +95,8 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
   reports: {
     id: 'reports',
     path: '/reports',
-    label: 'Reports',
-    description: 'Role-scoped unified reporting, saved reports, and scheduled exports',
+    label: 'Executive Dashboards',
+    description: 'Role-scoped executive dashboards, unified analysis, and scheduled exports',
     section: 'core',
     moduleId: 'm2-reporting',
   },
@@ -262,6 +265,13 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
     description: 'Verified security and access audit events',
     section: 'administration',
   },
+  terms: {
+    id: 'terms',
+    path: '/admin/terms',
+    label: 'Terms & Consent',
+    description: 'Manage M2 Terms & Conditions versions and Team Admin acceptances',
+    section: 'administration',
+  },
   activity: {
     id: 'activity',
     path: '/activity',
@@ -297,6 +307,20 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
     description: 'Module workflows, documentation, and role access guidance',
     section: 'account',
   },
+  chat: {
+    id: 'chat',
+    path: '/chat',
+    label: 'CHAT',
+    description: 'Direct, organization, and support messaging with voice and files',
+    section: 'account',
+  },
+  ask_alpha: {
+    id: 'ask_alpha',
+    path: '/ask-alpha',
+    label: 'ASK ALPHA',
+    description: 'Bilingual AI assistant & live module health & maintenance monitor',
+    section: 'account',
+  },
 };
 
 const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
@@ -321,9 +345,12 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'billing',
     'payments',
     'audit',
+    'terms',
     'activity',
     'notifications',
     'personnel',
+    'chat',
+    'ask_alpha',
     'settings',
     'help',
   ],
@@ -333,10 +360,7 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'collect',
     'analysis',
     'reports',
-    'sync_jobs',
     'attendance_gps',
-    'skin',
-    'security',
     'queue',
     'submission_history',
     'files',
@@ -355,6 +379,8 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'activity',
     'notifications',
     'personnel',
+    'chat',
+    'ask_alpha',
     'settings',
     'help',
   ],
@@ -364,10 +390,7 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'collect',
     'analysis',
     'reports',
-    'sync_jobs',
     'attendance_gps',
-    'skin',
-    'security',
     'my_submissions',
     'submission_history',
     'files',
@@ -376,6 +399,8 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'activity',
     'notifications',
     'personnel',
+    'chat',
+    'ask_alpha',
     'settings',
     'help',
   ],
@@ -390,10 +415,6 @@ const ROLE_CUSTOM_LABELS: Partial<
   },
   org_admin: {
     audit: 'Activity Log',
-    security: 'Security Center',
-  },
-  org_user: {
-    security: 'Account Security',
   },
 };
 
@@ -458,7 +479,8 @@ export function viewFromPathname(pathname: string): NavViewId | null {
     normalized === '/login' ||
     normalized === '/super-admin-login' ||
     normalized === '/activate' ||
-    normalized === '/reset-password'
+    normalized === '/reset-password' ||
+    normalized === '/register'
   ) {
     return null;
   }

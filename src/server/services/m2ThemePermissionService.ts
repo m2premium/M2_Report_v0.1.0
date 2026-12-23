@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { m2ThemeAdminGrants, users } from '../../db/schema.ts';
 import type { AuthenticatedPrincipal } from '../../shared/types/tenant.ts';
@@ -17,34 +17,13 @@ export class M2ThemePermissionService {
     if (!principal) {
       return false;
     }
-    if (
+    return (
       principal.platformRole === 'super_admin' ||
       authorizationService.hasPermission(
         principal.platformRole,
         'platform:theme:manage',
       )
-    ) {
-      return true;
-    }
-
-    const numericUserId = Number(principal.userId);
-    if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
-      return false;
-    }
-
-    await ensureM2SkinTables();
-    const rows = await db
-      .select({ id: m2ThemeAdminGrants.id })
-      .from(m2ThemeAdminGrants)
-      .where(
-        and(
-          eq(m2ThemeAdminGrants.userId, numericUserId),
-          eq(m2ThemeAdminGrants.isActive, true),
-        ),
-      )
-      .limit(1);
-
-    return rows.length > 0;
+    );
   }
 
   public async assertCanPublishGlobalTheme(
@@ -53,7 +32,7 @@ export class M2ThemePermissionService {
     const allowed = await this.canPublishGlobalTheme(principal);
     if (!allowed) {
       throw new AuthorizationError(
-        'Only Super Admin or explicitly authorized global theme administrators can publish global theme changes.',
+        'Only Super Admin can modify or publish M2 Skin global theme settings.',
       );
     }
   }
@@ -71,13 +50,19 @@ export class M2ThemePermissionService {
 
     await ensureM2SkinTables();
     const targetUser = await db
-      .select({ id: users.id })
+      .select({ id: users.id, platformRole: users.platformRole })
       .from(users)
       .where(eq(users.id, input.targetUserId))
       .limit(1);
 
     if (targetUser.length === 0) {
       throw new NotFoundError('Target user account was not found.');
+    }
+
+    if (input.enabled && targetUser[0].platformRole !== 'super_admin') {
+      throw new AuthorizationError(
+        'M2 Skin management is restricted exclusively to Super Admin accounts.',
+      );
     }
 
     const existing = await db

@@ -11,6 +11,7 @@ import {
   claimNextValidationJob,
   correctValidationRecord,
   createValidationJobWithMapping,
+  deleteValidationJobById,
   enqueueValidationJobStart,
   getCachedBankVerificationsBatch,
   getValidationJobById,
@@ -68,6 +69,7 @@ import {
   resolveStorageProvider,
 } from './storageProvider.ts';
 import {
+  performFileLifecycleTransition,
   processExportQueueBatch,
   requestBackgroundExport,
   uploadDirectFile,
@@ -1330,6 +1332,86 @@ export function startValidationScheduler(): void {
       });
   }, 30_000);
   validationSchedulerHandle.unref();
+}
+
+export async function deleteValidationJobAndFile(input: {
+  organizationId: number;
+  jobId: number;
+  userId: number;
+  actorRole: string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  requestId?: string;
+}): Promise<{
+  deletedJobId: string;
+  jobCode: string;
+  fileName: string;
+  deletedStoredFile: boolean;
+}> {
+  const existing = await getValidationJobById(input.organizationId, input.jobId);
+  if (!existing) {
+    throw new NotFoundError('Validation job was not found.');
+  }
+
+  if (
+    existing.linkedSubmissionId &&
+    (await isJobLockedBySubmission(Number(existing.linkedSubmissionId)))
+  ) {
+    throw new ConflictError(
+      'Cannot delete a validation file that is linked to an active or approved submission.',
+    );
+  }
+
+  const removed = await deleteValidationJobById(
+    input.organizationId,
+    input.jobId,
+  );
+  if (!removed) {
+    throw new NotFoundError('Validation job was not found.');
+  }
+
+  let deletedStoredFile = false;
+  if (removed.remainingJobsForFile === 0 && removed.storedFileId > 0) {
+    try {
+      await performFileLifecycleTransition({
+        organizationId: input.organizationId,
+        fileId: removed.storedFileId,
+        action: 'delete',
+        actorUserId: input.userId,
+        actorRole: input.actorRole,
+        ipAddress: input.ipAddress,
+        userAgent: input.userAgent,
+        requestId: input.requestId,
+      });
+      deletedStoredFile = true;
+    } catch {
+      // Stored file may already be deleted or archived
+    }
+  }
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.userId,
+    actorRole: input.actorRole,
+    action: 'validation.job_deleted',
+    result: 'success',
+    targetType: 'validation_job',
+    targetId: String(removed.jobId),
+    details: {
+      jobCode: removed.jobCode,
+      fileName: removed.fileName,
+      storedFileId: removed.storedFileId,
+      deletedStoredFile,
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  return {
+    deletedJobId: String(removed.jobId),
+    jobCode: removed.jobCode,
+    fileName: removed.fileName,
+    deletedStoredFile,
+  };
 }
 
 export {

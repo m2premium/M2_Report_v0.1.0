@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { eq, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { organizations, userInvitations, users } from '../../db/schema.ts';
@@ -58,7 +59,10 @@ export function validateGeneratedUidFormat(
   return { valid: true, prefix, serial };
 }
 
-async function isUidTakenTx(tx: DrizzleTx, candidateUid: string): Promise<boolean> {
+export async function isUidTakenTx(
+  tx: DrizzleTx,
+  candidateUid: string,
+): Promise<boolean> {
   const normalizedLower = candidateUid.toLowerCase();
 
   const [orgMatch] = await tx
@@ -266,5 +270,67 @@ export async function updateOrganizationPrefixTx(
     .where(eq(organizations.id, input.organizationId));
 
   return { orgPrefix: reserved.orgPrefix, orgUid: reserved.orgUid };
+}
+
+/**
+ * Generates an unused, collision-checked member UID preview for the organization.
+ * - mode='emergency': <PREFIX>-E<6-HEX>-M2 (cryptographically random emergency UID)
+ * - mode='sequential': next unused <PREFIX>-NNN-M2
+ */
+export async function generateAvailableMemberUid(input: {
+  organizationId: number;
+  mode?: 'sequential' | 'emergency';
+}): Promise<{ uid: string; orgPrefix: string; mode: 'sequential' | 'emergency' }> {
+  const mode = input.mode === 'sequential' ? 'sequential' : 'emergency';
+
+  return db.transaction(async (tx) => {
+    const [org] = await tx
+      .select({
+        id: organizations.id,
+        code: organizations.code,
+        orgPrefix: organizations.orgPrefix,
+        orgUid: organizations.orgUid,
+        uidNextSerial: organizations.uidNextSerial,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, input.organizationId))
+      .limit(1);
+
+    if (!org) {
+      throw new ValidationError('Organization was not found.');
+    }
+
+    const prefix = deriveOrgPrefixFromCode(org.code, org.orgPrefix);
+
+    if (mode === 'sequential') {
+      let serial = Math.max(org.orgUid ? 2 : 1, Number(org.uidNextSerial || 1));
+      while (serial < 999999) {
+        const candidate = formatM2Uid(prefix, serial);
+        const taken = await isUidTakenTx(tx, candidate);
+        if (!taken) {
+          return { uid: candidate, orgPrefix: prefix, mode: 'sequential' };
+        }
+        serial += 1;
+      }
+      throw new Error('Exhausted sequential UID range for organization.');
+    }
+
+    // Cryptographically random non-sequential emergency UID
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const bytes = crypto.randomBytes(6);
+      let code = '';
+      for (let i = 0; i < 6; i += 1) {
+        code += alphabet[bytes[i] % alphabet.length];
+      }
+      const candidate = `${prefix}-E${code}-M2`;
+      const taken = await isUidTakenTx(tx, candidate);
+      if (!taken) {
+        return { uid: candidate, orgPrefix: prefix, mode: 'emergency' };
+      }
+    }
+
+    throw new Error('Unable to generate a unique emergency UID. Please retry.');
+  });
 }
 

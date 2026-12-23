@@ -41,6 +41,7 @@ import {
   sendSuccess,
 } from '../../errors/AppError.ts';
 import {
+  requireActiveSubscriptionForTeamAdmin,
   requireAuth,
   requirePermission,
   resolveTenantContext,
@@ -55,6 +56,22 @@ import {
   installVerifiedModuleUpdate,
   rollbackModuleUpdate,
 } from '../../services/updateEngine.ts';
+import { generateAvailableMemberUid } from '../../services/uidService.ts';
+import {
+  UserRegistrationDomainError,
+  approveUserRegistrationRequest,
+  createStaffRegistrationLink,
+  getRegistrationRequestDetail,
+  getStaffRegistrationLinkDetail,
+  listRegistrationRequests,
+  listStaffRegistrationLinks,
+  regenerateStaffRegistrationLink,
+  rejectUserRegistrationRequest,
+  resolvePublicRegistrationTarget,
+  retryUserRegistrationEmail,
+  revokeStaffRegistrationLink,
+  submitUserRegistrationRequest,
+} from '../../services/userRegistrationService.ts';
 
 const MemberRoleEnum = z.enum(['org_admin', 'org_user']);
 const MemberStatusFilterEnum = z.enum([
@@ -104,10 +121,36 @@ const DirectCreateUserSchema = z
     password: z.string().max(128).optional().nullable(),
     issueTemporaryPassword: z.boolean().default(false),
     sendActivationInvite: z.boolean().default(false),
+    emergencyCredentials: z.boolean().default(false),
     memberRole: MemberRoleEnum.default('org_user'),
     initialPermissions: z.array(z.string().trim().min(3)).optional(),
   })
   .superRefine((val, ctx) => {
+    if (val.emergencyCredentials) {
+      if (!val.loginId || val.loginId.trim().length < 3) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Generate or enter an Emergency Unique ID for direct registration.',
+          path: ['loginId'],
+        });
+      }
+      if (val.sendActivationInvite) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Emergency direct registration does not use an activation link.',
+          path: ['sendActivationInvite'],
+        });
+      }
+      const pwd = val.password ?? '';
+      if (pwd.length < 10) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Emergency password must be at least 10 characters.',
+          path: ['password'],
+        });
+      }
+      return;
+    }
     if (val.sendActivationInvite && !val.email) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -333,6 +376,128 @@ export function mapUserDomainError(err: unknown): never {
   throw err;
 }
 
+const RegistrationRequestStatusEnum = z.enum([
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+]);
+
+const PublicSubmitUserRegistrationSchema = z
+  .object({
+    token: z.string().trim().min(16).max(256).optional().nullable(),
+    org: z
+      .string()
+      .trim()
+      .min(2, 'Valid organization registration link or code is required.')
+      .max(80)
+      .optional()
+      .nullable(),
+    fullName: z
+      .string()
+      .trim()
+      .min(2, 'Full Name must be at least 2 characters.')
+      .max(80),
+    email: z
+      .string()
+      .trim()
+      .email('Please enter a valid Email Address.')
+      .max(254),
+    phoneNumber: z
+      .string()
+      .trim()
+      .min(7, 'Please enter a valid Phone Number.')
+      .max(32),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (!val.token && !val.org) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'A valid registration link token or organization code is required.',
+        path: ['org'],
+      });
+    }
+  });
+
+const CreateStaffRegistrationLinkSchema = z
+  .object({
+    description: z.string().trim().max(200).optional().nullable(),
+    expiresAt: z.string().trim().max(64).optional().nullable(),
+    maxRegistrations: z.coerce
+      .number()
+      .int()
+      .min(1, 'Maximum registrations must be at least 1.')
+      .max(10000, 'Maximum registrations cannot exceed 10,000.')
+      .optional()
+      .nullable(),
+  })
+  .strict();
+
+const RegenerateStaffRegistrationLinkSchema = z
+  .object({
+    description: z.string().trim().max(200).optional().nullable(),
+    expiresAt: z.string().trim().max(64).optional().nullable(),
+    maxRegistrations: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10000)
+      .optional()
+      .nullable(),
+  })
+  .strict();
+
+const ListRegistrationsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(APP_CONFIG.pagination.maxLimit)
+    .default(APP_CONFIG.pagination.defaultLimit),
+  status: RegistrationRequestStatusEnum.optional(),
+  q: z.string().trim().max(100).optional(),
+});
+
+const AdminListRegistrationsQuerySchema = ListRegistrationsQuerySchema.extend({
+  organizationId: z.coerce.number().int().positive().optional(),
+});
+
+const RejectUserRegistrationSchema = z.object({
+  reason: z.string().trim().max(300).optional().nullable(),
+});
+
+function mapUserRegistrationDomainError(err: unknown): never {
+  if (err instanceof UserRegistrationDomainError) {
+    if (
+      err.reason === 'ORG_NOT_FOUND' ||
+      err.reason === 'REQUEST_NOT_FOUND' ||
+      err.reason === 'LINK_NOT_FOUND'
+    ) {
+      throw new NotFoundError(err.message);
+    }
+    if (
+      err.reason === 'ORG_NOT_ACTIVE' ||
+      err.reason === 'LINK_EXPIRED' ||
+      err.reason === 'LINK_REVOKED' ||
+      err.reason === 'LINK_INACTIVE'
+    ) {
+      throw new AuthorizationError(err.message);
+    }
+    if (
+      err.reason === 'DUPLICATE_PENDING_REQUEST' ||
+      err.reason === 'CONFLICTING_ACCOUNT' ||
+      err.reason === 'ALREADY_PROCESSED' ||
+      err.reason === 'CANNOT_RETRY_UNAPPROVED' ||
+      err.reason === 'LINK_LIMIT_REACHED'
+    ) {
+      throw new ConflictError(err.message);
+    }
+    throw new ValidationError(err.message);
+  }
+  return mapUserDomainError(err);
+}
+
 const extractClientIp = extractTrustedClientIp;
 
 export function createUserManagementRouter(options: {
@@ -403,6 +568,86 @@ export function createUserManagementRouter(options: {
       }
 
       return sendSuccess(req, res, accepted, 201);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- Public Self-Registration Request Endpoints (Module 006) ---
+
+  router.get('/auth/user-registration/organization', async (req, res, next) => {
+    try {
+      const clientIp = extractClientIp(req) ?? 'unknown';
+      const limitCheck = options.inviteLimiter.consume(`user-reg-org:${clientIp}`);
+      if (!limitCheck.allowed) {
+        throw new RateLimitError(limitCheck.retryAfterSeconds);
+      }
+
+      const tokenParam =
+        typeof req.query.token === 'string' ? req.query.token.trim() : '';
+      const orgParam =
+        typeof req.query.org === 'string' ? req.query.org.trim() : '';
+
+      if (!tokenParam && (orgParam.length < 2 || orgParam.length > 80)) {
+        throw new ValidationError(
+          'A valid staff registration link token or organization code is required.',
+        );
+      }
+
+      let organization;
+      try {
+        organization = await resolvePublicRegistrationTarget({
+          token: tokenParam || null,
+          org: orgParam || null,
+        });
+      } catch (domainErr) {
+        mapUserRegistrationDomainError(domainErr);
+      }
+
+      return sendSuccess(req, res, { organization });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/auth/user-registration', async (req, res, next) => {
+    try {
+      const clientIp = extractClientIp(req) ?? 'unknown';
+      const limitCheck = options.inviteLimiter.consume(
+        `user-reg-submit:${clientIp}`,
+      );
+      if (!limitCheck.allowed) {
+        throw new RateLimitError(limitCheck.retryAfterSeconds);
+      }
+
+      const parsed = PublicSubmitUserRegistrationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new ValidationError(
+          'Please verify your full name, email address, phone number, and staff registration link.',
+          parsed.error.issues.map((issue) => ({
+            field: issue.path.join('.'),
+            message: issue.message,
+          })),
+        );
+      }
+
+      let registration;
+      try {
+        registration = await submitUserRegistrationRequest({
+          token: parsed.data.token ?? null,
+          orgIdentifier: parsed.data.org ?? null,
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          phoneNumber: parsed.data.phoneNumber,
+          ipAddress: clientIp,
+          userAgent: req.header('user-agent') ?? null,
+          requestId: req.requestId,
+        });
+      } catch (domainErr) {
+        mapUserRegistrationDomainError(domainErr);
+      }
+
+      return sendSuccess(req, res, { registration }, 201);
     } catch (err) {
       next(err);
     }
@@ -527,11 +772,33 @@ export function createUserManagementRouter(options: {
     },
   );
 
+  router.get(
+    '/org/users/generate-uid',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:members:manage'),
+    async (req, res, next) => {
+      try {
+        const tenant = req.tenantContext!;
+        const modeRaw = String(req.query.mode ?? 'emergency').toLowerCase();
+        const mode = modeRaw === 'sequential' ? 'sequential' : 'emergency';
+        const generated = await generateAvailableMemberUid({
+          organizationId: Number(tenant.organizationId),
+          mode,
+        });
+        return sendSuccess(req, res, generated);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.post(
     '/org/users',
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:members:manage'),
+    requireActiveSubscriptionForTeamAdmin('user_create'),
     async (req, res, next) => {
       try {
         const rawBody =
@@ -580,6 +847,7 @@ export function createUserManagementRouter(options: {
             password: parsed.data.password ?? null,
             issueTemporaryPassword: parsed.data.issueTemporaryPassword,
             sendActivationInvite: parsed.data.sendActivationInvite,
+            emergencyCredentials: parsed.data.emergencyCredentials,
             memberRole: parsed.data.memberRole,
             initialPermissions: parsed.data.initialPermissions,
             actorUserId: Number(principal.userId),
@@ -602,6 +870,7 @@ export function createUserManagementRouter(options: {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:members:manage'),
+    requireActiveSubscriptionForTeamAdmin('user_manage'),
     async (req, res, next) => {
       try {
         const targetUserId = Number(req.params.userId);
@@ -676,6 +945,7 @@ export function createUserManagementRouter(options: {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:members:manage'),
+    requireActiveSubscriptionForTeamAdmin('user_password_reset'),
     async (req, res, next) => {
       try {
         const targetUserId = Number(req.params.userId);
@@ -819,6 +1089,7 @@ export function createUserManagementRouter(options: {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:permissions:manage'),
+    requireActiveSubscriptionForTeamAdmin('user_permissions_manage'),
     async (req, res, next) => {
       try {
         const targetUserId = Number(req.params.userId);
@@ -888,6 +1159,7 @@ export function createUserManagementRouter(options: {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:invites:manage'),
+    requireActiveSubscriptionForTeamAdmin('invite_create'),
     async (req, res, next) => {
       try {
         const rawBody =
@@ -955,6 +1227,7 @@ export function createUserManagementRouter(options: {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:invites:manage'),
+    requireActiveSubscriptionForTeamAdmin('invite_revoke'),
     async (req, res, next) => {
       try {
         const invitationId = Number(req.params.invitationId);
@@ -990,6 +1263,7 @@ export function createUserManagementRouter(options: {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:invites:manage'),
+    requireActiveSubscriptionForTeamAdmin('invite_resend'),
     async (req, res, next) => {
       try {
         const clientIp = extractClientIp(req) ?? 'unknown';
@@ -1327,6 +1601,381 @@ export function createUserManagementRouter(options: {
         });
 
         return sendSuccess(req, res, rolledBack);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --- Organization User Registration Approval Workflow (Module 006) ---
+
+  router.get(
+    '/org/registrations',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:members:read'),
+    async (req, res, next) => {
+      try {
+        const parsed = ListRegistrationsQuerySchema.safeParse(req.query);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid registration filter parameters.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const result = await listRegistrationRequests({
+          organizationId: Number(req.tenantContext!.organizationId),
+          status: parsed.data.status,
+          search: parsed.data.q,
+          page: parsed.data.page,
+          limit: parsed.data.limit,
+        });
+
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/registrations/:requestId',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:members:read'),
+    async (req, res, next) => {
+      try {
+        const requestId = Number(req.params.requestId);
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+          throw new ValidationError('Invalid registration request identifier.');
+        }
+
+        let registration;
+        try {
+          registration = await getRegistrationRequestDetail({
+            organizationId: Number(req.tenantContext!.organizationId),
+            requestId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, { request: registration });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/registrations/:requestId/approve',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:members:manage'),
+    requireActiveSubscriptionForTeamAdmin('registration_approve'),
+    async (req, res, next) => {
+      try {
+        const requestId = Number(req.params.requestId);
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+          throw new ValidationError('Invalid registration request identifier.');
+        }
+
+        let approved;
+        try {
+          approved = await approveUserRegistrationRequest({
+            organizationId: Number(req.tenantContext!.organizationId),
+            requestId,
+            actorUserId: Number(req.principal!.userId),
+            actorRole: req.principal!.platformRole,
+            requestIdHeader: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, approved, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/registrations/:requestId/reject',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:members:manage'),
+    requireActiveSubscriptionForTeamAdmin('registration_reject'),
+    async (req, res, next) => {
+      try {
+        const requestId = Number(req.params.requestId);
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+          throw new ValidationError('Invalid registration request identifier.');
+        }
+
+        const parsed = RejectUserRegistrationSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid rejection details.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        let rejected;
+        try {
+          rejected = await rejectUserRegistrationRequest({
+            organizationId: Number(req.tenantContext!.organizationId),
+            requestId,
+            reason: parsed.data.reason ?? null,
+            actorUserId: Number(req.principal!.userId),
+            actorRole: req.principal!.platformRole,
+            requestIdHeader: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, { request: rejected });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/registrations/:requestId/retry-email',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:members:manage'),
+    async (req, res, next) => {
+      try {
+        const requestId = Number(req.params.requestId);
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+          throw new ValidationError('Invalid registration request identifier.');
+        }
+
+        let retried;
+        try {
+          retried = await retryUserRegistrationEmail({
+            organizationId: Number(req.tenantContext!.organizationId),
+            requestId,
+            actorUserId: Number(req.principal!.userId),
+            actorRole: req.principal!.platformRole,
+            requestIdHeader: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, retried);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/admin/registrations',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const parsed = AdminListRegistrationsQuerySchema.safeParse(req.query);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid registration filter parameters.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const result = await listRegistrationRequests({
+          organizationId: parsed.data.organizationId,
+          status: parsed.data.status,
+          search: parsed.data.q,
+          page: parsed.data.page,
+          limit: parsed.data.limit,
+        });
+
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // --- Staff Registration Link Management (Module 007) ---
+
+  router.get(
+    '/org/registration-links',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:members:read'),
+    async (req, res, next) => {
+      try {
+        const items = await listStaffRegistrationLinks({
+          organizationId: Number(req.tenantContext!.organizationId),
+        });
+        return sendSuccess(req, res, { items });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/registration-links',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:invites:manage'),
+    requireActiveSubscriptionForTeamAdmin('registration_link_create'),
+    async (req, res, next) => {
+      try {
+        const parsed = CreateStaffRegistrationLinkSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid registration link options.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        let link;
+        try {
+          link = await createStaffRegistrationLink({
+            organizationId: Number(req.tenantContext!.organizationId),
+            actorUserId: Number(req.principal!.userId),
+            actorRole: req.principal!.platformRole,
+            description: parsed.data.description ?? null,
+            expiresAt: parsed.data.expiresAt ?? null,
+            maxRegistrations: parsed.data.maxRegistrations ?? null,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, { link }, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/registration-links/:linkId',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:members:read'),
+    async (req, res, next) => {
+      try {
+        const linkId = Number(req.params.linkId);
+        if (!Number.isInteger(linkId) || linkId <= 0) {
+          throw new ValidationError('Invalid registration link identifier.');
+        }
+
+        let detail;
+        try {
+          detail = await getStaffRegistrationLinkDetail({
+            organizationId: Number(req.tenantContext!.organizationId),
+            linkId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, detail);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/registration-links/:linkId/revoke',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:invites:manage'),
+    requireActiveSubscriptionForTeamAdmin('registration_link_revoke'),
+    async (req, res, next) => {
+      try {
+        const linkId = Number(req.params.linkId);
+        if (!Number.isInteger(linkId) || linkId <= 0) {
+          throw new ValidationError('Invalid registration link identifier.');
+        }
+
+        let link;
+        try {
+          link = await revokeStaffRegistrationLink({
+            organizationId: Number(req.tenantContext!.organizationId),
+            linkId,
+            actorUserId: Number(req.principal!.userId),
+            actorRole: req.principal!.platformRole,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, { link });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/org/registration-links/:linkId/regenerate',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:invites:manage'),
+    requireActiveSubscriptionForTeamAdmin('registration_link_regenerate'),
+    async (req, res, next) => {
+      try {
+        const linkId = Number(req.params.linkId);
+        if (!Number.isInteger(linkId) || linkId <= 0) {
+          throw new ValidationError('Invalid registration link identifier.');
+        }
+
+        const parsed = RegenerateStaffRegistrationLinkSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid registration link regeneration options.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        let result;
+        try {
+          result = await regenerateStaffRegistrationLink({
+            organizationId: Number(req.tenantContext!.organizationId),
+            linkId,
+            actorUserId: Number(req.principal!.userId),
+            actorRole: req.principal!.platformRole,
+            description: parsed.data.description,
+            expiresAt: parsed.data.expiresAt,
+            maxRegistrations: parsed.data.maxRegistrations,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapUserRegistrationDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, result, 201);
       } catch (err) {
         next(err);
       }

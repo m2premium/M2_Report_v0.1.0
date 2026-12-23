@@ -90,6 +90,14 @@ export class PasswordChangeRequiredError extends AppError {
   }
 }
 
+export class TermsAcceptanceRequiredError extends AppError {
+  constructor(
+    message = 'You must review and accept the active M2 Terms & Conditions before continuing.',
+  ) {
+    super(message, 403, 'TERMS_ACCEPTANCE_REQUIRED');
+  }
+}
+
 export class PaymentVerificationError extends AppError {
   constructor(message = 'Payment verification failed.') {
     super(message, 400, 'PAYMENT_VERIFICATION_FAILED');
@@ -158,7 +166,7 @@ export function errorHandlerMiddleware(
         cause: err.cause,
       });
     } else {
-      logger.warn(err.message, {
+      logger.info(err.message, {
         requestId: req.requestId,
         code: err.code,
         statusCode: err.statusCode,

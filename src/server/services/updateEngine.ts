@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditEvents,
@@ -12,6 +12,8 @@ import {
   type ModuleDefinition,
   type ModuleId,
 } from '../../shared/registry/moduleRegistry.ts';
+import { APP_CONFIG } from '../../shared/config/appConfig.ts';
+import type { AppUpdateManifest } from '../../shared/utils/appInstall.ts';
 import type {
   ModuleUpdateManifest,
   ModuleUpdateStatusRecord,
@@ -300,7 +302,7 @@ export async function installVerifiedModuleUpdate(input: {
   const activeReportRuns = await countActiveInFlightReportRuns();
   if (activeReportRuns > 0) {
     throw new ConflictError(
-      'Cannot interrupt active M2 Reporting background runs during a module update.',
+      'Cannot interrupt active M2 Analysis background runs during a module update.',
     );
   }
   const activeBackgroundJobs = await countActiveInFlightBackgroundJobs();
@@ -494,7 +496,7 @@ export async function rollbackModuleUpdate(input: {
   const activeReportRuns = await countActiveInFlightReportRuns();
   if (activeReportRuns > 0) {
     throw new ConflictError(
-      'Cannot interrupt active M2 Reporting background runs during a module rollback.',
+      'Cannot interrupt active M2 Analysis background runs during a module rollback.',
     );
   }
   const activeBackgroundJobs = await countActiveInFlightBackgroundJobs();
@@ -588,3 +590,124 @@ export async function rollbackModuleUpdate(input: {
     updatedAt: rolledBack.updatedAt.toISOString(),
   };
 }
+
+/**
+ * Public, read-only application update manifest backed by the authoritative
+ * Central Update Engine (m2-core state & succeeded history).
+ * Never exposes secrets, signing keys, or fake native package links.
+ */
+export async function getPublicAppUpdateManifest(): Promise<AppUpdateManifest> {
+  const coreDef = getModuleById('m2-core');
+  let version = coreDef?.version ?? '0.3.0';
+  let previousVersion: string | null = null;
+  let updatedAt = new Date().toISOString();
+  let releaseNotes =
+    'Current production release with offline-ready PWA support, role-based workspace security, and verified data synchronization.';
+
+  try {
+    const [coreState] = await db
+      .select()
+      .from(moduleRegistryStates)
+      .where(eq(moduleRegistryStates.moduleId, 'm2-core'))
+      .limit(1);
+
+    if (coreState) {
+      version = coreState.installedVersion || version;
+      previousVersion = coreState.previousVersion ?? null;
+      updatedAt = coreState.updatedAt.toISOString();
+    }
+
+    const [latestHistory] = await db
+      .select()
+      .from(moduleUpdateHistory)
+      .where(
+        and(
+          eq(moduleUpdateHistory.moduleId, 'm2-core'),
+          eq(moduleUpdateHistory.status, 'succeeded'),
+        ),
+      )
+      .orderBy(desc(moduleUpdateHistory.createdAt))
+      .limit(1);
+
+    if (latestHistory) {
+      const detailsObj =
+        latestHistory.details && typeof latestHistory.details === 'object'
+          ? (latestHistory.details as Record<string, unknown>)
+          : null;
+      if (
+        detailsObj &&
+        typeof detailsObj.releaseNotes === 'string' &&
+        detailsObj.releaseNotes.trim().length > 0
+      ) {
+        releaseNotes = detailsObj.releaseNotes.trim().slice(0, 500);
+      }
+      updatedAt = latestHistory.createdAt.toISOString();
+    }
+  } catch {
+    // Fall back safely to authoritative registry metadata if DB is momentarily unavailable
+  }
+
+  const platforms: AppUpdateManifest['platforms'] = {
+    android: {
+      pwaSupported: true,
+      nativePackageStatus: 'not_configured',
+      packageUrl: null,
+      packageLabel: null,
+      missingRequirements: [
+        'Android SDK & Gradle build toolchain not installed in this environment',
+        'Signed APK/AAB release keystore not configured',
+      ],
+    },
+    ios: {
+      pwaSupported: true,
+      nativePackageStatus: 'not_configured',
+      packageUrl: null,
+      packageLabel: null,
+      missingRequirements: [
+        'macOS & Xcode build environment not available',
+        'Apple Developer Program signing certificate & provisioning profile not configured',
+      ],
+    },
+    desktop: {
+      pwaSupported: true,
+      nativePackageStatus: 'not_configured',
+      packageUrl: null,
+      packageLabel: null,
+      missingRequirements: [
+        'Native desktop bundler (Electron or Tauri) not configured',
+        'Windows/macOS code-signing certificates not configured',
+      ],
+    },
+  };
+
+  const canonical = JSON.stringify({
+    appName: APP_CONFIG.appName,
+    shortName: APP_CONFIG.appName,
+    version,
+    previousVersion,
+    apiVersion: APP_CONFIG.defaultApiVersion,
+    releaseNotes,
+    updatedAt,
+    httpsRequired: true,
+    platforms,
+  });
+
+  const integrityDigest = crypto
+    .createHash('sha256')
+    .update(canonical)
+    .digest('hex');
+
+  return {
+    appName: APP_CONFIG.appName,
+    shortName: APP_CONFIG.appName,
+    version,
+    previousVersion,
+    apiVersion: APP_CONFIG.defaultApiVersion,
+    releaseNotes,
+    updatedAt,
+    httpsRequired: true,
+    integrityDigest,
+    platforms,
+  };
+}
+

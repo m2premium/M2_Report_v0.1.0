@@ -385,95 +385,112 @@ export default function SettingsView({
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4" aria-hidden="true" />
               <h2 className="text-sm font-bold">
-                Change Password
+                {principal?.email?.toLowerCase() === 'm2premium.bus@gmail.com'
+                  ? 'Locked Super Admin Credentials'
+                  : 'Change Password'}
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowPasswords((v) => !v)}
-              className="min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
-            >
-              {showPasswords ? (
-                <>
-                  <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Hide</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Show</span>
-                </>
-              )}
-            </button>
+            {principal?.email?.toLowerCase() !== 'm2premium.bus@gmail.com' ? (
+              <button
+                type="button"
+                onClick={() => setShowPasswords((v) => !v)}
+                className="min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+              >
+                {showPasswords ? (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Hide</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Show</span>
+                  </>
+                )}
+              </button>
+            ) : null}
           </div>
 
-          <form
-            onSubmit={(e) => void handleChangePassword(e)}
-            className="p-5 sm:p-6 space-y-3"
-            noValidate
-          >
-            <div>
-              <label
-                htmlFor="settings-cur-pwd"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Current Password
-              </label>
-              <input
-                id="settings-cur-pwd"
-                type={showPasswords ? 'text' : 'password'}
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                autoComplete="current-password"
-                className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
+          {principal?.email?.toLowerCase() === 'm2premium.bus@gmail.com' ? (
+            <div className="p-5 sm:p-6 space-y-3 text-xs text-slate-700">
+              <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-2">
+                <p className="font-bold text-blue-950">
+                  Permanent Super Admin Policy Active
+                </p>
+                <p className="leading-relaxed">
+                  <strong>m2premium.bus@gmail.com</strong> is the sole authorized Super Admin account. Its role and configured system password are locked by platform policy and cannot be edited, reset, or deleted.
+                </p>
+              </div>
             </div>
+          ) : (
+            <form
+              onSubmit={(e) => void handleChangePassword(e)}
+              className="p-5 sm:p-6 space-y-3"
+              noValidate
+            >
+              <div>
+                <label
+                  htmlFor="settings-cur-pwd"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Current Password
+                </label>
+                <input
+                  id="settings-cur-pwd"
+                  type={showPasswords ? 'text' : 'password'}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  autoComplete="current-password"
+                  className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
 
-            <div>
-              <label
-                htmlFor="settings-new-pwd"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                New Password (minimum 10 characters)
-              </label>
-              <input
-                id="settings-new-pwd"
-                type={showPasswords ? 'text' : 'password'}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                autoComplete="new-password"
-                className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
+              <div>
+                <label
+                  htmlFor="settings-new-pwd"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  New Password (minimum 10 characters)
+                </label>
+                <input
+                  id="settings-new-pwd"
+                  type={showPasswords ? 'text' : 'password'}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
 
-            <div>
-              <label
-                htmlFor="settings-confirm-pwd"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Confirm New Password
-              </label>
-              <input
-                id="settings-confirm-pwd"
-                type={showPasswords ? 'text' : 'password'}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                autoComplete="new-password"
-                className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
+              <div>
+                <label
+                  htmlFor="settings-confirm-pwd"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Confirm New Password
+                </label>
+                <input
+                  id="settings-confirm-pwd"
+                  type={showPasswords ? 'text' : 'password'}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
 
-            <div className="pt-1 flex justify-end">
-              <button
-                type="submit"
-                data-role-plain="true"
-                disabled={savingPassword}
-                className="min-h-[42px] px-5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50 cursor-pointer"
-              >
-                {savingPassword ? 'Updating...' : 'Update Password'}
-              </button>
-            </div>
-          </form>
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="submit"
+                  data-role-plain="true"
+                  disabled={savingPassword}
+                  className="min-h-[42px] px-5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  {savingPassword ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          )}
         </section>
 
         <section className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-hidden">
@@ -671,6 +688,41 @@ export default function SettingsView({
               </button>
             </div>
           </form>
+        </section>
+      ) : null}
+
+      {effectiveRole === 'super_admin' ? (
+        <section className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-hidden">
+          <div className="m2-gradient-section-header flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-3.5">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4 h-4" aria-hidden="true" />
+              <div>
+                <h2 className="text-sm font-bold">
+                  Subscription Payment Account Settings
+                </h2>
+                <p className="text-xs opacity-90">
+                  Manage the centralized bank account details displayed to Team Admins during Subscribe, Renew, and Change Plan workflows.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  window.sessionStorage.setItem(
+                    'm2_pending_admin_billing_tab',
+                    'payment_accounts',
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                onNavigate('billing');
+              }}
+              className="min-h-[36px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-white text-slate-900 border border-slate-300 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              Open Account Settings
+            </button>
+          </div>
         </section>
       ) : null}
 

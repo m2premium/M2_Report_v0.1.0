@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
+import { attachAlphaRealtimeServer } from './src/server/services/alpha/alphaRealtimeEngine.ts';
 import { SlidingWindowRateLimiter } from './src/server/auth/rateLimiter.ts';
 import { getServerEnv } from './src/server/config/env.ts';
 import {
@@ -22,6 +24,8 @@ import { startForwardingQueueScheduler } from './src/server/services/submissionW
 import { startStorageAndExportScheduler } from './src/server/services/storageService.ts';
 import { startValidationScheduler } from './src/server/services/validationService.ts';
 import { startBackgroundJobScheduler } from './src/server/services/backgroundJobService.ts';
+import { ensureLockedPrimarySuperAdmin } from './src/db/authRepository.ts';
+import { startAlphaWatchdogScheduler } from './src/server/services/alpha/alphaModuleWatchdogService.ts';
 import { validateModuleRegistry } from './src/shared/registry/moduleRegistry.ts';
 
 dotenv.config();
@@ -38,6 +42,23 @@ export async function createServerApp() {
     throw new Error(
       `Module registry validation failed: ${registryCheck.errors.join('; ')}`,
     );
+  }
+
+  if (env.isDatabaseConfigured && env.nodeEnv !== 'test') {
+    await ensureLockedPrimarySuperAdmin()
+      .then((result) => {
+        if (result.secretMissing) {
+          logger.warn(
+            'M2_BOOTSTRAP_ADMIN_PASSWORD is not configured; owner account has no initial password hash yet.',
+            { email: result.email, role: result.role },
+          );
+        }
+      })
+      .catch((err) => {
+        logger.warn('Could not verify locked Super Admin on boot', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
   }
 
   const app = express();
@@ -122,7 +143,10 @@ export async function createServerApp() {
 
   app.use(errorHandlerMiddleware);
 
-  return { app, env, logger };
+  const httpServer = http.createServer(app);
+  attachAlphaRealtimeServer(httpServer);
+
+  return { app, httpServer, env, logger };
 }
 
 const isEntrypoint =
@@ -131,13 +155,14 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   createServerApp()
-    .then(({ app, env, logger }) => {
+    .then(({ httpServer, env, logger }) => {
       startSubscriptionLifecycleScheduler();
       startForwardingQueueScheduler();
       startStorageAndExportScheduler();
       startValidationScheduler();
       startBackgroundJobScheduler();
-      app.listen(env.port, '0.0.0.0', () => {
+      startAlphaWatchdogScheduler();
+      httpServer.listen(env.port, '0.0.0.0', () => {
         logger.info('M2 Report server started', {
           port: env.port,
           nodeEnv: env.nodeEnv,

@@ -11,7 +11,19 @@ export interface AllowedFormatRule {
   readonly extension: string;
   readonly canonicalMime: string;
   readonly acceptedDeclaredMimes: readonly string[];
-  readonly kind: 'zip_office' | 'pdf' | 'png' | 'jpeg' | 'webp' | 'text' | 'json';
+  readonly kind:
+    | 'zip_office'
+    | 'pdf'
+    | 'png'
+    | 'jpeg'
+    | 'webp'
+    | 'text'
+    | 'json'
+    | 'audio_webm'
+    | 'audio_ogg'
+    | 'audio_wav'
+    | 'audio_mp3'
+    | 'audio_mp4';
 }
 
 export const PERMITTED_FILE_FORMATS: Readonly<Record<string, AllowedFormatRule>> = {
@@ -90,6 +102,36 @@ export const PERMITTED_FILE_FORMATS: Readonly<Record<string, AllowedFormatRule>>
     canonicalMime: 'image/webp',
     acceptedDeclaredMimes: ['image/webp', 'application/octet-stream'],
     kind: 'webp',
+  },
+  webm: {
+    extension: 'webm',
+    canonicalMime: 'audio/webm',
+    acceptedDeclaredMimes: ['audio/webm', 'video/webm', 'application/octet-stream'],
+    kind: 'audio_webm',
+  },
+  ogg: {
+    extension: 'ogg',
+    canonicalMime: 'audio/ogg',
+    acceptedDeclaredMimes: ['audio/ogg', 'application/ogg', 'application/octet-stream'],
+    kind: 'audio_ogg',
+  },
+  wav: {
+    extension: 'wav',
+    canonicalMime: 'audio/wav',
+    acceptedDeclaredMimes: ['audio/wav', 'audio/x-wav', 'audio/wave', 'application/octet-stream'],
+    kind: 'audio_wav',
+  },
+  mp3: {
+    extension: 'mp3',
+    canonicalMime: 'audio/mpeg',
+    acceptedDeclaredMimes: ['audio/mpeg', 'audio/mp3', 'application/octet-stream'],
+    kind: 'audio_mp3',
+  },
+  m4a: {
+    extension: 'm4a',
+    canonicalMime: 'audio/mp4',
+    acceptedDeclaredMimes: ['audio/mp4', 'audio/x-m4a', 'audio/aac', 'application/octet-stream'],
+    kind: 'audio_mp4',
   },
 };
 
@@ -296,6 +338,51 @@ export function verifyMagicBytesMatchesFormat(
         );
       }
       return { detectedMimeType: rule.canonicalMime };
+    }
+    case 'audio_webm': {
+      if (
+        header.length < 4 ||
+        header[0] !== 0x1a ||
+        header[1] !== 0x45 ||
+        header[2] !== 0xdf ||
+        header[3] !== 0xa3
+      ) {
+        throw new ValidationError('File content does not match WebM audio signature.');
+      }
+      return { detectedMimeType: 'audio/webm' };
+    }
+    case 'audio_ogg': {
+      if (header.length < 4 || header.subarray(0, 4).toString('ascii') !== 'OggS') {
+        throw new ValidationError('File content does not match OGG audio signature.');
+      }
+      return { detectedMimeType: 'audio/ogg' };
+    }
+    case 'audio_wav': {
+      if (
+        header.length < 12 ||
+        header.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+        header.subarray(8, 12).toString('ascii') !== 'WAVE'
+      ) {
+        throw new ValidationError('File content does not match WAV audio signature.');
+      }
+      return { detectedMimeType: 'audio/wav' };
+    }
+    case 'audio_mp3': {
+      const isId3 = header.length >= 3 && header.subarray(0, 3).toString('ascii') === 'ID3';
+      const isSync =
+        header.length >= 2 &&
+        header[0] === 0xff &&
+        (header[1] === 0xfb || header[1] === 0xf3 || header[1] === 0xf2 || header[1] === 0xe3);
+      if (!isId3 && !isSync) {
+        throw new ValidationError('File content does not match MP3 audio signature.');
+      }
+      return { detectedMimeType: 'audio/mpeg' };
+    }
+    case 'audio_mp4': {
+      if (header.length < 8 || header.subarray(4, 8).toString('ascii') !== 'ftyp') {
+        throw new ValidationError('File content does not match M4A/MP4 audio signature.');
+      }
+      return { detectedMimeType: 'audio/mp4' };
     }
   }
 }

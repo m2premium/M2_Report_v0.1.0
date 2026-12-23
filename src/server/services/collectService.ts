@@ -1,4 +1,5 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, asc, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   checkCollectFormUpdatesForClient,
@@ -26,18 +27,37 @@ import {
   updateCollectFormStatus,
 } from '../../db/collectRepository.ts';
 import { recordOrganizationAuditEvent } from '../../db/organizationRepository.ts';
-import { organizationMemberships, storedFiles } from '../../db/schema.ts';
-import { getStoredFileRawById } from '../../db/storageRepository.ts';
+import {
+  collectForms,
+  collectFormVersions,
+  collectRecords,
+  organizationMemberships,
+  organizationStorageUsage,
+  organizations,
+  storedFiles,
+} from '../../db/schema.ts';
+import {
+  getEffectiveStoragePolicy,
+  getStoredFileRawById,
+} from '../../db/storageRepository.ts';
 import {
   createOrSaveSubmission,
   getSubmissionDetailBundle,
   resubmitRejectedSubmission,
 } from '../../db/submissionRepository.ts';
-import { inspectSchemaMetrics } from '../../shared/collect/formEngine.ts';
+import {
+  extractFlatFormColumns,
+  findDuplicateQuestionNumbers,
+  flattenSchemaQuestions,
+  formatCsvReportForCollectRecord,
+  inspectSchemaMetrics,
+  sortSchemaByQuestionNumbers,
+} from '../../shared/collect/formEngine.ts';
 import type {
   CollectAttachmentRef,
   CollectFormAssignmentRecord,
   CollectFormRecord,
+  CollectFormReleaseResultItem,
   CollectFormSchema,
   CollectFormSourceRecord,
   CollectFormSourceType,
@@ -48,11 +68,15 @@ import type {
   CollectRepeatEntryInput,
   CollectSubmissionRecord,
   CollectSyncLogRecord,
+  SuperAdminCollectTargetOrg,
+  SuperAdminPlatformFormDeployment,
+  SuperAdminPlatformFormSummary,
 } from '../../shared/types/collect.ts';
 import type { PaginatedResult } from '../../shared/types/common.ts';
 import type {
   ExportJobRecord,
   PlatformRole,
+  StoredFileRecord,
   SubmissionDetailBundle,
   SubmissionFileRef,
 } from '../../shared/types/tenant.ts';
@@ -80,6 +104,7 @@ import {
   getExportJobById,
   processExportQueueBatch,
   requestBackgroundExport,
+  uploadDirectFile,
 } from './storageService.ts';
 
 function validateSchemaStructure(schema: CollectFormSchema): void {
@@ -92,6 +117,595 @@ function validateSchemaStructure(schema: CollectFormSchema): void {
       'Form schema must contain at least one question field.',
     );
   }
+
+  const allQuestions = flattenSchemaQuestions(schema);
+  const availableNames = new Set(allQuestions.map((q) => q.node.name));
+  for (const { node } of allQuestions) {
+    if (node.questionNumber !== undefined && node.questionNumber !== null) {
+      const qn = Number(node.questionNumber);
+      if (!Number.isInteger(qn) || qn < 1 || qn > 9999) {
+        throw new ValidationError(
+          `Question "${node.label}" has an invalid question number. Use a whole number from 1 to 9999.`,
+        );
+      }
+    }
+    if (node.type === 'calculation') {
+      if (
+        !node.calculation ||
+        !Array.isArray(node.calculation.sourceFieldNames) ||
+        node.calculation.sourceFieldNames.length === 0
+      ) {
+        throw new ValidationError(
+          `Calculation column "${node.label}" must select at least one source column.`,
+        );
+      }
+      for (const sourceName of node.calculation.sourceFieldNames) {
+        if (sourceName === node.name) {
+          throw new ValidationError(
+            `Calculation column "${node.label}" cannot reference itself.`,
+          );
+        }
+        if (!availableNames.has(sourceName)) {
+          throw new ValidationError(
+            `Calculation column "${node.label}" references unknown field "${sourceName}".`,
+          );
+        }
+      }
+    }
+  }
+
+  const duplicateQuestionNumbers = findDuplicateQuestionNumbers(schema.nodes);
+  if (duplicateQuestionNumbers.length > 0) {
+    throw new ValidationError(
+      `Duplicate question number(s): ${duplicateQuestionNumbers
+        .map((n) => `Q${n}`)
+        .join(', ')}. Each question must have a unique number.`,
+    );
+  }
+}
+
+export async function listActiveOrganizationsForSuperAdminFormRelease(): Promise<
+  SuperAdminCollectTargetOrg[]
+> {
+  const defaultPolicy = await getEffectiveStoragePolicy();
+  const orgRows = await db
+    .select({
+      id: organizations.id,
+      orgUid: organizations.orgUid,
+      name: organizations.name,
+      code: organizations.code,
+      status: organizations.status,
+      organizationType: organizations.organizationType,
+      totalBytesUsed: organizationStorageUsage.totalBytesUsed,
+    })
+    .from(organizations)
+    .leftJoin(
+      organizationStorageUsage,
+      eq(organizationStorageUsage.organizationId, organizations.id),
+    )
+    .where(and(eq(organizations.status, 'ACTIVE'), isNull(organizations.deletedAt)))
+    .orderBy(asc(organizations.name));
+
+  return orgRows.map((row) => ({
+    id: String(row.id),
+    orgUid: row.orgUid ?? null,
+    name: row.name,
+    code: row.code,
+    status: row.status,
+    organizationType: row.organizationType,
+    storageQuotaBytes: Number(defaultPolicy.orgStorageQuotaBytes),
+    storageUsedBytes: Number(row.totalBytesUsed ?? 0),
+  }));
+}
+
+export async function releaseCollectFormToOrganizations(input: {
+  title: string;
+  description?: string | null;
+  formCode?: string;
+  versionLabel?: string;
+  changelog?: string | null;
+  schema: CollectFormSchema;
+  targetOrganizationIds: readonly number[];
+  assignToAllOrgUsers?: boolean;
+  actorUserId: number;
+  actorRole: string;
+  requestId?: string;
+}): Promise<{
+  released: CollectFormReleaseResultItem[];
+  totalOrganizations: number;
+}> {
+  if (input.actorRole !== 'super_admin') {
+    throw new AuthorizationError(
+      'Only Super Admin can release forms across multiple organizations.',
+    );
+  }
+  validateSchemaStructure(input.schema);
+
+  const uniqueOrgIds = Array.from(
+    new Set(
+      input.targetOrganizationIds.filter(
+        (id) => Number.isInteger(id) && id > 0,
+      ),
+    ),
+  );
+  if (uniqueOrgIds.length === 0) {
+    throw new ValidationError(
+      'Select at least one active organization to release this form.',
+    );
+  }
+
+  const targetOrgs = await db
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      code: organizations.code,
+      status: organizations.status,
+      deletedAt: organizations.deletedAt,
+    })
+    .from(organizations)
+    .where(inArray(organizations.id, uniqueOrgIds));
+
+  const orgMap = new Map(targetOrgs.map((o) => [o.id, o]));
+  for (const orgId of uniqueOrgIds) {
+    const org = orgMap.get(orgId);
+    if (!org || org.deletedAt) {
+      throw new NotFoundError(`Target organization #${orgId} was not found.`);
+    }
+    if (org.status !== 'ACTIVE') {
+      throw new ConflictError(
+        `Organization "${org.name}" is currently ${org.status} and cannot receive released forms.`,
+      );
+    }
+  }
+
+  // Generate ONE shared formCode across all target organizations so updates & status sync track cleanly
+  const sharedFormCode =
+    input.formCode?.trim() ||
+    `${
+      input.title
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 18) || 'FORM'
+    }-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+  const sortedSchema = sortSchemaByQuestionNumbers(input.schema);
+  const released: CollectFormReleaseResultItem[] = [];
+  for (const orgId of uniqueOrgIds) {
+    const org = orgMap.get(orgId)!;
+    const created = await createOrImportInternalCollectForm({
+      organizationId: org.id,
+      formCode: sharedFormCode,
+      title: input.title,
+      description: input.description,
+      schema: sortedSchema,
+      versionLabel: input.versionLabel ?? 'v1.0',
+      changelog:
+        input.changelog?.trim() || 'Released by Super Admin via M2 Form Studio',
+      allowAnonymousGps: true,
+      assignToAllOrgUsers: input.assignToAllOrgUsers ?? true,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      requestId: input.requestId,
+    });
+
+    await recordOrganizationAuditEvent({
+      organizationId: org.id,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'collect.form_released',
+      result: 'success',
+      targetType: 'collect_form',
+      targetId: created.form.id,
+      details: {
+        formCode: created.form.formCode,
+        title: created.form.title,
+        versionNumber: created.version.versionNumber,
+        assignToAllOrgUsers: input.assignToAllOrgUsers ?? true,
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+
+    released.push({
+      organizationId: String(org.id),
+      organizationName: org.name,
+      organizationCode: org.code,
+      formId: created.form.id,
+      formCode: created.form.formCode,
+      versionNumber: created.version.versionNumber,
+    });
+  }
+
+  return {
+    released,
+    totalOrganizations: released.length,
+  };
+}
+
+export async function listPlatformFormsForSuperAdmin(): Promise<
+  SuperAdminPlatformFormSummary[]
+> {
+  const formRows = await db
+    .select({
+      form: collectForms,
+      orgName: organizations.name,
+      orgCode: organizations.code,
+      orgDeletedAt: organizations.deletedAt,
+    })
+    .from(collectForms)
+    .innerJoin(organizations, eq(collectForms.organizationId, organizations.id))
+    .where(isNull(organizations.deletedAt))
+    .orderBy(desc(collectForms.updatedAt));
+
+  if (formRows.length === 0) {
+    return [];
+  }
+
+  const formIds = formRows.map((r) => r.form.id);
+  const versionIds = formRows
+    .map((r) => r.form.latestVersionId)
+    .filter((id): id is number => id !== null && id !== undefined);
+
+  const [recordCounts, versionRows] = await Promise.all([
+    db
+      .select({
+        formId: collectRecords.formId,
+        total: count(),
+      })
+      .from(collectRecords)
+      .where(inArray(collectRecords.formId, formIds))
+      .groupBy(collectRecords.formId),
+    versionIds.length > 0
+      ? db
+          .select({
+            id: collectFormVersions.id,
+            schemaJson: collectFormVersions.schemaJson,
+            fieldCount: collectFormVersions.fieldCount,
+            hasRepeatGroups: collectFormVersions.hasRepeatGroups,
+          })
+          .from(collectFormVersions)
+          .where(inArray(collectFormVersions.id, versionIds))
+      : Promise.resolve([]),
+  ]);
+
+  const recMap = new Map(recordCounts.map((r) => [r.formId, Number(r.total)]));
+  const verMap = new Map(versionRows.map((v) => [v.id, v]));
+
+  const grouped = new Map<
+    string,
+    {
+      representative: typeof collectForms.$inferSelect;
+      deployments: SuperAdminPlatformFormDeployment[];
+      totalRecords: number;
+      maxVersion: number;
+      latestUpdatedAt: Date;
+      anyActive: boolean;
+      anyDisabled: boolean;
+    }
+  >();
+
+  for (const row of formRows) {
+    const f = row.form;
+    const recCount = recMap.get(f.id) ?? 0;
+    const dep: SuperAdminPlatformFormDeployment = {
+      organizationId: String(f.organizationId),
+      organizationName: row.orgName,
+      organizationCode: row.orgCode,
+      formId: String(f.id),
+      status:
+        f.status === 'DISABLED' || f.status === 'ARCHIVED' ? f.status : 'ACTIVE',
+      versionNumber: f.currentVersionNumber,
+      recordCount: recCount,
+    };
+
+    const existing = grouped.get(f.formCode);
+    if (!existing) {
+      grouped.set(f.formCode, {
+        representative: f,
+        deployments: [dep],
+        totalRecords: recCount,
+        maxVersion: f.currentVersionNumber,
+        latestUpdatedAt: f.updatedAt,
+        anyActive: f.status === 'ACTIVE',
+        anyDisabled: f.status === 'DISABLED',
+      });
+    } else {
+      existing.deployments.push(dep);
+      existing.totalRecords += recCount;
+      if (f.currentVersionNumber > existing.maxVersion) {
+        existing.maxVersion = f.currentVersionNumber;
+        existing.representative = f;
+      }
+      if (f.updatedAt > existing.latestUpdatedAt) {
+        existing.latestUpdatedAt = f.updatedAt;
+      }
+      if (f.status === 'ACTIVE') existing.anyActive = true;
+      if (f.status === 'DISABLED') existing.anyDisabled = true;
+    }
+  }
+
+  const summaries: SuperAdminPlatformFormSummary[] = [];
+  for (const [formCode, entry] of grouped.entries()) {
+    const rep = entry.representative;
+    const ver = rep.latestVersionId ? verMap.get(rep.latestVersionId) : undefined;
+    summaries.push({
+      formCode,
+      title: rep.title,
+      description: rep.description,
+      sourceType:
+        rep.sourceType === 'odk' ||
+        rep.sourceType === 'kobo' ||
+        rep.sourceType === 'google_forms'
+          ? rep.sourceType
+          : 'internal',
+      status: entry.anyActive
+        ? 'ACTIVE'
+        : entry.anyDisabled
+          ? 'DISABLED'
+          : 'ARCHIVED',
+      currentVersionNumber: entry.maxVersion,
+      fieldCount: ver?.fieldCount ?? 0,
+      hasRepeatGroups: ver?.hasRepeatGroups ?? false,
+      totalOrganizations: entry.deployments.length,
+      totalRecords: entry.totalRecords,
+      updatedAt: entry.latestUpdatedAt.toISOString(),
+      latestSchema: ver?.schemaJson ?? null,
+      deployments: entry.deployments,
+    });
+  }
+
+  return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function deployPlatformFormToOrganizations(input: {
+  formCode: string;
+  targetOrganizationIds: readonly number[];
+  assignToAllOrgUsers?: boolean;
+  actorUserId: number;
+  actorRole: string;
+  requestId?: string;
+}): Promise<{
+  released: CollectFormReleaseResultItem[];
+  skippedOrganizationIds: string[];
+  totalOrganizations: number;
+}> {
+  if (input.actorRole !== 'super_admin') {
+    throw new AuthorizationError(
+      'Only Super Admin can deploy platform forms to organizations.',
+    );
+  }
+  const cleanCode = input.formCode.trim();
+  if (!cleanCode) {
+    throw new ValidationError('Valid formCode is required.');
+  }
+
+  const existingDeployments = await db
+    .select({
+      form: collectForms,
+    })
+    .from(collectForms)
+    .where(eq(collectForms.formCode, cleanCode))
+    .orderBy(desc(collectForms.currentVersionNumber), desc(collectForms.updatedAt));
+
+  if (existingDeployments.length === 0) {
+    throw new NotFoundError(`No platform form found with code "${cleanCode}".`);
+  }
+
+  const sourceForm = existingDeployments[0].form;
+  if (!sourceForm.latestVersionId) {
+    throw new ConflictError('Source form has no published version yet.');
+  }
+
+  const [latestVer] = await db
+    .select()
+    .from(collectFormVersions)
+    .where(eq(collectFormVersions.id, sourceForm.latestVersionId))
+    .limit(1);
+
+  if (!latestVer) {
+    throw new ConflictError('Source form version schema could not be loaded.');
+  }
+
+  const alreadyDeployedOrgIds = new Set(
+    existingDeployments.map((d) => d.form.organizationId),
+  );
+  const uniqueTargets = Array.from(
+    new Set(
+      input.targetOrganizationIds.filter(
+        (id) => Number.isInteger(id) && id > 0,
+      ),
+    ),
+  );
+  const newOrgIds = uniqueTargets.filter((id) => !alreadyDeployedOrgIds.has(id));
+  const skippedOrganizationIds = uniqueTargets
+    .filter((id) => alreadyDeployedOrgIds.has(id))
+    .map(String);
+
+  if (newOrgIds.length === 0) {
+    return {
+      released: [],
+      skippedOrganizationIds,
+      totalOrganizations: 0,
+    };
+  }
+
+  const releaseRes = await releaseCollectFormToOrganizations({
+    formCode: cleanCode,
+    title: sourceForm.title,
+    description: sourceForm.description,
+    versionLabel: latestVer.versionLabel,
+    changelog: `Connected existing form ${cleanCode} (${latestVer.versionLabel})`,
+    schema: latestVer.schemaJson,
+    targetOrganizationIds: newOrgIds,
+    assignToAllOrgUsers: input.assignToAllOrgUsers ?? true,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    requestId: input.requestId,
+  });
+
+  return {
+    released: releaseRes.released,
+    skippedOrganizationIds,
+    totalOrganizations: releaseRes.totalOrganizations,
+  };
+}
+
+export async function publishPlatformFormVersionForSuperAdmin(input: {
+  formCode: string;
+  title?: string;
+  description?: string | null;
+  schema: CollectFormSchema;
+  versionLabel?: string;
+  changelog?: string | null;
+  additionalOrganizationIds?: readonly number[];
+  assignToAllOrgUsers?: boolean;
+  actorUserId: number;
+  actorRole: string;
+  requestId?: string;
+}): Promise<{
+  updated: CollectFormReleaseResultItem[];
+  totalOrganizations: number;
+}> {
+  if (input.actorRole !== 'super_admin') {
+    throw new AuthorizationError(
+      'Only Super Admin can publish platform-wide form updates.',
+    );
+  }
+  validateSchemaStructure(input.schema);
+  const cleanCode = input.formCode.trim();
+  const existing = await db
+    .select({
+      form: collectForms,
+      orgName: organizations.name,
+      orgCode: organizations.code,
+      orgStatus: organizations.status,
+      orgDeletedAt: organizations.deletedAt,
+    })
+    .from(collectForms)
+    .innerJoin(organizations, eq(collectForms.organizationId, organizations.id))
+    .where(and(eq(collectForms.formCode, cleanCode), isNull(organizations.deletedAt)));
+
+  if (existing.length === 0) {
+    throw new NotFoundError(`No platform form found with code "${cleanCode}".`);
+  }
+
+  const sortedSchema = sortSchemaByQuestionNumbers(input.schema);
+  const updated: CollectFormReleaseResultItem[] = [];
+  const updatedOrgIds = new Set<number>();
+
+  for (const row of existing) {
+    updatedOrgIds.add(row.form.organizationId);
+    const published = await publishCollectFormVersion({
+      organizationId: row.form.organizationId,
+      formId: row.form.id,
+      title: input.title,
+      description: input.description,
+      schema: sortedSchema,
+      versionLabel: input.versionLabel,
+      changelog:
+        input.changelog?.trim() || 'Updated by Super Admin via Form Studio',
+      actorUserId: input.actorUserId,
+    });
+
+    await recordOrganizationAuditEvent({
+      organizationId: row.form.organizationId,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'collect.form_version_published',
+      result: 'success',
+      targetType: 'collect_form',
+      targetId: published.form.id,
+      details: {
+        formCode: published.form.formCode,
+        versionNumber: published.version.versionNumber,
+        versionLabel: published.version.versionLabel,
+        platformWide: true,
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+
+    updated.push({
+      organizationId: String(row.form.organizationId),
+      organizationName: row.orgName,
+      organizationCode: row.orgCode,
+      formId: published.form.id,
+      formCode: published.form.formCode,
+      versionNumber: published.version.versionNumber,
+    });
+  }
+
+  const extras = (input.additionalOrganizationIds ?? []).filter(
+    (id) => Number.isInteger(id) && id > 0 && !updatedOrgIds.has(id),
+  );
+  if (extras.length > 0) {
+    const deployed = await releaseCollectFormToOrganizations({
+      formCode: cleanCode,
+      title: input.title?.trim() || existing[0].form.title,
+      description:
+        input.description !== undefined
+          ? input.description
+          : existing[0].form.description,
+      versionLabel: input.versionLabel,
+      changelog: input.changelog,
+      schema: input.schema,
+      targetOrganizationIds: extras,
+      assignToAllOrgUsers: input.assignToAllOrgUsers ?? true,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      requestId: input.requestId,
+    });
+    updated.push(...deployed.released);
+  }
+
+  return {
+    updated,
+    totalOrganizations: updated.length,
+  };
+}
+
+export async function setPlatformFormStatusForSuperAdmin(input: {
+  formCode: string;
+  status: CollectFormStatus;
+  actorUserId: number;
+  actorRole: string;
+  requestId?: string;
+}): Promise<{ formCode: string; status: CollectFormStatus; updatedCount: number }> {
+  if (input.actorRole !== 'super_admin') {
+    throw new AuthorizationError(
+      'Only Super Admin can change platform-wide form status.',
+    );
+  }
+  const cleanCode = input.formCode.trim();
+  const rows = await db
+    .select({ id: collectForms.id, organizationId: collectForms.organizationId })
+    .from(collectForms)
+    .where(eq(collectForms.formCode, cleanCode));
+
+  if (rows.length === 0) {
+    throw new NotFoundError(`No platform form found with code "${cleanCode}".`);
+  }
+
+  for (const r of rows) {
+    await updateCollectFormStatus({
+      organizationId: r.organizationId,
+      formId: r.id,
+      status: input.status,
+      actorUserId: input.actorUserId,
+    });
+    await recordOrganizationAuditEvent({
+      organizationId: r.organizationId,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'collect.form_status_changed',
+      result: 'success',
+      targetType: 'collect_form',
+      targetId: String(r.id),
+      details: { formCode: cleanCode, status: input.status, platformWide: true },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+  }
+
+  return { formCode: cleanCode, status: input.status, updatedCount: rows.length };
 }
 
 export async function listOrganizationFormSources(
@@ -292,6 +906,7 @@ export async function createOrImportInternalCollectForm(input: {
   createdNewVersion: boolean;
 }> {
   validateSchemaStructure(input.schema);
+  const sortedSchema = sortSchemaByQuestionNumbers(input.schema);
   const created = await createOrUpdateImportedFormWithVersion({
     organizationId: input.organizationId,
     formCode: input.formCode,
@@ -299,10 +914,10 @@ export async function createOrImportInternalCollectForm(input: {
     description: input.description,
     sourceType: 'internal',
     schema: {
-      ...input.schema,
+      ...sortedSchema,
       title: input.title,
       metadata: {
-        ...input.schema.metadata,
+        ...sortedSchema.metadata,
         sourceType: 'internal',
       },
     },
@@ -526,8 +1141,12 @@ export async function publishCollectFormUpdateVersion(input: {
   requestId?: string;
 }): Promise<{ form: CollectFormRecord; version: CollectFormVersionRecord }> {
   validateSchemaStructure(input.schema);
+  const sortedSchema = sortSchemaByQuestionNumbers(input.schema);
   try {
-    const published = await publishCollectFormVersion(input);
+    const published = await publishCollectFormVersion({
+      ...input,
+      schema: sortedSchema,
+    });
     await recordOrganizationAuditEvent({
       organizationId: input.organizationId,
       actorUserId: input.actorUserId,
@@ -757,6 +1376,12 @@ export async function downloadFormPackageForOffline(input: {
   };
 }
 
+export interface SyncAndRouteOutcome extends SyncRecordOutcome {
+  readonly autoSubmittedSubmissionId?: string | null;
+  readonly archivedStorageFile?: StoredFileRecord | null;
+  readonly storageArchiveError?: string | null;
+}
+
 export async function syncCollectedRecordFromClient(input: {
   organizationId: number;
   actorUserId: number;
@@ -780,8 +1405,9 @@ export async function syncCollectedRecordFromClient(input: {
   conflictResolution?:
     | 'KEEP_LOCAL_FORCE_VERSION'
     | 'UPGRADE_TO_LATEST_VERSION';
+  autoSubmitToAdmin?: boolean;
   requestId?: string;
-}): Promise<SyncRecordOutcome> {
+}): Promise<SyncAndRouteOutcome> {
   // Verify every attachment storedFileId belongs to this organization and is ACTIVE
   const verifiedAttachments: CollectAttachmentRef[] = [];
   for (const att of input.attachments) {
@@ -874,7 +1500,121 @@ export async function syncCollectedRecordFromClient(input: {
       requestId: input.requestId,
     }).catch(() => undefined);
 
-    return outcome;
+    let autoSubmittedSubmissionId: string | null =
+      outcome.record?.linkedSubmissionId ?? null;
+    let archivedStorageFile: StoredFileRecord | null = null;
+    let storageArchiveError: string | null = null;
+
+    if (
+      input.autoSubmitToAdmin &&
+      outcome.outcome === 'SYNCED' &&
+      outcome.record
+    ) {
+      const rec = outcome.record;
+      const canAutoSubmit =
+        !rec.linkedSubmissionId ||
+        rec.approvalStatus === 'REJECTED' ||
+        rec.approvalStatus === 'WITHDRAWN';
+
+      if (canAutoSubmit) {
+        const submittedBundle = await submitCollectRecordsForApproval({
+          organizationId: input.organizationId,
+          recordIds: [Number(rec.id)],
+          title: rec.title,
+          actorUserId: input.actorUserId,
+          actorRole: input.actorRole,
+          requestId: input.requestId,
+        });
+        autoSubmittedSubmissionId = submittedBundle.submission.submission.id;
+      }
+
+      try {
+        const pkg = await getFormVersionForDownload({
+          organizationId: input.organizationId,
+          formId: input.formId,
+          versionId: input.formVersionId,
+        });
+        if (pkg) {
+          const flatColumns = extractFlatFormColumns(pkg.version.schemaJson);
+          const csvContent = formatCsvReportForCollectRecord({
+            formTitle: rec.formTitle ?? pkg.form.title,
+            formCode: rec.formCode ?? pkg.form.formCode,
+            recordCode: rec.recordCode,
+            title: rec.title,
+            collectorLabel:
+              rec.collectorDisplayName ||
+              rec.collectorEmail ||
+              `User #${input.actorUserId}`,
+            submittedAt: rec.syncedAt,
+            columns: flatColumns,
+            rootAnswers: rec.rootAnswers,
+          });
+          const safeFileSlug = (rec.formCode ?? 'form')
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-');
+          const fileName = `${safeFileSlug}-${rec.recordCode.toLowerCase()}.csv`;
+
+          archivedStorageFile = await uploadDirectFile({
+            organizationId: input.organizationId,
+            userId: input.actorUserId,
+            actorRole: input.actorRole,
+            fileName,
+            mimeType: 'text/csv',
+            payload: Buffer.from(csvContent, 'utf8'),
+            sourceModuleId: 'm2-collect',
+            linkedSubmissionId: autoSubmittedSubmissionId
+              ? Number(autoSubmittedSubmissionId)
+              : null,
+            retentionProtected: true,
+            requestId: input.requestId,
+          });
+
+          await recordOrganizationAuditEvent({
+            organizationId: input.organizationId,
+            actorUserId: input.actorUserId,
+            actorRole: input.actorRole,
+            action: 'collect.record_archived_to_storage',
+            result: 'success',
+            targetType: 'stored_file',
+            targetId: archivedStorageFile.id,
+            details: {
+              recordId: rec.id,
+              recordCode: rec.recordCode,
+              submissionId: autoSubmittedSubmissionId,
+              fileName: archivedStorageFile.safeName,
+            },
+            requestId: input.requestId,
+          }).catch(() => undefined);
+        }
+      } catch (archiveErr) {
+        storageArchiveError =
+          archiveErr instanceof Error
+            ? archiveErr.message
+            : 'Unable to archive CSV copy into organization storage.';
+      }
+    }
+
+    let finalRecord = outcome.record;
+    if (
+      finalRecord &&
+      autoSubmittedSubmissionId &&
+      input.autoSubmitToAdmin &&
+      finalRecord.linkedSubmissionId !== autoSubmittedSubmissionId
+    ) {
+      finalRecord = {
+        ...finalRecord,
+        linkedSubmissionId: autoSubmittedSubmissionId,
+        approvalStatus: 'SUBMITTED',
+      };
+    }
+
+    return {
+      ...outcome,
+      record: finalRecord,
+      autoSubmittedSubmissionId,
+      archivedStorageFile,
+      storageArchiveError,
+    };
   } catch (err) {
     if (err instanceof Error) {
       if (err.message === 'COLLECT_FORM_ACCESS_DENIED') {

@@ -31,6 +31,9 @@ export interface SyncRecordServerResponse {
   readonly record?: CollectSubmissionRecord;
   readonly conflictDetails?: CollectConflictDetails;
   readonly validationErrors?: CollectFieldValidationError[];
+  readonly autoSubmittedSubmissionId?: string | null;
+  readonly archivedStorageFile?: StoredFileRecord | null;
+  readonly storageArchiveError?: string | null;
 }
 
 export interface ManualUpdateResult {
@@ -530,6 +533,7 @@ export async function syncSingleDraft(input: {
   store?: CollectOfflineStorageBackend;
   localId: string;
   strictVersionCheck?: boolean;
+  autoSubmitToAdmin?: boolean;
   conflictResolution?:
     | 'KEEP_LOCAL_FORCE_VERSION'
     | 'UPGRADE_TO_LATEST_VERSION';
@@ -538,6 +542,9 @@ export async function syncSingleDraft(input: {
   draft: CollectLocalDraft;
   operation: OfflineSyncOperation;
   record?: CollectSubmissionRecord;
+  autoSubmittedSubmissionId?: string | null;
+  archivedStorageFile?: StoredFileRecord | null;
+  storageArchiveError?: string | null;
   message?: string;
   authExpired?: boolean;
 }> {
@@ -647,6 +654,7 @@ export async function syncSingleDraft(input: {
         clientUpdatedAt: workingDraft.updatedAt,
         attemptNumber,
         strictVersionCheck: input.strictVersionCheck ?? false,
+        autoSubmitToAdmin: input.autoSubmitToAdmin ?? false,
         conflictResolution: input.conflictResolution,
       },
     );
@@ -678,6 +686,9 @@ export async function syncSingleDraft(input: {
       draft: syncedDraft,
       operation: op,
       record: syncRes.data.record,
+      autoSubmittedSubmissionId: syncRes.data.autoSubmittedSubmissionId ?? null,
+      archivedStorageFile: syncRes.data.archivedStorageFile ?? null,
+      storageArchiveError: syncRes.data.storageArchiveError ?? null,
     };
   } catch (err) {
     if (err instanceof M2ApiClientError && err.status === 401) {

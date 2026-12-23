@@ -7,9 +7,11 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Undo2,
   X,
 } from 'lucide-react';
+import { PERMANENT_ROLE_HEADER_COLORS } from '../../shared/skin/M2ThemeTokens.ts';
 import type { M2ThemeTokens } from '../../shared/types/m2Skin.ts';
 import { useM2GlobalTheme } from '../context/M2GlobalThemeProvider.tsx';
 
@@ -371,6 +373,52 @@ export default function M2SkinView() {
         </div>
       ) : null}
 
+      {/* Protected Permanent Role Header Colors (read-only layer) */}
+      <section
+        aria-label="Permanent role header colors"
+        className="m2-blue-card bg-white border-[1.5px] rounded-2xl overflow-hidden"
+      >
+        <div className="m2-gradient-section-header px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <h2 className="text-sm font-bold">
+              Permanent Role Header Colors (Protected Layer)
+            </h2>
+          </div>
+          <span className="text-[11px] font-semibold">
+            Unaffected by Global Skin switching
+          </span>
+        </div>
+        <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          {(
+            [
+              PERMANENT_ROLE_HEADER_COLORS.super_admin,
+              PERMANENT_ROLE_HEADER_COLORS.org_admin,
+              PERMANENT_ROLE_HEADER_COLORS.org_user,
+            ] as const
+          ).map((spec) => (
+            <div
+              key={spec.role}
+              data-role-header={spec.role}
+              className="rounded-xl border px-4 py-3 flex items-center justify-between gap-3"
+            >
+              <div className="min-w-0">
+                <p className="font-bold tracking-wide text-white">
+                  {spec.label}
+                </p>
+                <p className="text-[11px] text-white/90">{spec.colorName}</p>
+              </div>
+              <span
+                data-role-header-pill="true"
+                className="font-mono text-[11px] font-bold px-2 py-1 rounded shrink-0"
+              >
+                {spec.bg}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Current Active Global Theme Authority Status */}
       <section
         aria-label="Current active global theme"
@@ -444,7 +492,7 @@ export default function M2SkinView() {
         </div>
       </section>
 
-      {/* Six Built-In Theme Presets */}
+      {/* Built-In Theme Presets */}
       <section aria-label="M2 Skin theme presets" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>

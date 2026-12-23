@@ -1,21 +1,35 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
-  Module003SubscriptionStatus,
+  OfficialTierCatalogEntry,
+  OfficialTierDurationSlot,
   OrganizationBillingOverview,
   PaymentReceipt,
-  SubscriptionPlanRecord,
 } from '../../shared/types/tenant.ts';
+import {
+  DEFAULT_USD_TO_NGN_RATE,
+  convertPlanAmountMinor,
+  formatBillingMoney,
+  getAlternateBillingCurrency,
+  type BillingCurrency,
+} from '../../shared/config/currency.ts';
+import type { ActivePaymentAccountView } from '../../shared/types/subscriptionRequest.ts';
+import { PaymentAccountCard } from '../components/PaymentAccountCard.tsx';
 import { EmptyState, ErrorState, LoadingState } from '../components/StateViews.tsx';
+import type { NavViewId } from '../config/navigation.ts';
 import { usePlatform } from '../context/PlatformContext.tsx';
 
 function formatMoney(priceCents: number, currency: string): string {
-  return `${currency} ${(priceCents / 100).toFixed(2)}`;
+  return formatBillingMoney(priceCents, currency);
 }
 
-function statusClass(status: Module003SubscriptionStatus): string {
+function statusClass(status: string): string {
   switch (status) {
     case 'ACTIVE':
       return 'text-emerald-700';
+    case 'GRACE_PERIOD':
+      return 'text-orange-700';
+    case 'EXPIRING_SOON':
+    case 'PENDING_RENEWAL':
     case 'PENDING_APPROVAL':
     case 'PAYMENT_VERIFIED':
     case 'PENDING_PAYMENT':
@@ -25,33 +39,73 @@ function statusClass(status: Module003SubscriptionStatus): string {
   }
 }
 
+interface OrgTiersPayload {
+  tiers: OfficialTierCatalogEntry[];
+  supportedCurrencies: BillingCurrency[];
+  usdToNgnRate: number;
+}
+
 export default function OrgBillingView({
   mode = 'subscription',
+  onNavigate,
 }: {
   mode?: 'subscription' | 'plans' | 'payments';
+  onNavigate?: (view: NavViewId) => void;
 }) {
   const { apiClient, activeOrganizationId } = usePlatform();
+
+  const openChatSubscriptionRequest = (
+    requestType: 'SUBSCRIBE' | 'RENEWAL' | 'CHANGE_PLAN',
+  ) => {
+    try {
+      window.sessionStorage.setItem('m2_pending_sub_request_type', requestType);
+      window.dispatchEvent(
+        new CustomEvent('m2-open-subscription-request', {
+          detail: { requestType },
+        }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+    onNavigate?.('chat');
+  };
 
   const [overview, setOverview] = useState<OrganizationBillingOverview | null>(
     null,
   );
+  const [tiers, setTiers] = useState<OfficialTierCatalogEntry[]>([]);
+  const [activePaymentAccount, setActivePaymentAccount] =
+    useState<ActivePaymentAccountView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [showAuditDetails, setShowAuditDetails] = useState(false);
+  const [selectedCurrency, setSelectedCurrency] =
+    useState<BillingCurrency>('NGN');
 
   const loadBilling = useCallback(async () => {
     if (!activeOrganizationId) {
       setOverview(null);
+      setTiers([]);
       setLoading(false);
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient.get<OrganizationBillingOverview>('/org/billing');
-      setOverview(res.data);
+      const [billingRes, tiersRes, paymentAcctRes] = await Promise.all([
+        apiClient.get<OrganizationBillingOverview>('/org/billing'),
+        apiClient.get<OrgTiersPayload>('/org/subscription-tiers'),
+        apiClient
+          .get<{ account: ActivePaymentAccountView | null }>(
+            '/org/payment-account/active',
+          )
+          .catch(() => null),
+      ]);
+      setOverview(billingRes.data);
+      setTiers(tiersRes.data.tiers);
+      setActivePaymentAccount(paymentAcctRes?.data?.account ?? null);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to load billing workspace.',
@@ -65,19 +119,27 @@ export default function OrgBillingView({
     void loadBilling();
   }, [loadBilling]);
 
-  const handleSelectPlan = async (plan: SubscriptionPlanRecord) => {
-    setBusyAction(`plan-${plan.id}`);
+  const handleSelectSlot = async (
+    tier: OfficialTierCatalogEntry,
+    slot: OfficialTierDurationSlot,
+  ) => {
+    setBusyAction(`slot-${tier.tierCode}-${slot.durationMonths}`);
     setError(null);
     setNotice(null);
     try {
       const res = await apiClient.post<{
-        payment: { paymentReference: string };
+        payment: { paymentReference: string; amountCents: number; currency: string };
         checkoutNotice: string;
       }>('/org/subscriptions/initiate', {
-        planId: Number(plan.id),
+        tierCode: tier.tierCode,
+        durationMonths: slot.durationMonths,
+        currency: selectedCurrency,
       });
       setNotice(
-        `Payment ${res.data.payment.paymentReference} created for ${plan.name}. ${res.data.checkoutNotice}`,
+        `Payment ${res.data.payment.paymentReference} (${formatMoney(
+          res.data.payment.amountCents,
+          res.data.payment.currency,
+        )}) created for ${tier.name} — ${slot.durationLabel}. ${res.data.checkoutNotice}`,
       );
       await loadBilling();
     } catch (err) {
@@ -102,7 +164,7 @@ export default function OrgBillingView({
       });
       setNotice(
         outcome === 'succeeded'
-          ? 'Payment verified via server provider check. Subscription entered Super Admin approval (auto-approves after 24h).'
+          ? 'Payment recorded. Manual Super Admin verification and approval are required before activation.'
           : 'Sandbox payment marked as failed.',
       );
       await loadBilling();
@@ -161,41 +223,62 @@ export default function OrgBillingView({
   }
 
   const currentSub = overview.currentSubscription;
+  const currentDisplayStatus =
+    currentSub?.displayStatus ?? currentSub?.status ?? null;
   const latestPayment = overview.latestPayment;
   const heading =
     mode === 'plans'
-      ? 'Plans'
+      ? 'Subscription Plans'
       : mode === 'payments'
         ? 'Payments'
         : 'Subscription';
 
+  const rate = overview.usdToNgnRate ?? DEFAULT_USD_TO_NGN_RATE;
+  const activeTierOptions = tiers.flatMap((tier) =>
+    tier.durations
+      .filter((slot) => slot.configured && slot.plan && slot.plan.isActive)
+      .map((slot) => ({ tier, slot })),
+  );
+
   return (
     <div className="space-y-6">
-      <header className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <header className="m2-gradient-header rounded-2xl border-[1.5px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">{heading}</h1>
-          <p className="mt-1 text-xs sm:text-sm text-blue-100">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            {heading}
+          </h1>
+          <p className="mt-1 text-xs sm:text-sm text-white/85">
             {overview.organizationName} ({overview.organizationCode})
           </p>
         </div>
 
-        {currentSub && overview.plans.length > 0 ? (
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={() => {
-              const matchingPlan =
-                overview.plans.find((p) => p.id === currentSub.planId) ??
-                overview.plans[0];
-              if (matchingPlan) {
-                void handleSelectPlan(matchingPlan);
-              }
-            }}
-            className="min-h-[44px] sm:min-h-[40px] px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0"
-          >
-            Renew
-          </button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onNavigate ? (
+            <>
+              <button
+                type="button"
+                onClick={() => openChatSubscriptionRequest('SUBSCRIBE')}
+                className="min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/30 whitespace-nowrap cursor-pointer"
+              >
+                Subscribe
+              </button>
+              <button
+                type="button"
+                onClick={() => openChatSubscriptionRequest('CHANGE_PLAN')}
+                className="min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/30 whitespace-nowrap cursor-pointer"
+              >
+                Request Plan Change
+              </button>
+              <button
+                type="button"
+                onClick={() => openChatSubscriptionRequest('RENEWAL')}
+                className="m2-tactile-btn min-h-[42px] px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg whitespace-nowrap cursor-pointer"
+              >
+                Request Manual Renewal
+              </button>
+            </>
+          ) : null}
+        </div>
       </header>
 
       {overview.providerMode === 'sandbox_development' ? (
@@ -213,51 +296,90 @@ export default function OrgBillingView({
 
       {mode === 'subscription' ? (
         <>
-          <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
+          {currentSub?.inGracePeriod ? (
+            <div
+              role="alert"
+              className="bg-orange-50 border-[1.5px] border-orange-400 text-orange-950 px-4 py-3.5 rounded-xl text-xs leading-relaxed"
+            >
+              <p className="font-bold">
+                Free 25-Day Grace Period Active — {currentSub.graceDaysRemaining ?? 0} Day
+                {currentSub.graceDaysRemaining === 1 ? '' : 's'} Remaining
+              </p>
+              <p className="mt-1 text-orange-900">
+                Your paid subscription expired on{' '}
+                <strong>
+                  {currentSub.paidExpiresAt ?? currentSub.expiresAt
+                    ? new Date(currentSub.paidExpiresAt ?? currentSub.expiresAt!).toLocaleDateString()
+                    : '—'}
+                </strong>
+                . Full Team Admin and Organization User access continues during your free grace period until{' '}
+                <strong>
+                  {currentSub.graceExpiresAt
+                    ? new Date(currentSub.graceExpiresAt).toLocaleDateString()
+                    : '—'}
+                </strong>
+                . Renew before the grace period ends to avoid administrative restrictions.
+              </p>
+            </div>
+          ) : null}
+
+          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="m2-blue-card bg-white border-[1.5px] rounded-xl p-5">
               <p className="text-xs font-medium text-slate-500">Current Plan</p>
               <p className="mt-2 text-lg font-semibold text-slate-900">
                 {currentSub ? currentSub.planName : 'No Plan Selected'}
               </p>
               <p className="mt-0.5 text-xs font-mono text-slate-500 tabular-nums">
                 {currentSub
-                  ? `${overview.activeUserCount} / ${currentSub.maxUsers} users`
+                  ? `${overview.activeUserCount} / ${currentSub.approvedMaxUsers ?? currentSub.maxUsers} org users${
+                      currentSub.durationLabel
+                        ? ` · ${currentSub.durationLabel}`
+                        : ''
+                    }`
                   : 'Select a plan below'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                Team Admin account excluded from limit
               </p>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="m2-blue-card bg-white border-[1.5px] rounded-xl p-5">
               <p className="text-xs font-medium text-slate-500">
                 Subscription Status
               </p>
               <p
                 className={`mt-2 text-lg font-semibold ${
-                  currentSub ? statusClass(currentSub.status) : 'text-slate-700'
+                  currentDisplayStatus
+                    ? statusClass(currentDisplayStatus)
+                    : 'text-slate-700'
                 }`}
               >
-                {currentSub
-                  ? currentSub.status.replace(/_/g, ' ')
+                {currentDisplayStatus
+                  ? currentDisplayStatus.replace(/_/g, ' ')
                   : 'UNSUBSCRIBED'}
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                {currentSub?.status === 'EXPIRED'
-                  ? 'Organization data is preserved. Renew to restore paid modules.'
-                  : currentSub?.status === 'PENDING_APPROVAL' &&
-                      currentSub.autoApproveAt
-                    ? `Auto-approves ${new Date(currentSub.autoApproveAt).toLocaleString()}`
-                    : currentSub?.approvalType === 'AUTO_24H'
-                      ? 'Auto-approved after 24h'
-                      : currentSub?.approvalType === 'MANUAL'
-                        ? 'Approved by Super Admin'
-                        : 'Server-verified status'}
+                {currentDisplayStatus === 'GRACE_PERIOD'
+                  ? `Free grace period active (${currentSub?.graceDaysRemaining ?? 0}d left). Full access retained.`
+                  : currentDisplayStatus === 'EXPIRED'
+                    ? 'Grace period ended. Organization data & user access preserved.'
+                    : currentDisplayStatus === 'EXPIRING_SOON'
+                      ? 'Your plan is expiring soon. Renew to avoid interruption.'
+                      : currentDisplayStatus === 'PENDING_RENEWAL'
+                        ? 'Renewal payment is awaiting completion.'
+                        : currentSub?.status === 'PENDING_APPROVAL'
+                          ? 'Awaiting manual Super Admin verification & approval'
+                          : currentSub?.approvalType === 'MANUAL'
+                            ? 'Manually approved by Super Admin'
+                            : 'Manual renewal workflow (Super Admin approval)'}
               </p>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Expiry Date</p>
+            <div className="m2-blue-card bg-white border-[1.5px] rounded-xl p-5">
+              <p className="text-xs font-medium text-slate-500">Paid Expiry Date</p>
               <p className="mt-2 text-lg font-semibold text-slate-900 font-mono tabular-nums">
-                {currentSub?.expiresAt
-                  ? new Date(currentSub.expiresAt).toLocaleDateString()
+                {currentSub?.paidExpiresAt ?? currentSub?.expiresAt
+                  ? new Date(currentSub.paidExpiresAt ?? currentSub.expiresAt!).toLocaleDateString()
                   : 'Not active'}
               </p>
               {currentSub?.rejectionReason ? (
@@ -266,10 +388,24 @@ export default function OrgBillingView({
                 </p>
               ) : null}
             </div>
+
+            <div className="m2-blue-card bg-white border-[1.5px] rounded-xl p-5">
+              <p className="text-xs font-medium text-slate-500">
+                Grace Period Expiry ({currentSub?.gracePeriodDays ?? 25}d)
+              </p>
+              <p className="mt-2 text-lg font-semibold text-orange-700 font-mono tabular-nums">
+                {currentSub?.graceExpiresAt
+                  ? new Date(currentSub.graceExpiresAt).toLocaleDateString()
+                  : 'Not active'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                No charge · Full admin access retained until grace ends
+              </p>
+            </div>
           </section>
 
           {latestPayment && latestPayment.status === 'PENDING' ? (
-            <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <section className="m2-blue-card bg-white border-[1.5px] rounded-xl p-5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">
@@ -292,7 +428,7 @@ export default function OrgBillingView({
                           'succeeded',
                         )
                       }
-                      className="min-h-[40px] px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg"
+                      className="m2-tactile-btn min-h-[40px] px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer"
                     >
                       Verify Sandbox Payment
                     </button>
@@ -305,7 +441,7 @@ export default function OrgBillingView({
                           'failed',
                         )
                       }
-                      className="min-h-[40px] px-4 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg"
+                      className="min-h-[40px] px-4 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg cursor-pointer"
                     >
                       Simulate Failure
                     </button>
@@ -318,56 +454,170 @@ export default function OrgBillingView({
       ) : null}
 
       {mode === 'subscription' || mode === 'plans' ? (
+        <PaymentAccountCard
+          account={activePaymentAccount}
+          compact
+        />
+      ) : null}
+
+      {mode === 'subscription' || mode === 'plans' ? (
         <section className="space-y-4">
-          <h2 className="text-base font-semibold text-slate-900">
-            Available Plans
-          </h2>
-          {overview.plans.length === 0 ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Official Subscription Plans
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Choose your preferred payment currency: Nigerian Naira (₦) or US Dollar ($).
+              </p>
+            </div>
+            <div
+              className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-lg self-start sm:self-auto"
+              role="group"
+              aria-label="Choose payment currency"
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedCurrency('NGN')}
+                className={`min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  selectedCurrency === 'NGN'
+                    ? 'bg-blue-700 text-white shadow-xs'
+                    : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                ₦ Naira (NGN)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedCurrency('USD')}
+                className={`min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  selectedCurrency === 'USD'
+                    ? 'bg-blue-700 text-white shadow-xs'
+                    : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                $ Dollar (USD)
+              </button>
+            </div>
+          </div>
+
+          {activeTierOptions.length === 0 ? (
             <EmptyState
               title="No active plans published"
-              description="Platform administrators have not published active subscription plans yet."
+              description="Platform administrators have not published active subscription prices yet."
             />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {overview.plans.map((plan) => (
-                <div
-                  key={plan.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <h3 className="text-base font-semibold text-slate-900">
-                        {plan.name}
-                      </h3>
-                      <span className="text-xs font-mono text-slate-500">
-                        {plan.durationType}
-                      </span>
-                    </div>
-                    <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
-                      {formatMoney(plan.priceCents, plan.currency)}
-                    </p>
-                    <p className="text-xs text-slate-600">
-                      Up to {plan.maxUsers} users · {plan.durationDays} days
-                    </p>
-                    {plan.description ? (
-                      <p className="text-xs text-slate-500">{plan.description}</p>
-                    ) : null}
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleSelectPlan(plan)}
-                    className="w-full min-h-[44px] sm:min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg disabled:opacity-50"
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {tiers.map((tier) => {
+                const availableSlots = tier.durations.filter(
+                  (slot) => slot.configured && slot.plan && slot.plan.isActive,
+                );
+                return (
+                  <div
+                    key={tier.tierCode}
+                    className="m2-blue-card bg-white border-[1.5px] rounded-2xl overflow-hidden flex flex-col"
                   >
-                    {busyAction === `plan-${plan.id}`
-                      ? 'Initiating...'
-                      : currentSub?.planId === plan.id
-                        ? 'Renew Plan'
-                        : 'Select Plan'}
-                  </button>
-                </div>
-              ))}
+                    <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/80">
+                      <h3 className="text-base font-bold text-slate-900">
+                        {tier.name}
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {tier.tagline}
+                      </p>
+                    </div>
+
+                    <div className="p-5 space-y-4 flex-1 flex flex-col">
+                      {availableSlots.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-4">
+                          Pricing for this tier is not yet published.
+                        </p>
+                      ) : (
+                        availableSlots.map((slot) => {
+                          const plan = slot.plan!;
+                          const displayAmountMinor = convertPlanAmountMinor(
+                            plan.priceCents,
+                            plan.currency,
+                            selectedCurrency,
+                            rate,
+                          );
+                          const alternateCurrency =
+                            getAlternateBillingCurrency(selectedCurrency);
+                          const alternateAmountMinor = convertPlanAmountMinor(
+                            plan.priceCents,
+                            plan.currency,
+                            alternateCurrency,
+                            rate,
+                          );
+                          const isCurrent =
+                            currentSub?.tierCode === tier.tierCode &&
+                            currentSub?.durationMonths === slot.durationMonths;
+                          const actionKey = `slot-${tier.tierCode}-${slot.durationMonths}`;
+
+                          return (
+                            <div
+                              key={slot.durationMonths}
+                              className="p-4 rounded-xl border border-slate-200 bg-slate-50/40 space-y-3"
+                            >
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-sm font-bold text-slate-900">
+                                  {slot.durationLabel}
+                                </span>
+                                <span className="text-xs text-slate-500">
+                                  Up to {plan.maxUsers} users
+                                </span>
+                              </div>
+
+                              <div>
+                                <p className="text-xl font-bold text-slate-900 font-mono tabular-nums">
+                                  {formatMoney(displayAmountMinor, selectedCurrency)}
+                                </p>
+                                <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                                  ≈{' '}
+                                  {formatMoney(
+                                    alternateAmountMinor,
+                                    alternateCurrency,
+                                  )}{' '}
+                                  ({alternateCurrency})
+                                </p>
+                              </div>
+
+                              {plan.description ? (
+                                <p className="text-xs text-slate-600">
+                                  {plan.description}
+                                </p>
+                              ) : null}
+
+                              <p className="text-[11px] text-slate-600">
+                                Modules:{' '}
+                                {[
+                                  plan.features.validation ? 'Validation' : null,
+                                  plan.features.collect ? 'Collect' : null,
+                                  plan.features.analysis ? 'Analysis' : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(', ') || 'Standard'}
+                              </p>
+
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => void handleSelectSlot(tier, slot)}
+                                className="m2-tactile-btn w-full min-h-[40px] px-4 py-2 text-sm font-semibold rounded-lg disabled:opacity-50 cursor-pointer"
+                              >
+                                {busyAction === actionKey
+                                  ? 'Initiating...'
+                                  : isCurrent
+                                    ? `Renew in ${selectedCurrency}`
+                                    : `Select in ${selectedCurrency}`}
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
@@ -396,7 +646,7 @@ export default function OrgBillingView({
               description="Payment transactions and downloadable receipts will appear here after you select a plan."
             />
           ) : (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+            <div className="m2-blue-card bg-white border-[1.5px] rounded-xl overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                   <tr>
@@ -464,7 +714,7 @@ export default function OrgBillingView({
           )}
 
           {showAuditDetails && overview.auditHistory.length > 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+            <div className="m2-blue-card bg-white border-[1.5px] rounded-xl p-4 space-y-2">
               <h3 className="text-xs font-semibold text-slate-700">
                 Subscription & Payment Audit Events
               </h3>

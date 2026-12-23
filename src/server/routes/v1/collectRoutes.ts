@@ -21,19 +21,25 @@ import {
   checkFormUpdatesForClient,
   connectFormSource,
   createOrImportInternalCollectForm,
+  deployPlatformFormToOrganizations,
   downloadFormPackageForOffline,
   getCollectedRecordForActor,
   getCollectFormDetailForActor,
   importCollectFormFromUploadOrPayload,
   importExternalFormFromConnectedSource,
+  listActiveOrganizationsForSuperAdminFormRelease,
   listCollectedRecordsForActor,
   listCollectSyncHistoryForActor,
   listFormsVisibleToActor,
   listOrganizationFormSources,
+  listPlatformFormsForSuperAdmin,
   publishCollectFormUpdateVersion,
+  publishPlatformFormVersionForSuperAdmin,
+  releaseCollectFormToOrganizations,
   removeFormSource,
   requestCollectDataExport,
   setCollectFormStatus,
+  setPlatformFormStatusForSuperAdmin,
   submitCollectRecordsForApproval,
   syncCollectedRecordFromClient,
   testFormSourceConnection,
@@ -75,6 +81,17 @@ const CreateFormSchema = z.object({
   versionLabel: z.string().trim().max(48).optional(),
   changelog: z.string().trim().max(500).optional().nullable(),
   allowAnonymousGps: z.boolean().optional().default(true),
+  assignToAllOrgUsers: z.boolean().optional().default(true),
+});
+
+const ReleaseFormSchema = z.object({
+  formCode: z.string().trim().min(2).max(64).optional(),
+  title: z.string().trim().min(2).max(160),
+  description: z.string().trim().max(1000).optional().nullable(),
+  schema: z.record(z.string(), z.unknown()),
+  versionLabel: z.string().trim().max(48).optional(),
+  changelog: z.string().trim().max(500).optional().nullable(),
+  targetOrganizationIds: z.array(z.coerce.number().int().positive()).min(1).max(200),
   assignToAllOrgUsers: z.boolean().optional().default(true),
 });
 
@@ -182,6 +199,7 @@ const SyncRecordSchema = z.object({
   conflictResolution: z
     .enum(['KEEP_LOCAL_FORCE_VERSION', 'UPGRADE_TO_LATEST_VERSION'])
     .optional(),
+  autoSubmitToAdmin: z.boolean().optional().default(false),
 });
 
 const SubmitRecordsSchema = z.object({
@@ -224,7 +242,192 @@ export function createCollectRouter(): Router {
     windowMs: 60_000,
   });
 
-  // Base module guard for all /collect/* routes
+  // --- Super Admin Cross-Organization Form Studio & Release Routes (no single-org tenant header required) ---
+
+  router.get('/collect/admin/organizations', requireAuth, async (req, res, next) => {
+    try {
+      if (req.principal?.platformRole !== 'super_admin') {
+        throw new AuthorizationError(
+          'Super Admin privileges are required to list release target organizations.',
+        );
+      }
+      const items = await listActiveOrganizationsForSuperAdminFormRelease();
+      return sendSuccess(req, res, { items });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/collect/admin/release-form',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        if (req.principal?.platformRole !== 'super_admin') {
+          throw new AuthorizationError(
+            'Super Admin privileges are required to release forms across organizations.',
+          );
+        }
+        const parsed = ReleaseFormSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid form release payload.',
+            parsed.error.issues.map((i) => ({
+              field: i.path.join('.'),
+              message: i.message,
+            })),
+          );
+        }
+
+        const result = await releaseCollectFormToOrganizations({
+          formCode: parsed.data.formCode,
+          title: parsed.data.title,
+          description: parsed.data.description,
+          schema: parsed.data.schema as unknown as CollectFormSchema,
+          versionLabel: parsed.data.versionLabel,
+          changelog: parsed.data.changelog,
+          targetOrganizationIds: parsed.data.targetOrganizationIds,
+          assignToAllOrgUsers: parsed.data.assignToAllOrgUsers,
+          actorUserId: Number(req.principal.userId),
+          actorRole: req.principal.platformRole,
+          requestId: req.requestId,
+        });
+        return sendSuccess(req, res, result, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get('/collect/admin/forms', requireAuth, async (req, res, next) => {
+    try {
+      if (req.principal?.platformRole !== 'super_admin') {
+        throw new AuthorizationError(
+          'Super Admin privileges are required to view platform-released forms.',
+        );
+      }
+      const items = await listPlatformFormsForSuperAdmin();
+      return sendSuccess(req, res, { items });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    '/collect/admin/forms/:formCode/deploy',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        if (req.principal?.platformRole !== 'super_admin') {
+          throw new AuthorizationError(
+            'Super Admin privileges are required to deploy platform forms.',
+          );
+        }
+        const parsed = z
+          .object({
+            targetOrganizationIds: z
+              .array(z.coerce.number().int().positive())
+              .min(1)
+              .max(200),
+            assignToAllOrgUsers: z.boolean().optional().default(true),
+          })
+          .safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError('Select at least one organization.');
+        }
+
+        const result = await deployPlatformFormToOrganizations({
+          formCode: String(req.params.formCode ?? ''),
+          targetOrganizationIds: parsed.data.targetOrganizationIds,
+          assignToAllOrgUsers: parsed.data.assignToAllOrgUsers,
+          actorUserId: Number(req.principal.userId),
+          actorRole: req.principal.platformRole,
+          requestId: req.requestId,
+        });
+        return sendSuccess(req, res, result, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/collect/admin/forms/:formCode/version',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        if (req.principal?.platformRole !== 'super_admin') {
+          throw new AuthorizationError(
+            'Super Admin privileges are required to update platform forms.',
+          );
+        }
+        const parsed = z
+          .object({
+            title: z.string().trim().min(2).max(160).optional(),
+            description: z.string().trim().max(1000).optional().nullable(),
+            schema: z.record(z.string(), z.unknown()),
+            versionLabel: z.string().trim().max(48).optional(),
+            changelog: z.string().trim().max(500).optional().nullable(),
+            additionalOrganizationIds: z
+              .array(z.coerce.number().int().positive())
+              .max(200)
+              .optional(),
+            assignToAllOrgUsers: z.boolean().optional().default(true),
+          })
+          .safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError('Invalid platform form update payload.');
+        }
+
+        const result = await publishPlatformFormVersionForSuperAdmin({
+          formCode: String(req.params.formCode ?? ''),
+          title: parsed.data.title,
+          description: parsed.data.description,
+          schema: parsed.data.schema as unknown as CollectFormSchema,
+          versionLabel: parsed.data.versionLabel,
+          changelog: parsed.data.changelog,
+          additionalOrganizationIds: parsed.data.additionalOrganizationIds,
+          assignToAllOrgUsers: parsed.data.assignToAllOrgUsers,
+          actorUserId: Number(req.principal.userId),
+          actorRole: req.principal.platformRole,
+          requestId: req.requestId,
+        });
+        return sendSuccess(req, res, result, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/collect/admin/forms/:formCode/status',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        if (req.principal?.platformRole !== 'super_admin') {
+          throw new AuthorizationError(
+            'Super Admin privileges are required to change platform form status.',
+          );
+        }
+        const parsed = UpdateFormStatusSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError('Invalid form status.');
+        }
+        const result = await setPlatformFormStatusForSuperAdmin({
+          formCode: String(req.params.formCode ?? ''),
+          status: parsed.data.status,
+          actorUserId: Number(req.principal.userId),
+          actorRole: req.principal.platformRole,
+          requestId: req.requestId,
+        });
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Base module guard for all tenant-scoped /collect/* routes
   router.use(
     '/collect',
     requireAuth,
@@ -679,6 +882,7 @@ export function createCollectRouter(): Router {
           attemptNumber: parsed.data.attemptNumber,
           strictVersionCheck: parsed.data.strictVersionCheck,
           conflictResolution: parsed.data.conflictResolution,
+          autoSubmitToAdmin: parsed.data.autoSubmitToAdmin,
           requestId: req.requestId,
         });
 

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -18,6 +18,7 @@ import {
   organizationMemberships,
   organizations,
   passwordResetTokens,
+  securityAlerts,
   userCredentials,
   users,
 } from '../src/db/schema.ts';
@@ -99,8 +100,16 @@ describe('Module 001: Full-Stack Auth, Sessions, RBAC & Tenant Isolation Integra
   let server: http.Server;
   let baseUrl = '';
   let loginLimiter: SlidingWindowRateLimiter;
+  let baselineAlertId = 0;
 
   beforeAll(async () => {
+    const [latestAlert] = await db
+      .select({ id: securityAlerts.id })
+      .from(securityAlerts)
+      .orderBy(desc(securityAlerts.id))
+      .limit(1);
+    baselineAlertId = latestAlert?.id ?? 0;
+
     loginLimiter = new SlidingWindowRateLimiter({
       maxAttempts: 25,
       windowMs: 60_000,
@@ -184,6 +193,9 @@ describe('Module 001: Full-Stack Auth, Sessions, RBAC & Tenant Isolation Integra
   afterAll(async () => {
     if (createdUserIds.length > 0) {
       await db
+        .delete(securityAlerts)
+        .where(inArray(securityAlerts.targetUserId, createdUserIds));
+      await db
         .delete(auditEvents)
         .where(inArray(auditEvents.actorUserId, createdUserIds));
       await db
@@ -207,6 +219,19 @@ describe('Module 001: Full-Stack Auth, Sessions, RBAC & Tenant Isolation Integra
     if (createdUserIds.length > 0) {
       await db.delete(users).where(inArray(users.id, createdUserIds));
     }
+    await db
+      .delete(securityAlerts)
+      .where(
+        and(
+          gt(securityAlerts.id, baselineAlertId),
+          eq(securityAlerts.category, 'auth'),
+          inArray(securityAlerts.alertCode, [
+            'ACCOUNT_LOCKED',
+            'FAILED_LOGIN_BURST',
+          ]),
+          sql`${securityAlerts.metadata}->>'ipSummary' = 'loopback'`,
+        ),
+      );
 
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));

@@ -1,5 +1,4 @@
 import {
-  autoApproveDueSubscriptions,
   expireDueSubscriptions,
   getActiveSubscriptionForEnforcement,
   getPaymentTransactionById,
@@ -9,6 +8,10 @@ import {
 } from '../../db/subscriptionRepository.ts';
 import { getOrganizationByIdForUser } from '../../db/repositories.ts';
 import { expireDueInvitations } from '../../db/userManagementRepository.ts';
+import {
+  formatBillingMoney,
+  type BillingCurrency,
+} from '../../shared/config/currency.ts';
 import type {
   OrganizationSubscriptionRecord,
   PaymentReceipt,
@@ -26,6 +29,10 @@ import {
   ValidationError,
 } from '../errors/AppError.ts';
 import { createLogger } from '../logging/logger.ts';
+import {
+  evaluateOrganizationOnboardingState,
+  runOnboardingDeadlineSweep,
+} from './onboardingSubscriptionService.ts';
 import { getActivePaymentProvider } from './paymentProvider.ts';
 
 const logger = createLogger('subscription-service');
@@ -63,6 +70,7 @@ export async function initiateOrganizationSubscriptionPayment(input: {
   planId: number;
   initiatedByUserId: number;
   actorRole: string;
+  currency?: BillingCurrency;
   idempotencyKey?: string;
   requestId?: string;
 }): Promise<{
@@ -91,6 +99,7 @@ export async function initiateOrganizationSubscriptionPayment(input: {
     providerCode: provider.providerCode,
     providerMode: provider.mode,
     providerTransactionId: `pending_${Date.now()}`,
+    preferredCurrency: input.currency,
     idempotencyKey: input.idempotencyKey,
     requestId: input.requestId,
   });
@@ -269,15 +278,24 @@ export async function runSubscriptionLifecycleSweep(
   expiredInvitesCount: number;
   evaluatedAt: string;
 }> {
-  const autoApprovedCount = await autoApproveDueSubscriptions(now, requestId);
+  // M2R-MANUAL-SUBSCRIPTION-019: Automatic subscription renewal and auto-approval
+  // are disabled. Only expiry monitoring and invitation expiration run automatically.
+  const autoApprovedCount = 0;
   const expiredCount = await expireDueSubscriptions(now, requestId);
   const expiredInvitesCount = await expireDueInvitations(now, requestId);
+  const onboardingSweep = await runOnboardingDeadlineSweep(now, requestId).catch(
+    () => ({ transitionedCount: 0 }),
+  );
 
-  if (autoApprovedCount > 0 || expiredCount > 0 || expiredInvitesCount > 0) {
-    logger.info('Subscription lifecycle sweep processed updates', {
-      autoApprovedCount,
+  if (
+    expiredCount > 0 ||
+    expiredInvitesCount > 0 ||
+    onboardingSweep.transitionedCount > 0
+  ) {
+    logger.info('Subscription expiry sweep processed updates (manual renewal only)', {
       expiredCount,
       expiredInvitesCount,
+      onboardingTransitions: onboardingSweep.transitionedCount,
       evaluatedAt: now.toISOString(),
       requestId: requestId ?? null,
     });
@@ -330,13 +348,23 @@ export async function assertActiveSubscriptionForOrganization(
 ): Promise<OrganizationSubscriptionRecord> {
   const check = await getActiveSubscriptionForEnforcement(organizationId, now);
   if (!check.active || !check.subscription) {
+    const onboarding = await evaluateOrganizationOnboardingState(
+      organizationId,
+      now,
+    ).catch(() => null);
+    if (onboarding?.isDashboardBlocked) {
+      throw new SubscriptionRequiredError(
+        'Your 15-day new-organization subscription completion period has ended. Submit payment details and receipt for Super Admin approval to unlock workspace access.',
+      );
+    }
+
     const detail =
       check.status === 'EXPIRED'
         ? 'Your organization subscription has expired. Please renew your plan to restore paid module access.'
         : check.status === 'SUSPENDED'
           ? 'Your organization subscription is currently suspended. Contact platform support or renew billing.'
           : check.status === 'PENDING_APPROVAL'
-            ? 'Your verified payment is awaiting Super Admin approval (auto-approves within 24 hours).'
+            ? 'Your payment is awaiting manual Super Admin verification and approval.'
             : 'An active verified subscription is required to access this module.';
     throw new SubscriptionRequiredError(detail);
   }
@@ -351,7 +379,10 @@ export async function assertActiveSubscriptionForOrganization(
 }
 
 export function formatReceiptAsText(receipt: PaymentReceipt): string {
-  const amountFormatted = `${receipt.currency} ${(receipt.amountCents / 100).toFixed(2)}`;
+  const amountFormatted = formatBillingMoney(
+    receipt.amountCents,
+    receipt.currency,
+  );
   return [
     'M2 REPORT — PAYMENT RECEIPT',
     '========================================',

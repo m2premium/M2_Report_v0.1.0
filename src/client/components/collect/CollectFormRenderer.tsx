@@ -1,4 +1,5 @@
 import {
+  Calculator,
   Camera,
   CheckCircle2,
   MapPin,
@@ -12,6 +13,8 @@ import {
 import { useEffect, useState } from 'react';
 import {
   evaluateCollectCondition,
+  flattenSchemaQuestions,
+  recomputeCollectSchemaAnswers,
   validateCollectSubmissionPayload,
 } from '../../../shared/collect/formEngine.ts';
 import type {
@@ -66,12 +69,19 @@ export function CollectFormRenderer({
   onCancel: () => void;
 }) {
   const [title, setTitle] = useState(initialDraft.title);
-  const [rootAnswers, setRootAnswers] = useState<Record<string, unknown>>(
-    initialDraft.rootAnswers,
+  const [initialComputed] = useState(() =>
+    recomputeCollectSchemaAnswers({
+      schema: cachedForm.schema,
+      rootAnswers: initialDraft.rootAnswers,
+      repeatEntries: initialDraft.repeatEntries,
+    }),
   );
-  const [repeatEntries, setRepeatEntries] = useState<CollectRepeatEntryInput[]>([
-    ...initialDraft.repeatEntries,
-  ]);
+  const [rootAnswers, setRootAnswers] = useState<Record<string, unknown>>(
+    initialComputed.rootAnswers,
+  );
+  const [repeatEntries, setRepeatEntries] = useState<CollectRepeatEntryInput[]>(
+    initialComputed.repeatEntries.map((r) => ({ ...r })),
+  );
   const [attachments, setAttachments] = useState<CollectAttachmentRef[]>([
     ...initialDraft.attachments,
   ]);
@@ -93,41 +103,62 @@ export function CollectFormRenderer({
 
   const buildDraftPayload = (
     syncState: CollectLocalDraft['syncState'],
-  ): CollectLocalDraft => ({
-    ...initialDraft,
-    organizationId,
-    userId,
-    formId: cachedForm.formId,
-    formCode: cachedForm.formCode,
-    formTitle: cachedForm.title,
-    formVersionId: cachedForm.formVersionId,
-    formVersionNumber: cachedForm.versionNumber,
-    title: title.trim() || `${cachedForm.title} Entry`,
-    rootAnswers,
-    repeatEntries,
-    attachments,
-    gps,
-    syncState,
-    updatedAt: new Date().toISOString(),
-  });
+    overrideComputed?: {
+      rootAnswers: Record<string, unknown>;
+      repeatEntries: CollectRepeatEntryInput[];
+    },
+  ): CollectLocalDraft => {
+    const computed =
+      overrideComputed ??
+      recomputeCollectSchemaAnswers({
+        schema: cachedForm.schema,
+        rootAnswers,
+        repeatEntries,
+      });
+    return {
+      ...initialDraft,
+      organizationId,
+      userId,
+      formId: cachedForm.formId,
+      formCode: cachedForm.formCode,
+      formTitle: cachedForm.title,
+      formVersionId: cachedForm.formVersionId,
+      formVersionNumber: cachedForm.versionNumber,
+      title: title.trim() || `${cachedForm.title} Entry`,
+      rootAnswers: computed.rootAnswers,
+      repeatEntries: computed.repeatEntries,
+      attachments,
+      gps,
+      syncState,
+      updatedAt: new Date().toISOString(),
+    };
+  };
 
   const handleSaveDraftClick = async () => {
     setSaving(true);
     setStatusNote(null);
     try {
-      const result = validateCollectSubmissionPayload({
+      const computed = recomputeCollectSchemaAnswers({
         schema: cachedForm.schema,
         rootAnswers,
         repeatEntries,
+      });
+      setRootAnswers(computed.rootAnswers);
+      setRepeatEntries(computed.repeatEntries);
+
+      const result = validateCollectSubmissionPayload({
+        schema: cachedForm.schema,
+        rootAnswers: computed.rootAnswers,
+        repeatEntries: computed.repeatEntries,
         attachments,
         gps,
       });
       setValidationErrors(result.errors);
-      await onSaveDraft(buildDraftPayload('DRAFT'));
+      await onSaveDraft(buildDraftPayload('DRAFT', computed));
       setStatusNote(
         result.valid
           ? 'Draft saved safely in offline device storage.'
-          : 'Draft saved locally. Complete highlighted required fields before final sync.',
+          : 'Draft saved locally. Complete highlighted required fields before final submit.',
       );
     } finally {
       setSaving(false);
@@ -135,17 +166,25 @@ export function CollectFormRenderer({
   };
 
   const handleQueueSyncClick = async () => {
-    const result = validateCollectSubmissionPayload({
+    const computed = recomputeCollectSchemaAnswers({
       schema: cachedForm.schema,
       rootAnswers,
       repeatEntries,
+    });
+    setRootAnswers(computed.rootAnswers);
+    setRepeatEntries(computed.repeatEntries);
+
+    const result = validateCollectSubmissionPayload({
+      schema: cachedForm.schema,
+      rootAnswers: computed.rootAnswers,
+      repeatEntries: computed.repeatEntries,
       attachments,
       gps,
     });
     setValidationErrors(result.errors);
     if (!result.valid) {
       setStatusNote(
-        `Please fix ${result.errors.length} validation issue(s) before queuing for sync.`,
+        `Please fix ${result.errors.length} validation issue(s) before submitting.`,
       );
       return;
     }
@@ -153,7 +192,7 @@ export function CollectFormRenderer({
     setSaving(true);
     setStatusNote(null);
     try {
-      await onQueueAndSync(buildDraftPayload('PENDING'));
+      await onQueueAndSync(buildDraftPayload('PENDING', computed));
     } finally {
       setSaving(false);
     }
@@ -285,21 +324,37 @@ export function CollectFormRenderer({
     });
   };
 
+  const updateRootAnswer = (fieldName: string, value: unknown) => {
+    const nextRoot = { ...rootAnswers, [fieldName]: value };
+    const computed = recomputeCollectSchemaAnswers({
+      schema: cachedForm.schema,
+      rootAnswers: nextRoot,
+      repeatEntries,
+    });
+    setRootAnswers(computed.rootAnswers);
+    setRepeatEntries(computed.repeatEntries);
+  };
+
   const updateRepeatAnswer = (
     entryKey: string,
     fieldName: string,
     value: unknown,
   ) => {
-    setRepeatEntries((prev) =>
-      prev.map((entry) =>
-        entry.entryKey === entryKey
-          ? {
-              ...entry,
-              answers: { ...entry.answers, [fieldName]: value },
-            }
-          : entry,
-      ),
+    const nextRepeats = repeatEntries.map((entry) =>
+      entry.entryKey === entryKey
+        ? {
+            ...entry,
+            answers: { ...entry.answers, [fieldName]: value },
+          }
+        : entry,
     );
+    const computed = recomputeCollectSchemaAnswers({
+      schema: cachedForm.schema,
+      rootAnswers,
+      repeatEntries: nextRepeats,
+    });
+    setRootAnswers(computed.rootAnswers);
+    setRepeatEntries(computed.repeatEntries);
   };
 
   const renderQuestion = (
@@ -329,6 +384,11 @@ export function CollectFormRenderer({
           htmlFor={inputId}
           className="block text-sm font-medium text-slate-800"
         >
+          {q.questionNumber ? (
+            <span className="inline-flex items-center font-mono text-[11px] font-bold text-blue-800 bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5 mr-2 align-middle">
+              Q{q.questionNumber}
+            </span>
+          ) : null}
           <span>{q.label}</span>
           {q.validation?.required ? (
             <span className="text-rose-600 ml-1" aria-hidden="true">
@@ -558,7 +618,58 @@ export function CollectFormRenderer({
               </div>
             </div>
           </div>
-        ) : (
+        ) : q.type === 'calculation' ? (() => {
+          const allFormQuestions = flattenSchemaQuestions(cachedForm.schema);
+          const qByName = new Map(
+            allFormQuestions.map((item) => [item.node.name, item.node]),
+          );
+          const opSymbol =
+            q.calculation?.operation === 'subtract'
+              ? '−'
+              : q.calculation?.operation === 'multiply'
+                ? '×'
+                : q.calculation?.operation === 'average'
+                  ? 'avg'
+                  : '+';
+          const sourceLabels = (q.calculation?.sourceFieldNames ?? []).map(
+            (name) => {
+              const ref = qByName.get(name);
+              if (!ref) return name;
+              return ref.questionNumber
+                ? `Q${ref.questionNumber} (${ref.label})`
+                : ref.label;
+            },
+          );
+          const formulaText =
+            sourceLabels.length > 0
+              ? q.calculation?.operation === 'average'
+                ? `avg(${sourceLabels.join(', ')})`
+                : sourceLabels.join(` ${opSymbol} `)
+              : 'none';
+          return (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Calculator className="w-4 h-4 text-blue-700 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-blue-800">
+                    Total Result (Auto-Calculated)
+                  </p>
+                  <p className="text-xs text-slate-600 font-mono truncate">
+                    = {formulaText}
+                  </p>
+                </div>
+              </div>
+              <span
+                id={inputId}
+                className="text-lg font-mono font-bold tabular-nums text-blue-900 shrink-0"
+              >
+                {val === null || val === undefined || val === ''
+                  ? '—'
+                  : String(val)}
+              </span>
+            </div>
+          );
+        })() : (
           <input
             id={inputId}
             type={
@@ -797,8 +908,7 @@ export function CollectFormRenderer({
           {renderNodes(
             cachedForm.schema.nodes,
             rootAnswers,
-            (fieldName, value) =>
-              setRootAnswers((prev) => ({ ...prev, [fieldName]: value })),
+            updateRootAnswer,
             '',
             '',
             null,
@@ -808,14 +918,14 @@ export function CollectFormRenderer({
 
         <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-slate-500">
-            Form version is pinned to v{cachedForm.versionNumber} for safe offline editing.
+            Submitting sends the report to your Organization Admin and archives a copy to organization storage.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               disabled={saving}
               onClick={() => void handleSaveDraftClick()}
-              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+              className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
             >
               <Save className="w-4 h-4" />
               <span>Save Offline Draft</span>
@@ -824,10 +934,10 @@ export function CollectFormRenderer({
               type="button"
               disabled={saving}
               onClick={() => void handleQueueSyncClick()}
-              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-sm font-semibold text-white disabled:opacity-60"
+              className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-sm font-semibold text-white disabled:opacity-60 whitespace-nowrap"
             >
               <Send className="w-4 h-4" />
-              <span>Queue & Sync</span>
+              <span>Submit & Send to Admin</span>
             </button>
           </div>
         </div>

@@ -5,6 +5,7 @@ import {
   consumePasswordResetTokenRecord,
   createAuthSession,
   createPasswordResetTokenRecord,
+  ensureLockedPrimarySuperAdmin,
   findSessionWithUserByTokenHash,
   findUserWithCredentialsById,
   findUserWithCredentialsByIdentifier,
@@ -21,6 +22,7 @@ import {
   getUserMemberships,
   upsertAuthenticatedUser,
 } from '../../db/repositories.ts';
+import { checkUserTermsAcceptanceStatus } from '../../db/termsRepository.ts';
 import type {
   AuthenticatedPrincipal,
   LoginAccessScope,
@@ -51,15 +53,19 @@ import {
 } from '../services/securityUtils.ts';
 import { adminAuth } from './firebaseAdmin.ts';
 import {
+  LOCKED_SUPER_ADMIN_EMAIL,
   generateOpaqueToken,
   hashPassword,
   hashToken,
+  isLockedSuperAdminEmail,
+  isSuperAdminEmailAuthorized,
   validatePasswordStrength,
   verifyDummyPassword,
   verifyPassword,
 } from './password.ts';
 
 export async function getBootstrapStatus() {
+  await ensureLockedPrimarySuperAdmin().catch(() => undefined);
   const claimed = await hasSuperAdminCredential();
   return { bootstrapRequired: !claimed };
 }
@@ -95,6 +101,11 @@ export async function claimInitialSuperAdmin(input: {
     if (err instanceof Error && err.message === 'BOOTSTRAP_ALREADY_CLAIMED') {
       throw new ConflictError(
         'Initial Super Admin account has already been claimed.',
+      );
+    }
+    if (err instanceof Error && err.message === 'LOCKED_SUPER_ADMIN_EMAIL_ONLY') {
+      throw new AuthorizationError(
+        `Only ${LOCKED_SUPER_ADMIN_EMAIL} is authorized to hold the Super Admin role.`,
       );
     }
     throw err;
@@ -168,6 +179,9 @@ export async function loginWithPassword(input: {
   const normalizedIdentifier = rawIdentifier.trim().toLowerCase();
   const ipSummary = summarizeClientIp(input.ipAddress);
   const deviceSummary = summarizeDeviceFromUserAgent(input.userAgent);
+  if (input.accessScope === 'super_admin') {
+    await ensureLockedPrimarySuperAdmin().catch(() => undefined);
+  }
   const found = await findUserWithCredentialsByIdentifier(
     normalizedIdentifier,
     { accessScope: input.accessScope },
@@ -207,7 +221,10 @@ export async function loginWithPassword(input: {
         actorRole: found ? found.user.platformRole : null,
         action: 'auth.login.failed',
         resourceType: 'session',
-        metadata: { reason: 'invalid_credentials' },
+        metadata: {
+          reason: 'invalid_credentials',
+          ...(input.accessScope ? { accessScope: input.accessScope } : {}),
+        },
         ipSummary,
         deviceSummary,
         requestId: input.requestId,
@@ -419,15 +436,57 @@ export async function loginWithPassword(input: {
       (m) => Number(m.organizationId) === matchedOrg.id,
     );
     if (!belongsToMatchedOrg) {
+      await auditLogger
+        .record({
+          organizationId: String(matchedOrg.id),
+          actorUserId: String(user.id),
+          actorRole: user.platformRole,
+          action: 'authorization.denied',
+          resourceType: 'organization',
+          resourceId: String(matchedOrg.id),
+          metadata: {
+            reason: 'not_active_org_member',
+            identifierMatchKind: found.identifierMatchKind,
+            accessScope: input.accessScope ?? null,
+          },
+          ipSummary,
+          deviceSummary,
+          requestId: input.requestId,
+        })
+        .catch(() => undefined);
       throw new AuthorizationError(
         'Your account is not an active member of that organization.',
       );
     }
   }
 
+  if (
+    user.platformRole === 'super_admin' &&
+    !isSuperAdminEmailAuthorized(user.email)
+  ) {
+    await auditLogger
+      .record({
+        organizationId: null,
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'authorization.denied',
+        resourceType: 'auth_portal',
+        resourceId: 'super_admin',
+        metadata: { reason: 'unauthorized_super_admin_email' },
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      `Only ${LOCKED_SUPER_ADMIN_EMAIL} is authorized for the Super Admin role.`,
+    );
+  }
+
   if (input.accessScope) {
     if (input.accessScope === 'super_admin') {
-      if (user.platformRole !== 'super_admin') {
+      if (
+        user.platformRole !== 'super_admin' ||
+        !isSuperAdminEmailAuthorized(user.email)
+      ) {
         await auditLogger
           .record({
             organizationId: null,
@@ -441,7 +500,7 @@ export async function loginWithPassword(input: {
           })
           .catch(() => undefined);
         throw new AuthorizationError(
-          'Super Admin credentials are required for this portal.',
+          `Only ${LOCKED_SUPER_ADMIN_EMAIL} can sign in with the Super Admin role.`,
         );
       }
     } else if (input.accessScope === 'team_admin') {
@@ -511,22 +570,30 @@ export async function loginWithPassword(input: {
   }
 
   if (
-    input.loginStage === 'first_login' &&
-    found.identifierMatchKind !== 'org_email'
+    found.identifierMatchKind === 'org_email' ||
+    (input.accessScope === 'team_admin' &&
+      found.identifierMatchKind === 'user_email') ||
+    (input.loginStage === 'first_login' && input.accessScope !== 'super_admin')
   ) {
+    const expectedOrgUid =
+      matchedOrg?.orgUid ??
+      found.activatedPrimaryOrg?.orgUid ??
+      'assigned Organization UID';
     await auditLogger
       .record({
-        organizationId: matchedOrg ? String(matchedOrg.id) : null,
+        organizationId: matchedOrg
+          ? String(matchedOrg.id)
+          : found.activatedPrimaryOrg
+            ? String(found.activatedPrimaryOrg.id)
+            : null,
         actorUserId: String(user.id),
         actorRole: user.platformRole,
         action: 'auth.login.failed',
         resourceType: 'organization',
         resourceId: matchedOrg ? String(matchedOrg.id) : String(user.id),
         metadata: {
-          reason:
-            matchedOrg?.firstLoginCompletedAt
-              ? 'first_login_email_already_completed'
-              : 'first_login_email_required',
+          reason: 'team_admin_uid_required',
+          identifierMatchKind: found.identifierMatchKind,
         },
         ipSummary,
         deviceSummary,
@@ -534,93 +601,7 @@ export async function loginWithPassword(input: {
       })
       .catch(() => undefined);
     throw new AuthorizationError(
-      matchedOrg?.firstLoginCompletedAt
-        ? `This organization has already completed first login. Switch to Regular Login and sign in with your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}).`
-        : 'First login requires your registered Organization Email and initial password.',
-    );
-  }
-
-  if (
-    input.loginStage === 'regular' &&
-    input.accessScope === 'team_admin' &&
-    found.identifierMatchKind === 'org_email'
-  ) {
-    await auditLogger
-      .record({
-        organizationId: matchedOrg ? String(matchedOrg.id) : null,
-        actorUserId: String(user.id),
-        actorRole: user.platformRole,
-        action: 'auth.login.failed',
-        resourceType: 'organization',
-        resourceId: matchedOrg ? String(matchedOrg.id) : String(user.id),
-        metadata: {
-          reason: matchedOrg?.firstLoginCompletedAt
-            ? 'first_login_email_already_completed'
-            : 'first_login_mode_required',
-        },
-        ipSummary,
-        deviceSummary,
-        requestId: input.requestId,
-      })
-      .catch(() => undefined);
-    throw new AuthorizationError(
-      matchedOrg?.firstLoginCompletedAt
-        ? `Email sign-in is only used for initial activation. Sign in using ONLY your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}) and password.`
-        : 'Switch to First Login to verify this organization using its registered Organization Email and initial password.',
-    );
-  }
-
-  if (
-    found.identifierMatchKind === 'org_uid' &&
-    matchedOrg &&
-    !matchedOrg.firstLoginCompletedAt
-  ) {
-    await auditLogger
-      .record({
-        organizationId: String(matchedOrg.id),
-        actorUserId: String(user.id),
-        actorRole: user.platformRole,
-        action: 'auth.login.failed',
-        resourceType: 'organization',
-        resourceId: String(matchedOrg.id),
-        metadata: {
-          reason: 'first_login_email_required',
-          orgUid: matchedOrg.orgUid ?? null,
-        },
-        ipSummary,
-        deviceSummary,
-        requestId: input.requestId,
-      })
-      .catch(() => undefined);
-    throw new AuthorizationError(
-      'First login verification is required before using your Organization UID. Please sign in first with your registered Organization Email and initial password.',
-    );
-  }
-
-  if (
-    found.identifierMatchKind === 'org_email' &&
-    matchedOrg &&
-    matchedOrg.firstLoginCompletedAt !== null
-  ) {
-    await auditLogger
-      .record({
-        organizationId: String(matchedOrg.id),
-        actorUserId: String(user.id),
-        actorRole: user.platformRole,
-        action: 'auth.login.failed',
-        resourceType: 'organization',
-        resourceId: String(matchedOrg.id),
-        metadata: {
-          reason: 'first_login_email_already_completed',
-          orgUid: matchedOrg.orgUid ?? null,
-        },
-        ipSummary,
-        deviceSummary,
-        requestId: input.requestId,
-      })
-      .catch(() => undefined);
-    throw new AuthorizationError(
-      `Organization first login has already been verified. Subsequent sign-ins must use ONLY your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}) and password.`,
+      `Team Admin sign-in uses ONLY your Organization UID (${expectedOrgUid}) and password. Email sign-in is disabled for Team Admin accounts.`,
     );
   }
 
@@ -647,45 +628,50 @@ export async function loginWithPassword(input: {
       })
       .catch(() => undefined);
     throw new AuthorizationError(
-      `Email sign-in is disabled for verified Organization Admins. Please sign in using ONLY your Organization UID (${found.activatedPrimaryOrg.orgUid ?? 'assigned UID'}) and password.`,
+      `Email sign-in is disabled for Organization Admins. Please sign in using ONLY your Organization UID (${found.activatedPrimaryOrg.orgUid ?? 'assigned UID'}) and password.`,
+    );
+  }
+
+  if (found.identifierMatchKind === 'user_email' && found.isSelfRegisteredUser) {
+    await auditLogger
+      .record({
+        organizationId: activeMemberships[0]
+          ? String(activeMemberships[0].organizationId)
+          : null,
+        actorUserId: String(user.id),
+        actorRole: user.platformRole,
+        action: 'auth.login.failed',
+        resourceType: 'user',
+        resourceId: String(user.id),
+        metadata: {
+          reason: 'user_uid_required',
+          assignedUid: user.assignedUid ?? null,
+        },
+        ipSummary,
+        deviceSummary,
+        requestId: input.requestId,
+      })
+      .catch(() => undefined);
+    throw new AuthorizationError(
+      `Email sign-in is disabled for User accounts. Sign in using ONLY your permanent User UID (${user.assignedUid ?? user.loginId ?? 'assigned UID'}) and password.`,
     );
   }
 
   let firstLoginVerifiedNow = false;
   let verifiedAtTimestamp: Date | null = null;
   if (
-    found.identifierMatchKind === 'org_email' &&
+    found.identifierMatchKind === 'org_uid' &&
     matchedOrg &&
     !matchedOrg.firstLoginCompletedAt
   ) {
     const marked = await markOrganizationFirstLoginVerified({
       organizationId: matchedOrg.id,
       verifiedAt: now,
-    });
-    if (!marked) {
-      await auditLogger
-        .record({
-          organizationId: String(matchedOrg.id),
-          actorUserId: String(user.id),
-          actorRole: user.platformRole,
-          action: 'auth.login.failed',
-          resourceType: 'organization',
-          resourceId: String(matchedOrg.id),
-          metadata: {
-            reason: 'first_login_email_already_completed',
-            orgUid: matchedOrg.orgUid ?? null,
-          },
-          ipSummary,
-          deviceSummary,
-          requestId: input.requestId,
-        })
-        .catch(() => undefined);
-      throw new AuthorizationError(
-        `Organization first login has already been verified. Subsequent sign-ins must use ONLY your Organization UID (${matchedOrg.orgUid ?? 'assigned UID'}) and password.`,
-      );
+    }).catch(() => null);
+    if (marked) {
+      firstLoginVerifiedNow = true;
+      verifiedAtTimestamp = marked.firstLoginCompletedAt;
     }
-    firstLoginVerifiedNow = true;
-    verifiedAtTimestamp = marked.firstLoginCompletedAt;
   }
 
   const isFirstLogin = firstLoginVerifiedNow || user.lastLoginAt === null;
@@ -793,7 +779,7 @@ export async function loginWithPassword(input: {
     })
     .catch(() => undefined);
 
-  if (isFirstLogin) {
+  if (isFirstLogin && user.platformRole === 'org_user') {
     await recordRegistrationLifecycleNotification({
       organizationId: defaultOrgId,
       userId: user.id,
@@ -814,6 +800,14 @@ export async function loginWithPassword(input: {
       ? 'org_user'
       : user.platformRole;
 
+  const termsStatus =
+    effectivePortalRole === 'org_admin'
+      ? await checkUserTermsAcceptanceStatus(user.id).catch(() => ({
+          required: false,
+          activeVersion: null,
+        }))
+      : { required: false, activeVersion: null };
+
   const principal: AuthenticatedPrincipal = {
     userId: String(user.id),
     uid: user.uid,
@@ -825,6 +819,8 @@ export async function loginWithPassword(input: {
     accountStatus: user.accountStatus,
     mustChangePassword: Boolean(credential.mustChangePassword),
     optionalPasswordChange: Boolean(credential.optionalPasswordChange),
+    termsAcceptanceRequired: termsStatus.required,
+    activeTermsVersionCode: termsStatus.activeVersion?.versionCode ?? null,
     sessionId,
   };
 
@@ -890,6 +886,14 @@ export async function verifyBearerTokenToPrincipal(input: {
         ? 'org_user'
         : user.platformRole;
 
+    const termsStatus =
+      effectiveRole === 'org_admin'
+        ? await checkUserTermsAcceptanceStatus(user.id).catch(() => ({
+            required: false,
+            activeVersion: null,
+          }))
+        : { required: false, activeVersion: null };
+
     return {
       userId: String(user.id),
       uid: user.uid,
@@ -901,6 +905,8 @@ export async function verifyBearerTokenToPrincipal(input: {
       accountStatus: user.accountStatus,
       mustChangePassword: Boolean(user.mustChangePassword),
       optionalPasswordChange: Boolean(user.optionalPasswordChange),
+      termsAcceptanceRequired: termsStatus.required,
+      activeTermsVersionCode: termsStatus.activeVersion?.versionCode ?? null,
       sessionId: session.sessionId,
     };
   }
@@ -979,7 +985,11 @@ export async function requestPasswordReset(input: {
     .toLowerCase();
   const found = await findUserWithCredentialsByIdentifier(normalizedIdentifier);
 
-  if (found && found.user.accountStatus === 'active') {
+  if (
+    found &&
+    found.user.accountStatus === 'active' &&
+    !isLockedSuperAdminEmail(found.user.email)
+  ) {
     const rawResetToken = generateOpaqueToken(32);
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
@@ -1049,10 +1059,20 @@ export async function confirmPasswordReset(input: {
   }
 
   const newPasswordHash = await hashPassword(input.newPassword);
-  const completed = await consumePasswordResetTokenRecord({
-    tokenHash: hashToken(input.token.trim()),
-    newPasswordHash,
-  });
+  let completed;
+  try {
+    completed = await consumePasswordResetTokenRecord({
+      tokenHash: hashToken(input.token.trim()),
+      newPasswordHash,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'LOCKED_SUPER_ADMIN_IMMUTABLE') {
+      throw new AuthorizationError(
+        `The default Super Admin account (${LOCKED_SUPER_ADMIN_EMAIL}) is locked and cannot be modified.`,
+      );
+    }
+    throw err;
+  }
 
   if (!completed) {
     throw new AuthenticationError(
@@ -1086,6 +1106,12 @@ export async function changePasswordForAuthenticatedUser(input: {
 
   if (!found || !found.credential) {
     throw new AuthenticationError('Password credentials not found for account.');
+  }
+
+  if (isLockedSuperAdminEmail(found.user.email)) {
+    throw new AuthorizationError(
+      `The default Super Admin credentials for ${LOCKED_SUPER_ADMIN_EMAIL} are permanent and cannot be changed.`,
+    );
   }
 
   const validCurrent = await verifyPassword(

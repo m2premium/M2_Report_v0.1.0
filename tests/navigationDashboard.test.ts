@@ -18,7 +18,6 @@ describe('M2 Report Global Navigation & Role Access Configuration', () => {
     'M2 Collect',
     'M2 Analysis',
     'Reports',
-    'Synchronization',
     'Attendance & GPS',
     'My Activities',
     'Notifications',
@@ -27,13 +26,24 @@ describe('M2 Report Global Navigation & Role Access Configuration', () => {
     'Help & Support',
   ];
 
-  it('1) exposes the complete LAMISPlus-inspired navigation hierarchy for all roles when authorized', () => {
+  it('1) exposes the complete LAMISPlus-inspired navigation hierarchy for all roles while hiding Super Admin-only modules', () => {
     const roles = ['super_admin', 'org_admin', 'org_user'] as const;
     for (const role of roles) {
       const items = getNavigationForRole(role);
+      const ids = items.map((item) => item.id);
       const labels = items.map((item) => item.label);
       for (const required of REQUIRED_CORE_LABELS) {
         expect(labels).toContain(required);
+      }
+
+      if (role === 'super_admin') {
+        expect(ids).toContain('sync_jobs');
+        expect(ids).toContain('skin');
+        expect(ids).toContain('security');
+      } else {
+        expect(ids).not.toContain('sync_jobs');
+        expect(ids).not.toContain('skin');
+        expect(ids).not.toContain('security');
       }
 
       const grouped = getGroupedNavigationForRole(role);
@@ -61,6 +71,9 @@ describe('M2 Report Global Navigation & Role Access Configuration', () => {
       'payments',
       'queue',
       'audit',
+      'sync_jobs',
+      'skin',
+      'security',
     ];
     for (const viewId of orgUserForbidden) {
       expect(canRoleAccessView('org_user', viewId)).toBe(false);
@@ -69,12 +82,18 @@ describe('M2 Report Global Navigation & Role Access Configuration', () => {
     expect(canRoleAccessView('org_admin', 'organizations')).toBe(false);
     expect(canRoleAccessView('org_admin', 'roles')).toBe(false);
     expect(canRoleAccessView('org_admin', 'billing')).toBe(false);
+    expect(canRoleAccessView('org_admin', 'sync_jobs')).toBe(false);
+    expect(canRoleAccessView('org_admin', 'skin')).toBe(false);
+    expect(canRoleAccessView('org_admin', 'security')).toBe(false);
     expect(canRoleAccessView('org_admin', 'users')).toBe(true);
     expect(canRoleAccessView('org_admin', 'queue')).toBe(true);
 
     expect(canRoleAccessView('super_admin', 'organizations')).toBe(true);
     expect(canRoleAccessView('super_admin', 'roles')).toBe(true);
     expect(canRoleAccessView('super_admin', 'billing')).toBe(true);
+    expect(canRoleAccessView('super_admin', 'sync_jobs')).toBe(true);
+    expect(canRoleAccessView('super_admin', 'skin')).toBe(true);
+    expect(canRoleAccessView('super_admin', 'security')).toBe(true);
     expect(canRoleAccessView('super_admin', 'notifications')).toBe(true);
     expect(canRoleAccessView('super_admin', 'settings')).toBe(true);
     expect(canRoleAccessView('super_admin', 'help')).toBe(true);
@@ -99,14 +118,16 @@ describe('M2 Report Global Navigation & Role Access Configuration', () => {
     expect(ids).not.toContain('reports');
     expect(ids).not.toContain('sync_jobs');
 
-    // Team Admin / Super Admin retain full navigation regardless of org_user filter
+    // Team Admin retains allowed operational navigation, never Super Admin-only modules
     const adminIds = getNavigationForRole('org_admin', restrictedModules).map(
       (i) => i.id,
     );
     expect(adminIds).toContain('validation');
     expect(adminIds).toContain('analysis');
     expect(adminIds).toContain('reports');
-    expect(adminIds).toContain('sync_jobs');
+    expect(adminIds).not.toContain('sync_jobs');
+    expect(adminIds).not.toContain('skin');
+    expect(adminIds).not.toContain('security');
   });
 
   it('4) resolves paths and views cleanly including new notifications, settings, help, and public auth routes', () => {

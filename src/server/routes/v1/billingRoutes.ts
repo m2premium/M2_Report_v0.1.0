@@ -2,16 +2,27 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   approveSubscriptionManually,
+  assignOfficialSubscriptionByAdmin,
   createSubscriptionPlan,
   getAdminBillingOverview,
   getOrganizationBillingOverview,
   getPaymentReceipt,
+  listOfficialTierCatalog,
+  listOrganizationsForSubscriptionAssignment,
   listSubscriptionPlans,
   rejectSubscriptionManually,
+  resolveOfficialPlanByTierAndDuration,
   setOrganizationSubscriptionSuspension,
   setSubscriptionPlanActive,
+  updateOrganizationSubscriptionLimitByAdmin,
   updateSubscriptionPlan,
+  upsertOfficialTierPlan,
 } from '../../../db/subscriptionRepository.ts';
+import {
+  getDefaultUserLimitForSlot,
+  isOfficialTierCode,
+  isValidTierDurationCombination,
+} from '../../../shared/config/subscriptionTiers.ts';
 import { recordOrganizationAuditEvent } from '../../../db/organizationRepository.ts';
 import { getServerEnv } from '../../config/env.ts';
 import {
@@ -57,9 +68,11 @@ const CreatePlanSchema = z.object({
   name: z.string().trim().min(2).max(80),
   description: z.string().trim().max(240).optional().nullable(),
   priceCents: z.coerce.number().int().min(100, 'Price must be at least 100 minor units.'),
-  currency: z.string().trim().toUpperCase().length(3).default('GBP'),
+  currency: z.string().trim().toUpperCase().length(3).default('NGN'),
   durationType: PlanDurationEnum.default('monthly'),
   durationDays: z.coerce.number().int().min(1).max(3650).optional().nullable(),
+  tierCode: z.string().trim().toLowerCase().optional().nullable(),
+  durationMonths: z.coerce.number().int().positive().optional().nullable(),
   maxUsers: z.coerce.number().int().min(1).max(100000),
   features: PlanFeaturesSchema.default({
     validation: true,
@@ -79,19 +92,66 @@ const UpdatePlanSchema = z
     currency: z.string().trim().toUpperCase().length(3).optional(),
     durationType: PlanDurationEnum.optional(),
     durationDays: z.coerce.number().int().min(1).max(3650).optional().nullable(),
+    tierCode: z.string().trim().toLowerCase().optional().nullable(),
+    durationMonths: z.coerce.number().int().positive().optional().nullable(),
     maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
     features: PlanFeaturesSchema.optional(),
   })
   .strict();
 
+const UpsertOfficialTierDurationSchema = z.object({
+  priceCents: z.coerce
+    .number()
+    .int()
+    .min(100, 'Enter an explicit price (minimum 1.00).'),
+  currency: z.enum(['NGN', 'USD']).default('NGN'),
+  isActive: z.boolean().default(true),
+  description: z.string().trim().max(240).optional().nullable(),
+  maxUsers: z.coerce.number().int().min(1).max(100000).optional(),
+  features: PlanFeaturesSchema.default({
+    validation: true,
+    collect: true,
+    analysis: true,
+    exportFormats: ['csv', 'json', 'xlsx'],
+    maxMonthlyRecords: null,
+  }),
+});
+
+const UpdateSubscriptionLimitSchema = z.object({
+  approvedMaxUsers: z.coerce.number().int().min(1).max(100000).optional(),
+  gracePeriodDays: z.coerce.number().int().min(0).max(365).optional(),
+  reason: z.string().trim().min(3, 'Please enter a reason for this adjustment.').max(240),
+});
+
+const AdminAssignSubscriptionSchema = z.object({
+  organizationId: z.coerce.number().int().positive(),
+  tierCode: z.string().trim().toLowerCase(),
+  durationMonths: z.coerce.number().int().positive(),
+  startsAt: z.string().trim().optional(),
+  reason: z.string().trim().max(240).optional().nullable(),
+});
+
 const SetPlanStatusSchema = z.object({
   isActive: z.boolean(),
 });
 
-const InitiateSubscriptionSchema = z.object({
-  planId: z.coerce.number().int().positive(),
-  idempotencyKey: z.string().trim().min(4).max(120).optional(),
-});
+const InitiateSubscriptionSchema = z
+  .object({
+    planId: z.coerce.number().int().positive().optional(),
+    tierCode: z.string().trim().toLowerCase().optional(),
+    durationMonths: z.coerce.number().int().positive().optional(),
+    currency: z.enum(['NGN', 'USD']).optional(),
+    idempotencyKey: z.string().trim().min(4).max(120).optional(),
+  })
+  .refine(
+    (data) =>
+      Boolean(data.planId) ||
+      (data.tierCode !== undefined && data.durationMonths !== undefined),
+    {
+      message:
+        'Provide either planId or both tierCode and durationMonths.',
+    },
+  );
 
 const VerifyPaymentSchema = z.object({
   simulateOutcome: z.enum(['succeeded', 'failed', 'unverified']).optional(),
@@ -158,6 +218,252 @@ export function createBillingRouter(options: BillingRouterOptions = {}): Router 
   );
 
   router.get(
+    '/admin/subscription-tiers',
+    requireAuth,
+    requirePermission('platform:plans:manage'),
+    async (req, res, next) => {
+      try {
+        const [tiers, allPlans, organizations] = await Promise.all([
+          listOfficialTierCatalog({ activeOnly: false }),
+          listSubscriptionPlans({ includeInactive: true }),
+          listOrganizationsForSubscriptionAssignment(),
+        ]);
+        const legacyPlans = allPlans.filter((p) => !p.tierCode);
+        return sendSuccess(req, res, {
+          tiers,
+          legacyPlans,
+          organizations,
+          supportedCurrencies: ['NGN', 'USD'],
+          usdToNgnRate: env.usdToNgnRate,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.put(
+    '/admin/subscription-tiers/:tierCode/durations/:durationMonths',
+    requireAuth,
+    requirePermission('platform:plans:manage'),
+    async (req, res, next) => {
+      try {
+        const tierCode = String(req.params.tierCode ?? '').trim().toLowerCase();
+        const durationMonths = Number(req.params.durationMonths);
+
+        if (
+          !isOfficialTierCode(tierCode) ||
+          !Number.isInteger(durationMonths) ||
+          !isValidTierDurationCombination(tierCode, durationMonths)
+        ) {
+          throw new ValidationError(
+            'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+          );
+        }
+
+        const parsed = UpsertOfficialTierDurationSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please check the tier duration configuration details.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let plan;
+        try {
+          const resolvedMaxUsers =
+            parsed.data.maxUsers ??
+            getDefaultUserLimitForSlot(tierCode, durationMonths);
+          plan = await upsertOfficialTierPlan({
+            tierCode,
+            durationMonths,
+            priceCents: parsed.data.priceCents,
+            currency: parsed.data.currency,
+            isActive: parsed.data.isActive,
+            description: parsed.data.description ?? null,
+            maxUsers: resolvedMaxUsers,
+            features: parsed.data.features,
+            actorUserId: Number(principal.userId),
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        await auditLogger
+          .record({
+            organizationId: null,
+            actorUserId: principal.userId,
+            actorRole: principal.platformRole,
+            action: 'plan.tier_configured',
+            resourceType: 'subscription_plan',
+            resourceId: plan.id,
+            metadata: {
+              tierCode,
+              durationMonths,
+              code: plan.code,
+              priceCents: plan.priceCents,
+              currency: plan.currency,
+              isActive: plan.isActive,
+              maxUsers: plan.maxUsers,
+            },
+            requestId: req.requestId,
+          })
+          .catch(() => undefined);
+
+        return sendSuccess(req, res, plan);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/subscriptions/assign',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const parsed = AdminAssignSubscriptionSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please check the subscription assignment details.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        if (
+          !isOfficialTierCode(parsed.data.tierCode) ||
+          !isValidTierDurationCombination(
+            parsed.data.tierCode,
+            parsed.data.durationMonths,
+          )
+        ) {
+          throw new ValidationError(
+            'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+          );
+        }
+
+        let startsAtDate: Date | undefined;
+        if (parsed.data.startsAt) {
+          const parsedDate = new Date(parsed.data.startsAt);
+          if (Number.isNaN(parsedDate.getTime())) {
+            throw new ValidationError('Invalid start date format.');
+          }
+          startsAtDate = parsedDate;
+        }
+
+        const principal = req.principal!;
+        let subscription;
+        try {
+          subscription = await assignOfficialSubscriptionByAdmin({
+            organizationId: parsed.data.organizationId,
+            tierCode: parsed.data.tierCode,
+            durationMonths: parsed.data.durationMonths,
+            assignedByUserId: Number(principal.userId),
+            startsAt: startsAtDate,
+            reason: parsed.data.reason ?? null,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubscriptionDomainError(domainErr);
+        }
+
+        await auditLogger
+          .record({
+            organizationId: subscription.organizationId,
+            actorUserId: principal.userId,
+            actorRole: principal.platformRole,
+            action: 'subscription.admin_assigned',
+            resourceType: 'organization_subscription',
+            resourceId: subscription.id,
+            metadata: {
+              tierCode: parsed.data.tierCode,
+              durationMonths: parsed.data.durationMonths,
+              planCode: subscription.planCode,
+              startsAt: subscription.startsAt,
+              expiresAt: subscription.expiresAt,
+              priceCents: subscription.priceCents,
+              currency: subscription.currency,
+            },
+            requestId: req.requestId,
+          })
+          .catch(() => undefined);
+
+        return sendSuccess(req, res, subscription, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/admin/subscriptions/:subscriptionId/limit',
+    requireAuth,
+    requirePermission('platform:subscriptions:manage'),
+    async (req, res, next) => {
+      try {
+        const subscriptionId = Number(req.params.subscriptionId);
+        if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) {
+          throw new ValidationError('Invalid subscription identifier.');
+        }
+
+        const parsed = UpdateSubscriptionLimitSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Please provide a valid user limit or grace period and reason.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const updated = await updateOrganizationSubscriptionLimitByAdmin({
+          subscriptionId,
+          approvedMaxUsers: parsed.data.approvedMaxUsers,
+          gracePeriodDays: parsed.data.gracePeriodDays,
+          reason: parsed.data.reason,
+          actorUserId: Number(req.principal!.userId),
+          requestId: req.requestId,
+        });
+
+        await auditLogger
+          .record({
+            organizationId: updated.organizationId,
+            actorUserId: req.principal!.userId,
+            actorRole: req.principal!.platformRole,
+            action: 'subscription.limit_updated',
+            resourceType: 'organization_subscription',
+            resourceId: updated.id,
+            metadata: {
+              approvedMaxUsers: updated.approvedMaxUsers,
+              gracePeriodDays: updated.gracePeriodDays,
+              graceExpiresAt: updated.graceExpiresAt,
+              reason: parsed.data.reason,
+            },
+            requestId: req.requestId,
+          })
+          .catch(() => undefined);
+
+        return sendSuccess(req, res, updated);
+      } catch (err) {
+        try {
+          mapSubscriptionDomainError(err);
+        } catch (mapped) {
+          next(mapped);
+        }
+      }
+    },
+  );
+
+  router.get(
     '/admin/plans',
     requireAuth,
     requirePermission('platform:plans:manage'),
@@ -199,6 +505,8 @@ export function createBillingRouter(options: BillingRouterOptions = {}): Router 
             currency: parsed.data.currency,
             durationType: parsed.data.durationType,
             durationDays: parsed.data.durationDays ?? null,
+            tierCode: parsed.data.tierCode ?? null,
+            durationMonths: parsed.data.durationMonths ?? null,
             maxUsers: parsed.data.maxUsers,
             features: parsed.data.features,
             isActive: parsed.data.isActive,
@@ -552,7 +860,30 @@ export function createBillingRouter(options: BillingRouterOptions = {}): Router 
     async (req, res, next) => {
       try {
         const plans = await listSubscriptionPlans({ includeInactive: false });
-        return sendSuccess(req, res, { plans });
+        return sendSuccess(req, res, {
+          plans,
+          supportedCurrencies: ['NGN', 'USD'],
+          usdToNgnRate: env.usdToNgnRate,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/subscription-tiers',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:billing:read'),
+    async (req, res, next) => {
+      try {
+        const tiers = await listOfficialTierCatalog({ activeOnly: true });
+        return sendSuccess(req, res, {
+          tiers,
+          supportedCurrencies: ['NGN', 'USD'],
+          usdToNgnRate: env.usdToNgnRate,
+        });
       } catch (err) {
         next(err);
       }
@@ -580,13 +911,48 @@ export function createBillingRouter(options: BillingRouterOptions = {}): Router 
         const principal = req.principal!;
         const tenant = req.tenantContext!;
 
+        let resolvedPlanId = parsed.data.planId;
+        if (
+          parsed.data.tierCode !== undefined ||
+          parsed.data.durationMonths !== undefined
+        ) {
+          if (
+            !parsed.data.tierCode ||
+            !parsed.data.durationMonths ||
+            !isOfficialTierCode(parsed.data.tierCode) ||
+            !isValidTierDurationCombination(
+              parsed.data.tierCode,
+              parsed.data.durationMonths,
+            )
+          ) {
+            throw new ValidationError(
+              'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+            );
+          }
+
+          try {
+            const matchedPlan = await resolveOfficialPlanByTierAndDuration(
+              parsed.data.tierCode,
+              parsed.data.durationMonths,
+            );
+            resolvedPlanId = Number(matchedPlan.id);
+          } catch (domainErr) {
+            mapSubscriptionDomainError(domainErr);
+          }
+        }
+
+        if (!resolvedPlanId) {
+          throw new ValidationError('Please select a valid subscription plan.');
+        }
+
         let result;
         try {
           result = await initiateOrganizationSubscriptionPayment({
             organizationId: Number(tenant.organizationId),
-            planId: parsed.data.planId,
+            planId: resolvedPlanId,
             initiatedByUserId: Number(principal.userId),
             actorRole: tenant.effectiveRole,
+            currency: parsed.data.currency,
             idempotencyKey: parsed.data.idempotencyKey,
             requestId: req.requestId,
           });

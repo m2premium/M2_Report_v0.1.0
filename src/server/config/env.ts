@@ -8,6 +8,7 @@ const ServerEnvSchema = z.object({
   APP_URL: z.string().optional().default(''),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   BOOTSTRAP_SUPER_ADMIN_EMAIL: z.string().optional().default(''),
+  M2_BOOTSTRAP_ADMIN_PASSWORD: z.string().optional().default(''),
   AUTH_SESSION_TTL_MINUTES: z.coerce.number().int().min(5).max(10080).default(480),
   AUTH_MAX_FAILED_ATTEMPTS: z.coerce.number().int().min(3).max(20).default(5),
   AUTH_LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
@@ -26,6 +27,7 @@ const ServerEnvSchema = z.object({
   PAYMENT_WEBHOOK_SECRET: z.string().optional().default(''),
   PAYMENT_PROVIDER_API_KEY: z.string().optional().default(''),
   SUBSCRIPTION_AUTO_APPROVE_HOURS: z.coerce.number().min(1).max(720).default(24),
+  USD_TO_NGN_RATE: z.coerce.number().min(1).max(100000).default(1600),
   CENTRAL_SERVER_URL: z.string().optional().default(''),
   CENTRAL_SERVER_API_TOKEN: z.string().optional().default(''),
   CENTRAL_SERVER_HMAC_SECRET: z.string().optional().default(''),
@@ -95,6 +97,8 @@ export interface ServerEnvironment {
   readonly appUrl: string;
   readonly logLevel: 'debug' | 'info' | 'warn' | 'error';
   readonly bootstrapSuperAdminEmail: string;
+  readonly bootstrapAdminPassword: string;
+  readonly bootstrapAdminPasswordConfigured: boolean;
   readonly authSessionTtlMinutes: number;
   readonly authMaxFailedAttempts: number;
   readonly authLockoutMinutes: number;
@@ -105,6 +109,7 @@ export interface ServerEnvironment {
   readonly paymentWebhookSecret: string;
   readonly isLivePaymentProviderConfigured: boolean;
   readonly subscriptionAutoApproveHours: number;
+  readonly usdToNgnRate: number;
   readonly centralServerUrl: string;
   readonly centralServerApiToken: string;
   readonly centralServerHmacSecret: string;
@@ -207,6 +212,8 @@ export function getServerEnv(): ServerEnvironment {
     appUrl: data.APP_URL,
     logLevel: data.LOG_LEVEL,
     bootstrapSuperAdminEmail: data.BOOTSTRAP_SUPER_ADMIN_EMAIL,
+    bootstrapAdminPassword: data.M2_BOOTSTRAP_ADMIN_PASSWORD,
+    bootstrapAdminPasswordConfigured: data.M2_BOOTSTRAP_ADMIN_PASSWORD.trim().length > 0,
     authSessionTtlMinutes: data.AUTH_SESSION_TTL_MINUTES,
     authMaxFailedAttempts: data.AUTH_MAX_FAILED_ATTEMPTS,
     authLockoutMinutes: data.AUTH_LOCKOUT_MINUTES,
@@ -217,6 +224,7 @@ export function getServerEnv(): ServerEnvironment {
     paymentWebhookSecret: data.PAYMENT_WEBHOOK_SECRET,
     isLivePaymentProviderConfigured,
     subscriptionAutoApproveHours: data.SUBSCRIPTION_AUTO_APPROVE_HOURS,
+    usdToNgnRate: data.USD_TO_NGN_RATE,
     centralServerUrl: centralUrl,
     centralServerApiToken: centralToken,
     centralServerHmacSecret: centralHmac,

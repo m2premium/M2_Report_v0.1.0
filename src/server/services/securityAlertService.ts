@@ -1,5 +1,6 @@
 import { and, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
+import { recordAuditEvent } from '../../db/repositories.ts';
 import {
   auditEvents,
   organizations,
@@ -306,6 +307,7 @@ export async function transitionSecurityAlertStatus(input: {
   actorUserId: number;
   actorRole: 'super_admin' | 'org_admin';
   organizationId: number | null;
+  requestId?: string;
 }): Promise<SecurityAlertRecord> {
   const [existing] = await db
     .select()
@@ -344,6 +346,27 @@ export async function transitionSecurityAlertStatus(input: {
     .where(eq(securityAlerts.id, input.alertId))
     .returning();
 
+  await recordAuditEvent({
+    organizationId: updated.organizationId ? String(updated.organizationId) : null,
+    actorUserId: String(input.actorUserId),
+    actorRole: input.actorRole,
+    action:
+      input.targetStatus === 'ACKNOWLEDGED'
+        ? 'security.alert_acknowledged'
+        : 'security.alert_resolved',
+    resourceType: 'security_alert',
+    resourceId: String(updated.id),
+    requestId: input.requestId,
+    metadata: {
+      alertCode: updated.alertCode,
+      severity: updated.severity,
+      category: updated.category,
+      previousStatus: existing.status,
+      newStatus: updated.status,
+      occurrenceCount: updated.occurrenceCount,
+    },
+  });
+
   return mapAlertRow(updated);
 }
 
@@ -352,6 +375,7 @@ export async function retrySecurityAlertEmailDispatch(input: {
   actorUserId: number;
   actorRole: 'super_admin' | 'org_admin';
   organizationId: number | null;
+  requestId?: string;
 }): Promise<{
   alert: SecurityAlertRecord;
   dispatched: boolean;
@@ -425,6 +449,22 @@ export async function retrySecurityAlertEmailDispatch(input: {
     })
     .where(eq(securityAlerts.id, existing.id))
     .returning();
+
+  await recordAuditEvent({
+    organizationId: updated.organizationId ? String(updated.organizationId) : null,
+    actorUserId: String(input.actorUserId),
+    actorRole: input.actorRole,
+    action: 'security.alert_email_retried',
+    resourceType: 'security_alert',
+    resourceId: String(updated.id),
+    requestId: input.requestId,
+    metadata: {
+      alertCode: updated.alertCode,
+      severity: updated.severity,
+      dispatched: outcome.dispatched,
+      dispatchStatus: outcome.status,
+    },
+  });
 
   return {
     alert: mapAlertRow(updated),

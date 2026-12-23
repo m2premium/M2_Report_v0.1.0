@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray } from 'drizzle-orm';
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createLocalUserWithCredentials } from '../src/db/authRepository.ts';
@@ -19,6 +19,7 @@ import {
   passwordResetTokens,
   paymentTransactions,
   paymentVerificationRecords,
+  securityAlerts,
   subscriptionApprovals,
   subscriptionAuditEvents,
   subscriptionPlans,
@@ -85,6 +86,7 @@ describe('Module 004: User Management, Permissions, Limits & Updates Integration
 
   let server: http.Server;
   let baseUrl = '';
+  let baselineAlertId = 0;
 
   async function loginAs(email: string, pwd = password): Promise<string> {
     const anon = new M2ApiClient({ baseUrl });
@@ -96,6 +98,13 @@ describe('Module 004: User Management, Permissions, Limits & Updates Integration
   }
 
   beforeAll(async () => {
+    const [latestAlert] = await db
+      .select({ id: securityAlerts.id })
+      .from(securityAlerts)
+      .orderBy(desc(securityAlerts.id))
+      .limit(1);
+    baselineAlertId = latestAlert?.id ?? 0;
+
     const app = express();
     app.use(requestContextMiddleware);
     app.use(
@@ -265,6 +274,22 @@ describe('Module 004: User Management, Permissions, Limits & Updates Integration
     const allUserIds = Array.from(
       new Set([...createdUserIds, ...dynUsers.map((u) => u.id)]),
     );
+
+    if (allUserIds.length > 0) {
+      await db
+        .delete(securityAlerts)
+        .where(
+          and(
+            gt(securityAlerts.id, baselineAlertId),
+            eq(securityAlerts.category, 'update'),
+            inArray(securityAlerts.targetUserId, allUserIds),
+            inArray(securityAlerts.alertCode, [
+              'UPDATE_SIGNATURE_FAILED',
+              'UPDATE_VERIFICATION_FAILED',
+            ]),
+          ),
+        );
+    }
 
     if (createdOrgIds.length > 0) {
       await db

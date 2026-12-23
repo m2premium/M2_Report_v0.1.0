@@ -24,7 +24,11 @@ import {
   submissions,
   users,
 } from './schema.ts';
-import { inspectSchemaMetrics, validateCollectSubmissionPayload } from '../shared/collect/formEngine.ts';
+import {
+  inspectSchemaMetrics,
+  recomputeCollectSchemaAnswers,
+  validateCollectSubmissionPayload,
+} from '../shared/collect/formEngine.ts';
 import type {
   CollectAttachmentRef,
   CollectConflictDetails,
@@ -1284,11 +1288,17 @@ export async function persistSyncedCollectRecord(
     };
   }
 
-  // 4. Shared schema & nested repeat-group validation against target pinned version
-  const validation = validateCollectSubmissionPayload({
+  // 4. Authoritative server-side calculation recomputation + schema validation
+  const recomputed = recomputeCollectSchemaAnswers({
     schema: versionRow.schemaJson,
     rootAnswers: input.rootAnswers,
     repeatEntries: input.repeatEntries,
+  });
+
+  const validation = validateCollectSubmissionPayload({
+    schema: versionRow.schemaJson,
+    rootAnswers: recomputed.rootAnswers,
+    repeatEntries: recomputed.repeatEntries,
     attachments: input.attachments,
     gps: input.gps,
   });
@@ -1364,9 +1374,9 @@ export async function persistSyncedCollectRecord(
           gpsLongitude: input.gps.longitude,
           gpsAccuracyMeters: input.gps.accuracyMeters,
           gpsStatus: input.gps.status,
-          rootAnswers: input.rootAnswers,
+          rootAnswers: recomputed.rootAnswers,
           attachmentRefs: [...input.attachments],
-          repeatEntryCount: input.repeatEntries.length,
+          repeatEntryCount: recomputed.repeatEntries.length,
           conflictDetails: null,
           clientUpdatedAt: clientUpdated,
           syncedAt: now,
@@ -1398,9 +1408,9 @@ export async function persistSyncedCollectRecord(
           gpsLongitude: input.gps.longitude,
           gpsAccuracyMeters: input.gps.accuracyMeters,
           gpsStatus: input.gps.status,
-          rootAnswers: input.rootAnswers,
+          rootAnswers: recomputed.rootAnswers,
           attachmentRefs: [...input.attachments],
-          repeatEntryCount: input.repeatEntries.length,
+          repeatEntryCount: recomputed.repeatEntries.length,
           approvalStatusSnapshot: 'NOT_SUBMITTED',
           clientCreatedAt: clientCreated,
           clientUpdatedAt: clientUpdated,
@@ -1412,9 +1422,9 @@ export async function persistSyncedCollectRecord(
       recordRow = inserted;
     }
 
-    if (input.repeatEntries.length > 0) {
+    if (recomputed.repeatEntries.length > 0) {
       await tx.insert(collectRepeatEntries).values(
-        input.repeatEntries.map((entry) => ({
+        recomputed.repeatEntries.map((entry) => ({
           recordId: recordRow.id,
           organizationId: input.organizationId,
           entryKey: entry.entryKey,

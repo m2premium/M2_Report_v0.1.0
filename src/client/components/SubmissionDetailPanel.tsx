@@ -186,9 +186,13 @@ export function SubmissionDetailPanel({
                   'Waiting for central server dispatch.'}
               </p>
             </>
+          ) : detail.submission.status === 'APPROVED' ? (
+            <p className="text-blue-800 font-medium">
+              Accepted and held with Team Admin. Only Team Admin can upload this report to the central server.
+            </p>
           ) : (
             <p className="text-slate-600">
-              Not queued yet. Forwarding starts after administrator approval.
+              Stopped at Team Admin. Nothing goes to the central server until Team Admin accepts and uploads it.
             </p>
           )}
         </div>

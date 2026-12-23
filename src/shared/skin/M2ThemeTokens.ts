@@ -1,11 +1,94 @@
 import type {
+  M2RoleHeaderTokenSpec,
   M2ThemeId,
   M2ThemeMode,
   M2ThemePalette,
   M2ThemeTokens,
 } from '../types/m2Skin.ts';
+import type { PlatformRole } from '../types/tenant.ts';
 
 export const DEFAULT_M2_THEME_ID: M2ThemeId = 'arctic_white';
+
+/**
+ * PROTECTED PERMANENT ROLE HEADER COLOR LAYER (M2R-SKIN-ROLE-COLORS-022)
+ * These role-specific header tokens are strictly independent of the Global Skin
+ * palette layer and must never be overridden by theme switching.
+ */
+export const PERMANENT_ROLE_HEADER_COLORS: Readonly<
+  Record<PlatformRole, M2RoleHeaderTokenSpec>
+> = {
+  super_admin: {
+    role: 'super_admin',
+    roleCode: 'SUPER_ADMIN',
+    label: 'SUPER ADMIN',
+    colorName: 'Permanent Yellow',
+    bg: '#FACC15',
+    text: '#111827',
+    icon: '#111827',
+    border: '#CA8A04',
+    badgeBg: 'rgba(17, 24, 39, 0.12)',
+    badgeBorder: 'rgba(17, 24, 39, 0.30)',
+  },
+  org_admin: {
+    role: 'org_admin',
+    roleCode: 'TEAM_ADMIN',
+    label: 'TEAM ADMIN',
+    colorName: 'Permanent Dark Blue',
+    bg: '#0B2E59',
+    text: '#FFFFFF',
+    icon: '#FFFFFF',
+    border: '#071F3D',
+    badgeBg: 'rgba(255, 255, 255, 0.16)',
+    badgeBorder: 'rgba(255, 255, 255, 0.35)',
+  },
+  org_user: {
+    role: 'org_user',
+    roleCode: 'ORGANIZATION_USER',
+    label: 'ORGANIZATION USER',
+    colorName: 'Permanent Dark Green',
+    bg: '#14532D',
+    text: '#FFFFFF',
+    icon: '#FFFFFF',
+    border: '#0D3B20',
+    badgeBg: 'rgba(255, 255, 255, 0.16)',
+    badgeBorder: 'rgba(255, 255, 255, 0.35)',
+  },
+};
+
+export const ROLE_HEADER_CSS_VAR_NAMES = [
+  '--m2-role-header-bg',
+  '--m2-role-header-text',
+  '--m2-role-header-icon',
+  '--m2-role-header-border',
+  '--m2-role-header-badge-bg',
+  '--m2-role-header-badge-border',
+] as const;
+
+export function resolvePermanentRoleHeader(
+  role: PlatformRole | string | null | undefined,
+): M2RoleHeaderTokenSpec {
+  if (role === 'super_admin') {
+    return PERMANENT_ROLE_HEADER_COLORS.super_admin;
+  }
+  if (role === 'org_admin') {
+    return PERMANENT_ROLE_HEADER_COLORS.org_admin;
+  }
+  return PERMANENT_ROLE_HEADER_COLORS.org_user;
+}
+
+export function buildRoleHeaderCssVars(
+  role: PlatformRole,
+): Readonly<Record<string, string>> {
+  const spec = resolvePermanentRoleHeader(role);
+  return {
+    '--m2-role-header-bg': spec.bg,
+    '--m2-role-header-text': spec.text,
+    '--m2-role-header-icon': spec.icon,
+    '--m2-role-header-border': spec.border,
+    '--m2-role-header-badge-bg': spec.badgeBg,
+    '--m2-role-header-badge-border': spec.badgeBorder,
+  };
+}
 
 export function parseHexRgb(hex: string): readonly [number, number, number] | null {
   const cleaned = hex.trim().replace(/^#/, '');
@@ -727,6 +810,243 @@ export const M2_THEME_TOKENS_MAP: Readonly<Record<M2ThemeId, M2ThemeTokens>> = {
       statusWarning: '#B45309',
       statusDanger: '#B91C1C',
       statusInfo: '#1D4ED8',
+    },
+  }),
+
+  cosmic_violet: createThemeTokens({
+    id: 'cosmic_violet',
+    name: 'Cosmic Violet Neon',
+    subtitle: 'Deep Nebula · Neon Magenta · Violet',
+    tagline:
+      'Luminous deep-cosmos violet workspace illuminated by glowing magenta horizon waves, glass borders, and crisp white typography.',
+    mode: 'dark',
+    isDefault: false,
+    previewSwatches: ['#0F0622', '#9333EA', '#E879F9'],
+    palette: {
+      bgApp: '#0F0622',
+      bgSurface: '#190C36',
+      bgElevated: '#221147',
+      bgSubtle: '#1D0E3D',
+      bgInput: '#130829',
+      bgHover: '#2C1759',
+      bgModal: '#1B0D39',
+      bgTooltip: '#26144D',
+      textPrimary: '#FFFFFF',
+      textSecondary: '#F5E8FF',
+      textMuted: '#E2C6FF',
+      textOnButton: '#FFFFFF',
+      textAccent: '#F0ABFC',
+      borderSubtle: '#6B21A8',
+      borderStrong: '#E879F9',
+      borderInput: '#86198F',
+      borderFocus: '#F472B6',
+      accent: '#C026D3',
+      accentHover: '#D946EF',
+      accentActive: '#9333EA',
+      accentSoft: 'rgba(217, 70, 239, 0.22)',
+      accentGlow: 'rgba(232, 121, 249, 0.44)',
+      gradPrimary:
+        'linear-gradient(90deg, #581C87 0%, #7E22CE 48%, #A21CAF 100%)',
+      gradHover:
+        'linear-gradient(90deg, #6B21A8 0%, #9333EA 50%, #A21CAF 100%)',
+      gradActive:
+        'linear-gradient(90deg, #4C1D95 0%, #6D28D9 52%, #86198F 100%)',
+      gradSelected:
+        'linear-gradient(90deg, #6B21A8 0%, #7E22CE 52%, #A21CAF 100%)',
+      gradSurface:
+        'linear-gradient(90deg, #160931 0%, #271054 50%, #441573 100%)',
+      gradSection:
+        'linear-gradient(90deg, #1D0B40 0%, #321469 52%, #501985 100%)',
+      headerText: '#FFFFFF',
+      headerMuted: '#F5D0FE',
+      headerBadgeBg: '#9333EA',
+      headerBadgeBorder: '#F0ABFC',
+      headerBadgeText: '#FFFFFF',
+      shadowCard:
+        '0 14px 34px -10px rgba(8, 2, 24, 0.72), 0 0 22px -6px rgba(217, 70, 239, 0.26), 0 0 0 1px rgba(232, 121, 249, 0.24)',
+      shadowButton:
+        '0 6px 20px -4px rgba(217, 70, 239, 0.48), 0 0 0 1px rgba(240, 171, 252, 0.22)',
+      shadowButtonHover:
+        '0 10px 26px -4px rgba(232, 121, 249, 0.62), 0 0 14px rgba(217, 70, 239, 0.36)',
+      shadowHeader:
+        '0 12px 30px -8px rgba(8, 2, 24, 0.72), 0 0 24px -8px rgba(217, 70, 239, 0.32)',
+      shadowSidebar: '6px 0 28px -6px rgba(8, 2, 24, 0.72)',
+      shadowModal:
+        '0 24px 54px -12px rgba(6, 2, 18, 0.86), 0 0 28px -8px rgba(217, 70, 239, 0.28)',
+      focusRing: 'rgba(240, 171, 252, 0.40)',
+      chartPalette: [
+        '#E879F9',
+        '#A855F7',
+        '#F472B6',
+        '#38BDF8',
+        '#C084FC',
+        '#34D399',
+      ],
+      chartGrid: '#4A1D7A',
+      chartAxis: '#7E22CE',
+      chartText: '#F5E8FF',
+      statusSuccess: '#34D399',
+      statusWarning: '#FBBF24',
+      statusDanger: '#FB7185',
+      statusInfo: '#F0ABFC',
+    },
+  }),
+
+  aurora_sapphire: createThemeTokens({
+    id: 'aurora_sapphire',
+    name: 'Aurora Sapphire Neon',
+    subtitle: 'Deep Space · Electric Sapphire · Cyan',
+    tagline:
+      'Cosmic deep-space sapphire workspace glowing with electric azure-cyan horizon waves and radiant glass borders.',
+    mode: 'dark',
+    isDefault: false,
+    previewSwatches: ['#071128', '#2563EB', '#38BDF8'],
+    palette: {
+      bgApp: '#071128',
+      bgSurface: '#0D1C3D',
+      bgElevated: '#132652',
+      bgSubtle: '#102147',
+      bgInput: '#091530',
+      bgHover: '#1A326B',
+      bgModal: '#0F2046',
+      bgTooltip: '#162C5E',
+      textPrimary: '#F8FBFF',
+      textSecondary: '#E0F2FE',
+      textMuted: '#BAE6FD',
+      textOnButton: '#FFFFFF',
+      textAccent: '#38BDF8',
+      borderSubtle: '#1D4ED8',
+      borderStrong: '#38BDF8',
+      borderInput: '#2563EB',
+      borderFocus: '#22D3EE',
+      accent: '#0EA5E9',
+      accentHover: '#38BDF8',
+      accentActive: '#2563EB',
+      accentSoft: 'rgba(14, 165, 233, 0.22)',
+      accentGlow: 'rgba(56, 189, 248, 0.42)',
+      gradPrimary:
+        'linear-gradient(90deg, #1E3A8A 0%, #1D4ED8 50%, #0369A1 100%)',
+      gradHover:
+        'linear-gradient(90deg, #1E40AF 0%, #2563EB 50%, #0E7490 100%)',
+      gradActive:
+        'linear-gradient(90deg, #172554 0%, #1E3A8A 52%, #075985 100%)',
+      gradSelected:
+        'linear-gradient(90deg, #1D4ED8 0%, #2563EB 52%, #0369A1 100%)',
+      gradSurface:
+        'linear-gradient(90deg, #091636 0%, #102657 52%, #133A78 100%)',
+      gradSection:
+        'linear-gradient(90deg, #0D1E47 0%, #14306B 52%, #16448A 100%)',
+      headerText: '#FFFFFF',
+      headerMuted: '#BAE6FD',
+      headerBadgeBg: '#0369A1',
+      headerBadgeBorder: '#38BDF8',
+      headerBadgeText: '#FFFFFF',
+      shadowCard:
+        '0 14px 34px -10px rgba(4, 10, 28, 0.70), 0 0 22px -6px rgba(56, 189, 248, 0.24), 0 0 0 1px rgba(56, 189, 248, 0.22)',
+      shadowButton:
+        '0 6px 20px -4px rgba(37, 99, 235, 0.48), 0 0 0 1px rgba(56, 189, 248, 0.24)',
+      shadowButtonHover:
+        '0 10px 26px -4px rgba(56, 189, 248, 0.56), 0 0 14px rgba(37, 99, 235, 0.36)',
+      shadowHeader:
+        '0 12px 30px -8px rgba(4, 10, 28, 0.72), 0 0 24px -8px rgba(56, 189, 248, 0.28)',
+      shadowSidebar: '6px 0 28px -6px rgba(4, 10, 28, 0.72)',
+      shadowModal:
+        '0 24px 54px -12px rgba(2, 6, 18, 0.85), 0 0 28px -8px rgba(56, 189, 248, 0.26)',
+      focusRing: 'rgba(56, 189, 248, 0.38)',
+      chartPalette: [
+        '#38BDF8',
+        '#60A5FA',
+        '#22D3EE',
+        '#818CF8',
+        '#2DD4BF',
+        '#A855F7',
+      ],
+      chartGrid: '#1E3A8A',
+      chartAxis: '#2563EB',
+      chartText: '#E0F2FE',
+      statusSuccess: '#34D399',
+      statusWarning: '#FBBF24',
+      statusDanger: '#FB7185',
+      statusInfo: '#38BDF8',
+    },
+  }),
+
+  crimson_plasma: createThemeTokens({
+    id: 'crimson_plasma',
+    name: 'Crimson Plasma Neon',
+    subtitle: 'Velvet Obsidian · Ruby · Rose Glow',
+    tagline:
+      'Dramatic velvet-obsidian palette energized by radiant ruby-rose plasma gradients and luminous crimson neon edges.',
+    mode: 'dark',
+    isDefault: false,
+    previewSwatches: ['#1A0814', '#BE123C', '#FB7185'],
+    palette: {
+      bgApp: '#1A0814',
+      bgSurface: '#260D1E',
+      bgElevated: '#321228',
+      bgSubtle: '#2C0F23',
+      bgInput: '#1E0917',
+      bgHover: '#3F1733',
+      bgModal: '#290E21',
+      bgTooltip: '#38142D',
+      textPrimary: '#FFF8FB',
+      textSecondary: '#FFE4EE',
+      textMuted: '#FBCFE8',
+      textOnButton: '#FFFFFF',
+      textAccent: '#FDA4AF',
+      borderSubtle: '#881337',
+      borderStrong: '#FB7185',
+      borderInput: '#9F1239',
+      borderFocus: '#F472B6',
+      accent: '#E11D48',
+      accentHover: '#F43F5E',
+      accentActive: '#BE123C',
+      accentSoft: 'rgba(244, 63, 94, 0.22)',
+      accentGlow: 'rgba(251, 113, 133, 0.42)',
+      gradPrimary:
+        'linear-gradient(90deg, #881337 0%, #9F1239 50%, #BE123C 100%)',
+      gradHover:
+        'linear-gradient(90deg, #9F1239 0%, #BE123C 50%, #9D174D 100%)',
+      gradActive:
+        'linear-gradient(90deg, #4C0519 0%, #881337 52%, #9F1239 100%)',
+      gradSelected:
+        'linear-gradient(90deg, #9D174D 0%, #BE123C 52%, #881337 100%)',
+      gradSurface:
+        'linear-gradient(90deg, #210919 0%, #360F28 52%, #521336 100%)',
+      gradSection:
+        'linear-gradient(90deg, #290C20 0%, #421231 52%, #61153F 100%)',
+      headerText: '#FFFFFF',
+      headerMuted: '#FECDD3',
+      headerBadgeBg: '#BE123C',
+      headerBadgeBorder: '#FDA4AF',
+      headerBadgeText: '#FFFFFF',
+      shadowCard:
+        '0 14px 34px -10px rgba(16, 3, 10, 0.72), 0 0 22px -6px rgba(244, 63, 94, 0.25), 0 0 0 1px rgba(251, 113, 133, 0.22)',
+      shadowButton:
+        '0 6px 20px -4px rgba(225, 29, 72, 0.46), 0 0 0 1px rgba(253, 164, 175, 0.22)',
+      shadowButtonHover:
+        '0 10px 26px -4px rgba(251, 113, 133, 0.56), 0 0 14px rgba(225, 29, 72, 0.36)',
+      shadowHeader:
+        '0 12px 30px -8px rgba(16, 3, 10, 0.72), 0 0 24px -8px rgba(244, 63, 94, 0.30)',
+      shadowSidebar: '6px 0 28px -6px rgba(16, 3, 10, 0.72)',
+      shadowModal:
+        '0 24px 54px -12px rgba(12, 2, 8, 0.85), 0 0 28px -8px rgba(244, 63, 94, 0.28)',
+      focusRing: 'rgba(251, 113, 133, 0.38)',
+      chartPalette: [
+        '#FB7185',
+        '#F472B6',
+        '#E11D48',
+        '#FBBF24',
+        '#C084FC',
+        '#38BDF8',
+      ],
+      chartGrid: '#6B1330',
+      chartAxis: '#9F1239',
+      chartText: '#FFE4EE',
+      statusSuccess: '#34D399',
+      statusWarning: '#FBBF24',
+      statusDanger: '#FDA4AF',
+      statusInfo: '#F472B6',
     },
   }),
 };

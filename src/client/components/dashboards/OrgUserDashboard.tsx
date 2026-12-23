@@ -35,13 +35,13 @@ export function OrgUserDashboard({
   return (
     <div className="space-y-6">
       {/* Personal Workspace Header */}
-      <section className="m2-gradient-header border-[1.5px] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-xs font-semibold">
+      <section className="m2-gradient-header border-[1.5px] rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0 flex-1">
+          <p className="text-xs font-semibold break-words">
             Personal Activity Scope
             {data.organization.orgUid ? ` · ${data.organization.orgUid}` : ` · ${data.organization.code}`}
           </p>
-          <h2 className="text-lg font-bold">
+          <h2 className="text-lg font-bold break-words">
             {data.organization.name}
           </h2>
           <p className="text-xs">

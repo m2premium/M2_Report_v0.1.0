@@ -1,9 +1,29 @@
-import { ArrowRight, BarChart3, ClipboardList, ShieldCheck } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { type ModuleDefinition } from './shared/registry/moduleRegistry.ts';
+import {
+  ArrowRight,
+  BarChart3,
+  ClipboardList,
+  Database,
+  FileText,
+  Lock,
+  LogIn,
+  Shield,
+  ShieldCheck,
+  User,
+  Users,
+} from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import {
+  isModuleVisibleForRole,
+  type ModuleDefinition,
+} from './shared/registry/moduleRegistry.ts';
+import type {
+  SubscriptionRecoveryPortalStatus,
+} from './shared/types/subscriptionRequest.ts';
 import { AnchoredTiltButton } from './client/components/AnchoredTiltButton.tsx';
 import { AppShell } from './client/components/AppShell.tsx';
 import { ChangePasswordGate } from './client/components/ChangePasswordGate.tsx';
+import { SubscriptionRecoveryPortal } from './client/components/SubscriptionRecoveryPortal.tsx';
+import { TermsAcceptanceGate } from './client/components/TermsAcceptanceGate.tsx';
 import { LoginView, type LoginPortal } from './client/components/LoginView.tsx';
 import { ModuleCard } from './client/components/ModuleCard.tsx';
 import { ErrorState, LoadingState } from './client/components/StateViews.tsx';
@@ -56,6 +76,9 @@ const AdminPlansView = lazy(() => import('./client/views/AdminPlansView.tsx'));
 const AdminBillingView = lazy(
   () => import('./client/views/AdminBillingView.tsx'),
 );
+const AdminTermsView = lazy(
+  () => import('./client/views/AdminTermsView.tsx'),
+);
 const OrgBillingView = lazy(() => import('./client/views/OrgBillingView.tsx'));
 const UsersView = lazy(() => import('./client/views/UsersView.tsx'));
 const InvitesView = lazy(() => import('./client/views/InvitesView.tsx'));
@@ -74,6 +97,9 @@ const ReportingView = lazy(
 );
 const SyncJobsView = lazy(
   () => import('./client/views/SyncJobsView.tsx'),
+);
+const SecurityMonitoringView = lazy(
+  () => import('./client/views/SecurityMonitoringView.tsx'),
 );
 const AttendanceGpsView = lazy(
   () => import('./client/views/AttendanceGpsView.tsx'),
@@ -94,41 +120,38 @@ const HelpSupportView = lazy(
   () => import('./client/views/HelpSupportView.tsx'),
 );
 const M2SkinView = lazy(() => import('./client/views/M2SkinView.tsx'));
+const UserRegistrationView = lazy(
+  () => import('./client/views/UserRegistrationView.tsx'),
+);
+const ChatView = lazy(() => import('./client/views/ChatView.tsx'));
+const AskAlphaView = lazy(() => import('./client/views/AskAlphaView.tsx'));
 
 const LANDING_PILLARS = [
   {
     title: 'Validation',
     description: 'Verify and fix records.',
     icon: ShieldCheck,
-    topBarClass: 'bg-[image:var(--m2-grad-surface)]',
-    cardClass:
-      'm2-blue-card border-[var(--m2-border-subtle)] hover:border-[var(--m2-border-strong)]',
-    iconClass:
-      'bg-[var(--m2-accent-soft)] border-[var(--m2-border-strong)] text-[var(--m2-text-accent)]',
-    arrowClass: 'text-[var(--m2-text-accent)]',
+    targetScope: 'user' as const,
   },
   {
     title: 'Collect',
     description: 'Capture field data.',
     icon: ClipboardList,
-    topBarClass: 'bg-[image:var(--m2-grad-surface)]',
-    cardClass:
-      'm2-blue-card border-[var(--m2-border-subtle)] hover:border-[var(--m2-border-strong)]',
-    iconClass:
-      'bg-[var(--m2-accent-soft)] border-[var(--m2-border-strong)] text-[var(--m2-text-accent)]',
-    arrowClass: 'text-[var(--m2-text-accent)]',
+    targetScope: 'team_admin' as const,
   },
   {
-    title: 'Report',
-    description: 'Review and export reports.',
+    title: 'Analysis',
+    description: 'Analyze data and build insights.',
     icon: BarChart3,
-    topBarClass: 'bg-[image:var(--m2-grad-surface)]',
-    cardClass:
-      'm2-blue-card border-[var(--m2-border-subtle)] hover:border-[var(--m2-border-strong)]',
-    iconClass:
-      'bg-[var(--m2-accent-soft)] border-[var(--m2-border-strong)] text-[var(--m2-text-accent)]',
-    arrowClass: 'text-[var(--m2-text-accent)]',
+    targetScope: 'user' as const,
   },
+] as const;
+
+const FOOTER_HIGHLIGHTS = [
+  { label: 'Manage Data', icon: Database },
+  { label: 'Analyze', icon: BarChart3 },
+  { label: 'Report', icon: FileText },
+  { label: 'Secure Access', icon: Lock },
 ] as const;
 
 function UnauthenticatedShell({
@@ -141,119 +164,218 @@ function UnauthenticatedShell({
   const { sessionExpiredMessage } = usePlatform();
 
   return (
-    <div className="m2-app-canvas h-dvh overflow-y-auto bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)] flex flex-col">
-      <header className="m2-gradient-header sticky top-0 z-30 border-b-[1.5px]">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-6">
+    <div className="m2-landing-backdrop relative min-h-dvh overflow-x-hidden overflow-y-auto flex flex-col justify-between">
+      {/* Upper glowing horizon wave driven by active global skin tokens */}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 1440 320"
+        preserveAspectRatio="none"
+        className="pointer-events-none select-none fixed inset-x-0 top-10 sm:top-8 w-full h-56 sm:h-72 opacity-80 z-0"
+      >
+        <defs>
+          <linearGradient id="m2HeroWaveFill" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="var(--m2-accent-soft)" stopOpacity="0.1" />
+            <stop offset="50%" stopColor="var(--m2-accent-glow)" stopOpacity="0.65" />
+            <stop offset="100%" stopColor="var(--m2-accent-soft)" stopOpacity="0.1" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M0,185 C300,255 560,115 760,165 C980,220 1210,175 1440,105 L1440,320 L0,320 Z"
+          fill="url(#m2HeroWaveFill)"
+          opacity="0.35"
+        />
+        <path
+          d="M0,185 C300,255 560,115 760,165 C980,220 1210,175 1440,105"
+          fill="none"
+          stroke="var(--m2-border-strong)"
+          strokeWidth="2.5"
+          strokeOpacity="0.65"
+        />
+        <path
+          d="M0,215 C340,160 660,255 960,185 C1180,135 1330,170 1440,145"
+          fill="none"
+          stroke="var(--m2-accent)"
+          strokeWidth="1.5"
+          strokeOpacity="0.38"
+        />
+      </svg>
+
+      {/* Bottom glowing horizon wave driven by active global skin tokens */}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 1440 220"
+        preserveAspectRatio="none"
+        className="pointer-events-none select-none fixed inset-x-0 bottom-0 w-full h-36 sm:h-44 opacity-85 z-0"
+      >
+        <defs>
+          <linearGradient id="m2FooterWaveFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--m2-accent-glow)" stopOpacity="0.65" />
+            <stop offset="100%" stopColor="var(--m2-bg-app)" stopOpacity="0.95" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M0,95 C260,30 520,125 760,65 C1010,5 1230,90 1440,45 L1440,220 L0,220 Z"
+          fill="url(#m2FooterWaveFill)"
+          opacity="0.52"
+        />
+        <path
+          d="M0,95 C260,30 520,125 760,65 C1010,5 1230,90 1440,45"
+          fill="none"
+          stroke="var(--m2-border-strong)"
+          strokeWidth="2.5"
+          strokeOpacity="0.7"
+        />
+      </svg>
+
+      <div className="relative z-10 w-full max-w-xl md:max-w-4xl xl:max-w-5xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-2.5 sm:pt-4 pb-[max(0.65rem,env(safe-area-inset-bottom))] flex-1 flex flex-col justify-between gap-3 sm:gap-4 lg:gap-5">
+        {/* Framed Top Header */}
+        <header className="m2-landing-frame sticky top-2 sm:top-3 z-30 rounded-2xl px-3 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-3">
           <a
             href="#top"
-            className="inline-flex items-center gap-2.5 text-base font-bold tracking-tight text-[var(--m2-navy-text)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)]"
+            className="inline-flex items-center gap-2.5 sm:gap-3 text-sm sm:text-lg font-bold tracking-tight text-[var(--m2-navy-text)] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)]"
           >
             <span
               data-header-badge="true"
-              className="w-7 h-7 rounded-lg border text-xs font-bold flex items-center justify-center shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center shrink-0 shadow-[var(--m2-shadow-btn)]"
             >
               M2
             </span>
             <span>M2 Report</span>
           </a>
 
-          <div className="shrink-0">
-            <button
-              type="button"
-              onClick={() => onOpenLogin('user')}
-              className="m2-tactile-btn min-h-[40px] px-5 py-1.5 text-sm font-semibold rounded-lg whitespace-nowrap shrink-0"
-            >
-              Sign In
-            </button>
-          </div>
-        </div>
-      </header>
+          <button
+            type="button"
+            onClick={() => onOpenLogin('user')}
+            className="m2-tactile-btn min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Sign In</span>
+          </button>
+        </header>
 
-      <main
-        id="top"
-        className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 flex flex-col justify-center gap-4"
-      >
-        <h1 className="sr-only">M2 Report</h1>
-        {sessionExpiredMessage ? (
-          <div className="max-w-2xl">
-            <ErrorState
-              title="Session expired"
-              message={sessionExpiredMessage}
-            />
-          </div>
-        ) : null}
+        {/* Main Hero, Description Pillars & Login Actions */}
+        <main id="top" className="flex-1 flex flex-col justify-center gap-3.5 sm:gap-4 lg:gap-5 py-0.5">
+          {sessionExpiredMessage ? (
+            <div className="max-w-2xl mx-auto w-full">
+              <ErrorState
+                title="Session expired"
+                message={sessionExpiredMessage}
+              />
+            </div>
+          ) : null}
 
-        <section
-          aria-label="Core capabilities"
-          className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5"
-        >
-          {LANDING_PILLARS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <AnchoredTiltButton
-                key={item.title}
-                type="button"
-                data-card-surface="true"
-                onClick={() =>
-                  onOpenLogin(item.title === 'Collect' ? 'team_admin' : 'user')
-                }
-                className={`group w-full text-left cursor-pointer rounded-2xl overflow-hidden bg-white border-[1.5px] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)] ${item.cardClass}`}
-              >
-                <div className={`h-1.5 w-full ${item.topBarClass}`} aria-hidden="true" />
-                <div className="p-5 sm:p-6 space-y-3">
-                  <div
-                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${item.iconClass}`}
-                  >
-                    <Icon className="w-5 h-5" aria-hidden="true" />
+          <div className="text-center space-y-1 sm:space-y-2 px-1">
+            <h1 className="text-[clamp(1.5rem,3.4vw,2.75rem)] font-bold tracking-tight text-[var(--m2-text-primary)] leading-tight">
+              Welcome to{' '}
+              <span className="text-[var(--m2-text-accent)]">M2 Report</span>
+            </h1>
+            <p className="max-w-xl mx-auto text-[clamp(0.8125rem,1.3vw,1rem)] text-[var(--m2-text-secondary)] leading-snug sm:leading-relaxed">
+              A unified platform for data validation, data collection, analysis and smart reporting.
+            </p>
+          </div>
+
+          <section
+            aria-label="Core capabilities"
+            className="grid grid-cols-1 md:grid-cols-3 gap-2.5 sm:gap-3.5 lg:gap-4"
+          >
+            {LANDING_PILLARS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <AnchoredTiltButton
+                  key={item.title}
+                  type="button"
+                  data-card-surface="true"
+                  onClick={() => onOpenLogin(item.targetScope)}
+                  className="group m2-landing-card w-full text-left cursor-pointer rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3.5 flex items-center gap-3 sm:gap-3.5 transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)]"
+                >
+                  <div className="m2-landing-icon-tile w-9 h-9 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0">
+                    <Icon className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
                   </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
-                        {item.title}
-                      </h2>
-                      <ArrowRight
-                        className={`w-4 h-4 shrink-0 transition-transform duration-200 group-hover:translate-x-1 ${item.arrowClass}`}
-                        aria-hidden="true"
-                      />
-                    </div>
-                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+
+                  <div
+                    className="w-px h-7 sm:h-8 bg-[var(--m2-border-strong)] opacity-45 shrink-0"
+                    aria-hidden="true"
+                  />
+
+                  <div className="flex-1 min-w-0 space-y-0.5">
+                    <h2 className="text-sm sm:text-base lg:text-lg font-bold tracking-tight text-[var(--m2-text-primary)] truncate">
+                      {item.title}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[var(--m2-text-secondary)] leading-snug">
                       {item.description}
                     </p>
                   </div>
-                </div>
-              </AnchoredTiltButton>
-            );
-          })}
-        </section>
-      </main>
 
-      <footer className="border-t border-[var(--m2-border-subtle)] bg-white/95 px-4 sm:px-6 py-3.5 text-xs text-slate-600 shadow-[var(--m2-shadow-card)]">
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => onOpenLogin('user')}
-              className="m2-tactile-btn min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer whitespace-nowrap"
-            >
-              User Login
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenLogin('team_admin')}
-              className="m2-tactile-btn min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer whitespace-nowrap"
-            >
-              Team Admin Login
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenSuperAdminLogin}
-            className="m2-tactile-btn min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                  <ArrowRight
+                    className="w-4 h-4 sm:w-5 sm:h-5 shrink-0 text-[var(--m2-text-accent)] transition-transform duration-200 group-hover:translate-x-1"
+                    aria-hidden="true"
+                  />
+                </AnchoredTiltButton>
+              );
+            })}
+          </section>
+
+          <section
+            aria-label="Portal sign-in options"
+            className="w-full max-w-2xl mx-auto space-y-2 sm:space-y-2.5 pt-0.5"
           >
-            M2 Report Super Admin
-          </button>
-        </div>
-      </footer>
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => onOpenLogin('user')}
+                className="m2-tactile-btn min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <User className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>User Login</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenLogin('team_admin')}
+                className="m2-tactile-btn min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer whitespace-nowrap"
+              >
+                <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Team Admin Login</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenSuperAdminLogin}
+              className="m2-tactile-btn w-full min-h-[42px] sm:min-h-[46px] px-4 sm:px-5 py-2 text-xs sm:text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>M2 Report Super Admin Login</span>
+            </button>
+          </section>
+        </main>
+
+        {/* Compact Bottom Highlight Bar */}
+        <footer
+          aria-label="Platform capabilities"
+          className="m2-landing-frame rounded-xl px-1.5 sm:px-2.5 py-1.5"
+        >
+          <div className="grid grid-cols-4 divide-x divide-[var(--m2-border-strong)]/35">
+            {FOOTER_HIGHLIGHTS.map((item) => {
+              const FooterIcon = item.icon;
+              return (
+                <div
+                  key={item.label}
+                  className="flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 py-0.5 px-1 text-center min-w-0"
+                >
+                  <FooterIcon
+                    className="w-3.5 h-3.5 text-[var(--m2-navy-text)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="text-[10px] sm:text-[11px] font-semibold text-[var(--m2-navy-text)] leading-tight truncate max-w-full">
+                    {item.label}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </footer>
+      </div>
     </div>
   );
 }
@@ -266,6 +388,7 @@ function AuthenticatedWorkspace({
   onSyncRoute: (view: NavViewId) => void;
 }) {
   const {
+    apiClient,
     principal,
     sessionLoading,
     sessionError,
@@ -277,6 +400,65 @@ function AuthenticatedWorkspace({
 
   const [selectedModule, setSelectedModule] =
     useState<ModuleDefinition | null>(null);
+  const [recoveryGateState, setRecoveryGateState] = useState<{
+    checkedOrgId: string | null;
+    loading: boolean;
+    recovery: SubscriptionRecoveryPortalStatus | null;
+  }>({
+    checkedOrgId: null,
+    loading: false,
+    recovery: null,
+  });
+
+  const checkRecoveryGate = useCallback(async () => {
+    if (
+      effectiveRole !== 'org_admin' ||
+      !activeOrganizationId ||
+      principal?.mustChangePassword ||
+      principal?.optionalPasswordChange ||
+      principal?.termsAcceptanceRequired
+    ) {
+      setRecoveryGateState({
+        checkedOrgId: activeOrganizationId ?? null,
+        loading: false,
+        recovery: null,
+      });
+      return;
+    }
+
+    setRecoveryGateState((prev) => ({
+      ...prev,
+      loading: true,
+    }));
+
+    try {
+      const res = await apiClient.get<{
+        recovery: SubscriptionRecoveryPortalStatus;
+      }>('/org/recovery-portal/status');
+      setRecoveryGateState({
+        checkedOrgId: activeOrganizationId,
+        loading: false,
+        recovery: res.data.recovery,
+      });
+    } catch {
+      setRecoveryGateState({
+        checkedOrgId: activeOrganizationId,
+        loading: false,
+        recovery: null,
+      });
+    }
+  }, [
+    apiClient,
+    effectiveRole,
+    activeOrganizationId,
+    principal?.mustChangePassword,
+    principal?.optionalPasswordChange,
+    principal?.termsAcceptanceRequired,
+  ]);
+
+  useEffect(() => {
+    void checkRecoveryGate();
+  }, [checkRecoveryGate]);
 
   const handleNavigate = (view: NavViewId) => {
     setSelectedModule(null);
@@ -329,17 +511,61 @@ function AuthenticatedWorkspace({
     return <ChangePasswordGate mode="optional" />;
   }
 
+  if (effectiveRole === 'org_admin' && principal?.termsAcceptanceRequired) {
+    return <TermsAcceptanceGate />;
+  }
+
+  if (
+    effectiveRole === 'org_admin' &&
+    activeOrganizationId &&
+    recoveryGateState.loading &&
+    recoveryGateState.checkedOrgId !== activeOrganizationId
+  ) {
+    return (
+      <div
+        data-role-theme={effectiveRole}
+        className="min-h-screen bg-[var(--m2-bg-app)] text-[var(--m2-text-primary)] flex items-center justify-center p-6"
+      >
+        <div className="max-w-md w-full">
+          <LoadingState label="Checking organization subscription status..." rows={2} />
+        </div>
+      </div>
+    );
+  }
+
+  if (
+    effectiveRole === 'org_admin' &&
+    recoveryGateState.recovery?.isBlocked
+  ) {
+    return (
+      <SubscriptionRecoveryPortal
+        recovery={recoveryGateState.recovery}
+        onRefresh={() => {
+          void checkRecoveryGate();
+          void refreshSession();
+        }}
+      />
+    );
+  }
+
   const isSuperAdmin = effectiveRole === 'super_admin';
   const visibleModulesList = isSuperAdmin
     ? modules
     : effectiveRole === 'org_admin'
-      ? modules.filter((m) => m.id !== 'm2-core')
-      : modules.filter((m) => m.id !== 'm2-core' && m.authorized !== false);
+      ? modules.filter(
+          (m) => m.id !== 'm2-core' && isModuleVisibleForRole(m.id, effectiveRole),
+        )
+      : modules.filter(
+          (m) =>
+            m.id !== 'm2-core' &&
+            isModuleVisibleForRole(m.id, effectiveRole) &&
+            m.authorized !== false,
+        );
 
   const authorizedModuleIds = new Set(visibleModulesList.map((m) => m.id));
   const requestedNavItem = getNavItemById(requestedView, effectiveRole);
   const isModuleAuthorized =
-    effectiveRole !== 'org_user' ||
+    isSuperAdmin ||
     !requestedNavItem.moduleId ||
     authorizedModuleIds.has(requestedNavItem.moduleId);
   const isAuthorizedForView =
@@ -375,13 +601,15 @@ function AuthenticatedWorkspace({
                       ? () => handleNavigate('analysis')
                       : selectedModule.id === 'm2-reporting'
                         ? () => handleNavigate('reports')
-                        : selectedModule.id === 'm2-sync-jobs'
+                        : selectedModule.id === 'm2-sync-jobs' && isSuperAdmin
                           ? () => handleNavigate('sync_jobs')
                           : selectedModule.id === 'm2-attendance-gps'
                             ? () => handleNavigate('attendance_gps')
-                            : selectedModule.id === 'm2-skin'
+                            : selectedModule.id === 'm2-skin' && isSuperAdmin
                               ? () => handleNavigate('skin')
-                              : undefined
+                              : selectedModule.id === 'm2-security' && isSuperAdmin
+                                ? () => handleNavigate('security')
+                                : undefined
             }
           />
         ) : requestedView === 'overview' ? (
@@ -395,13 +623,15 @@ function AuthenticatedWorkspace({
                 handleNavigate('analysis');
               } else if (mod.id === 'm2-reporting') {
                 handleNavigate('reports');
-              } else if (mod.id === 'm2-sync-jobs') {
+              } else if (mod.id === 'm2-sync-jobs' && isSuperAdmin) {
                 handleNavigate('sync_jobs');
               } else if (mod.id === 'm2-attendance-gps') {
                 handleNavigate('attendance_gps');
-              } else if (mod.id === 'm2-skin') {
+              } else if (mod.id === 'm2-skin' && isSuperAdmin) {
                 handleNavigate('skin');
-              } else {
+              } else if (mod.id === 'm2-security' && isSuperAdmin) {
+                handleNavigate('security');
+              } else if (isModuleVisibleForRole(mod.id, effectiveRole)) {
                 setSelectedModule(mod);
               }
             }}
@@ -437,13 +667,15 @@ function AuthenticatedWorkspace({
                       handleNavigate('analysis');
                     } else if (m.id === 'm2-reporting') {
                       handleNavigate('reports');
-                    } else if (m.id === 'm2-sync-jobs') {
+                    } else if (m.id === 'm2-sync-jobs' && isSuperAdmin) {
                       handleNavigate('sync_jobs');
                     } else if (m.id === 'm2-attendance-gps') {
                       handleNavigate('attendance_gps');
-                    } else if (m.id === 'm2-skin') {
+                    } else if (m.id === 'm2-skin' && isSuperAdmin) {
                       handleNavigate('skin');
-                    } else {
+                    } else if (m.id === 'm2-security' && isSuperAdmin) {
+                      handleNavigate('security');
+                    } else if (isModuleVisibleForRole(m.id, effectiveRole)) {
                       setSelectedModule(m);
                     }
                   }}
@@ -459,18 +691,22 @@ function AuthenticatedWorkspace({
           effectiveRole === 'super_admin' ? (
             <AdminPlansView />
           ) : (
-            <OrgBillingView mode="plans" />
+            <OrgBillingView mode="plans" onNavigate={handleNavigate} />
           )
+        ) : requestedView === 'terms' ? (
+          effectiveRole === 'super_admin' ? (
+            <AdminTermsView />
+          ) : null
         ) : requestedView === 'billing' ? (
           <AdminBillingView mode="billing" />
         ) : requestedView === 'payments' ? (
           effectiveRole === 'super_admin' ? (
             <AdminBillingView mode="payments" />
           ) : (
-            <OrgBillingView mode="payments" />
+            <OrgBillingView mode="payments" onNavigate={handleNavigate} />
           )
         ) : requestedView === 'subscription' ? (
-          <OrgBillingView mode="subscription" />
+          <OrgBillingView mode="subscription" onNavigate={handleNavigate} />
         ) : requestedView === 'roles' ? (
           <RolesAccessView />
         ) : requestedView === 'queue' ? (
@@ -491,12 +727,14 @@ function AuthenticatedWorkspace({
           <AnalysisView />
         ) : requestedView === 'reports' ? (
           <ReportingView />
-        ) : requestedView === 'sync_jobs' ? (
+        ) : requestedView === 'sync_jobs' && isSuperAdmin ? (
           <SyncJobsView onNavigate={handleNavigate} />
         ) : requestedView === 'attendance_gps' ? (
           <AttendanceGpsView />
-        ) : requestedView === 'skin' ? (
+        ) : requestedView === 'skin' && isSuperAdmin ? (
           <M2SkinView />
+        ) : requestedView === 'security' && isSuperAdmin ? (
+          <SecurityMonitoringView onNavigate={handleNavigate} />
         ) : requestedView === 'users' ? (
           <UsersView />
         ) : requestedView === 'invites' ? (
@@ -515,6 +753,10 @@ function AuthenticatedWorkspace({
           <PersonalActivityView />
         ) : requestedView === 'notifications' ? (
           <NotificationsView onNavigate={handleNavigate} />
+        ) : requestedView === 'chat' ? (
+          <ChatView />
+        ) : requestedView === 'ask_alpha' ? (
+          <AskAlphaView />
         ) : requestedView === 'settings' ? (
           <SettingsView onNavigate={handleNavigate} />
         ) : requestedView === 'help' ? (
@@ -528,6 +770,9 @@ function AuthenticatedWorkspace({
 function PlatformRouter() {
   const { isAuthenticated, authLoading, sessionExpiredMessage } = usePlatform();
 
+  const [isRegisterRoute, setIsRegisterRoute] = useState<boolean>(
+    () => (window.location.pathname.replace(/\/+$/, '') || '/') === '/register',
+  );
   const [authPortal, setAuthPortal] = useState<LoginPortal | null>(() => {
     const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
     if (pathname === '/super-admin-login') {
@@ -556,6 +801,10 @@ function PlatformRouter() {
   useEffect(() => {
     const onPopState = () => {
       const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+      setIsRegisterRoute(pathname === '/register');
+      if (pathname === '/register') {
+        return;
+      }
       if (pathname === '/super-admin-login') {
         setAuthPortal('super_admin');
         return;
@@ -589,7 +838,8 @@ function PlatformRouter() {
         p === '/login' ||
         p === '/super-admin-login' ||
         p === '/activate' ||
-        p === '/reset-password'
+        p === '/reset-password' ||
+        p === '/register'
       ) {
         setRequestedView('overview');
       }
@@ -597,7 +847,7 @@ function PlatformRouter() {
   }, [isAuthenticated, sessionExpiredMessage]);
 
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && !isRegisterRoute) {
       const p = window.location.pathname.replace(/\/+$/, '') || '/';
       if (
         p === '/' ||
@@ -610,7 +860,7 @@ function PlatformRouter() {
         window.history.replaceState(null, '', pathnameForView('overview'));
       }
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, isRegisterRoute]);
 
   const navigateToView = (view: NavViewId) => {
     setRequestedView(view);
@@ -630,12 +880,44 @@ function PlatformRouter() {
     );
   }
 
+  if (isRegisterRoute) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[var(--m2-bg-app)] flex items-center justify-center p-6">
+            <div className="max-w-md w-full">
+              <LoadingState label="Loading registration..." rows={2} />
+            </div>
+          </div>
+        }
+      >
+        <UserRegistrationView
+          onBackToLogin={() => {
+            setIsRegisterRoute(false);
+            if (isAuthenticated) {
+              setRequestedView('overview');
+              window.history.pushState(null, '', pathnameForView('overview'));
+            } else {
+              setInitialOrgScope('user');
+              setAuthPortal('organization');
+              window.history.pushState(null, '', '/login');
+            }
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   if (!isAuthenticated) {
     if (authPortal || sessionExpiredMessage) {
       return (
         <LoginView
           portal={authPortal ?? 'organization'}
           initialAccessScope={initialOrgScope}
+          onOpenUserRegistration={() => {
+            setIsRegisterRoute(true);
+            window.history.pushState(null, '', '/register');
+          }}
           onCancel={() => {
             setAuthPortal(null);
             if (window.location.pathname !== '/') {

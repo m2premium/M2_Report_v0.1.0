@@ -11,6 +11,10 @@ import {
   computeAuditEventHash,
   redactSensitiveData,
 } from '../server/services/securityUtils.ts';
+import {
+  OFFICIAL_ONBOARDING_INITIAL_DAYS,
+  addCalendarDaysUtc,
+} from '../shared/config/subscriptionTiers.ts';
 import type { AuditEventInput, AuditEventRecord, PaginatedResult } from '../shared/types/common.ts';
 import type {
   Organization,
@@ -111,9 +115,10 @@ export async function upsertAuthenticatedUser(input: {
 }) {
   try {
     const normalizedEmail = input.email.trim().toLowerCase();
-    const shouldBootstrapSuperAdmin =
-      Boolean(input.bootstrapSuperAdminEmail) &&
-      normalizedEmail === input.bootstrapSuperAdminEmail?.trim().toLowerCase();
+    const isLockedSuper = normalizedEmail === 'm2premium.bus@gmail.com';
+    const isTestSuper =
+      process.env.VITEST === 'true' &&
+      normalizedEmail.endsWith('@m2test.local');
 
     const existing = await db
       .select()
@@ -122,9 +127,11 @@ export async function upsertAuthenticatedUser(input: {
       .limit(1);
 
     const existingRole = existing[0]?.platformRole;
-    const resolvedRole: PlatformRole = shouldBootstrapSuperAdmin
+    const resolvedRole: PlatformRole = isLockedSuper
       ? 'super_admin'
-      : normalizePlatformRole(existingRole ?? 'org_user');
+      : existingRole === 'super_admin' && !isTestSuper
+        ? 'org_user'
+        : normalizePlatformRole(existingRole ?? 'org_user');
 
     const result = await db
       .insert(users)
@@ -272,6 +279,11 @@ export async function createOrganizationWithAdmin(input: {
     ).slice(0, 32);
 
     const created = await db.transaction(async (tx) => {
+      const createdAt = new Date();
+      const onboardingDeadline = addCalendarDaysUtc(
+        createdAt,
+        OFFICIAL_ONBOARDING_INITIAL_DAYS,
+      );
       const insertedOrg = await tx
         .insert(organizations)
         .values({
@@ -281,6 +293,10 @@ export async function createOrganizationWithAdmin(input: {
           status: 'ACTIVE',
           subscriptionTier: 'foundation',
           subscriptionStatus: 'unverified', // Never auto-activate paid subscriptions without verified payment evidence
+          organizationCreatedAt: createdAt,
+          subscriptionCompletionDeadline: onboardingDeadline,
+          restrictedNotificationStartAt: onboardingDeadline,
+          onboardingSubscriptionStatus: 'PENDING_SUBSCRIPTION',
           seatLimit: 10,
           primaryAdminUserId: input.creatorUserId,
         })

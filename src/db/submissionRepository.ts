@@ -22,9 +22,11 @@ import {
   submissionForwardingQueue,
   submissions,
   submissionVersions,
+  userCredentials,
   users,
   workflowNotifications,
 } from './schema.ts';
+import { verifyPassword } from '../server/auth/password.ts';
 import { getServerEnv } from '../server/config/env.ts';
 import type { CentralForwardingEnvelope } from '../server/services/centralServerClient.ts';
 import {
@@ -62,6 +64,7 @@ export class SubmissionDomainError extends Error {
     | 'IMMUTABLE_SUBMISSION'
     | 'INVALID_STATE_TRANSITION'
     | 'DUPLICATE_APPROVAL'
+    | 'INVALID_SERVER_CREDENTIALS'
     | 'VALIDATION_FAILED';
 
   constructor(reason: SubmissionDomainError['reason'], message: string) {
@@ -127,7 +130,11 @@ async function insertNotificationSafely(
   input: {
     organizationId: number;
     recipientUserId: number;
-    submissionId: number;
+    submissionId?: number | null;
+    category?: string;
+    referenceType?: string | null;
+    referenceId?: string | null;
+    targetView?: string | null;
     eventType: NotificationEventType;
     title: string;
     message: string;
@@ -139,7 +146,11 @@ async function insertNotificationSafely(
     .values({
       organizationId: input.organizationId,
       recipientUserId: input.recipientUserId,
-      submissionId: input.submissionId,
+      submissionId: input.submissionId ?? null,
+      category: input.category ?? 'submission',
+      referenceType: input.referenceType ?? null,
+      referenceId: input.referenceId ?? null,
+      targetView: input.targetView ?? null,
       eventType: input.eventType,
       title: input.title,
       message: input.message,
@@ -153,7 +164,11 @@ async function notifyOrganizationAdmins(
   txOrDb: typeof db,
   input: {
     organizationId: number;
-    submissionId: number;
+    submissionId?: number | null;
+    category?: string;
+    referenceType?: string | null;
+    referenceId?: string | null;
+    targetView?: string | null;
     excludeUserId?: number;
     eventType: NotificationEventType;
     title: string;
@@ -179,13 +194,36 @@ async function notifyOrganizationAdmins(
     await insertNotificationSafely(txOrDb, {
       organizationId: input.organizationId,
       recipientUserId: admin.userId,
-      submissionId: input.submissionId,
+      submissionId: input.submissionId ?? null,
+      category: input.category ?? 'submission',
+      referenceType: input.referenceType ?? null,
+      referenceId: input.referenceId ?? null,
+      targetView: input.targetView ?? null,
       eventType: input.eventType,
       title: input.title,
       message: input.message,
       dedupeKey: `${input.dedupePrefix}:u${admin.userId}`,
     });
   }
+}
+
+export async function notifyOrganizationAdminsEvent(input: {
+  organizationId: number;
+  submissionId?: number | null;
+  category?: string;
+  referenceType?: string | null;
+  referenceId?: string | null;
+  targetView?: string | null;
+  excludeUserId?: number;
+  eventType: NotificationEventType;
+  title: string;
+  message: string;
+  dedupePrefix: string;
+}): Promise<void> {
+  await notifyOrganizationAdmins(db, {
+    ...input,
+    category: input.category ?? 'operations',
+  });
 }
 
 async function hydrateSubmissionRecords(
@@ -1161,10 +1199,12 @@ export async function approveSubmissionTransaction(input: {
   reviewerUserId: number;
   reviewerRole: PlatformRole;
   notes?: string;
+  dispatchNow?: boolean;
   requestId?: string;
-}): Promise<{ submission: SubmissionRecord; forwardingJobId: number }> {
+}): Promise<{ submission: SubmissionRecord; forwardingJobId: number | null }> {
   const now = new Date();
   const env = getServerEnv();
+  const dispatchNow = Boolean(input.dispatchNow);
 
   const txResult = await db.transaction(async (tx) => {
     const [existing] = await tx
@@ -1238,7 +1278,7 @@ export async function approveSubmissionTransaction(input: {
     const [saved] = await tx
       .update(submissions)
       .set({
-        status: 'FORWARDING',
+        status: dispatchNow ? 'FORWARDING' : 'APPROVED',
         reviewedByUserId: input.reviewerUserId,
         reviewStartedAt: existing.reviewStartedAt ?? now,
         decidedAt: now,
@@ -1283,31 +1323,34 @@ export async function approveSubmissionTransaction(input: {
       existing.currentVersion,
     );
 
-    const insertedQueue = await tx
-      .insert(submissionForwardingQueue)
-      .values({
-        submissionId: existing.id,
-        submissionVersionId: versionRow.id,
-        organizationId: input.organizationId,
-        idempotencyKey,
-        status: 'QUEUED',
-        attemptCount: 0,
-        maxAttempts: env.centralForwardingMaxAttempts,
-        nextAttemptAt: now,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoNothing()
-      .returning({ id: submissionForwardingQueue.id });
+    let queueId: number | null = null;
+    if (dispatchNow) {
+      const insertedQueue = await tx
+        .insert(submissionForwardingQueue)
+        .values({
+          submissionId: existing.id,
+          submissionVersionId: versionRow.id,
+          organizationId: input.organizationId,
+          idempotencyKey,
+          status: 'QUEUED',
+          attemptCount: 0,
+          maxAttempts: env.centralForwardingMaxAttempts,
+          nextAttemptAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: submissionForwardingQueue.id });
 
-    let queueId = insertedQueue[0]?.id;
-    if (!queueId) {
-      const [existingQueue] = await tx
-        .select({ id: submissionForwardingQueue.id })
-        .from(submissionForwardingQueue)
-        .where(eq(submissionForwardingQueue.submissionId, existing.id))
-        .limit(1);
-      queueId = existingQueue.id;
+      queueId = insertedQueue[0]?.id ?? null;
+      if (!queueId) {
+        const [existingQueue] = await tx
+          .select({ id: submissionForwardingQueue.id })
+          .from(submissionForwardingQueue)
+          .where(eq(submissionForwardingQueue.submissionId, existing.id))
+          .limit(1);
+        queueId = existingQueue.id;
+      }
     }
 
     await insertNotificationSafely(tx as unknown as typeof db, {
@@ -1315,8 +1358,10 @@ export async function approveSubmissionTransaction(input: {
       recipientUserId: existing.submittedByUserId,
       submissionId: existing.id,
       eventType: 'submission.approved',
-      title: 'Submission approved',
-      message: `"${existing.title}" was approved and queued for central forwarding.`,
+      title: 'Submission accepted by Team Admin',
+      message: dispatchNow
+        ? `"${existing.title}" was approved and queued for central forwarding.`
+        : `"${existing.title}" was accepted by your Team Admin and is held ready for Team Admin review/upload.`,
       dedupeKey: `approved:${existing.id}:v${existing.currentVersion}`,
     });
 
@@ -1335,21 +1380,471 @@ export async function approveSubmissionTransaction(input: {
       versionNumber: txResult.saved.currentVersion,
       idempotencyKey: txResult.idempotencyKey,
       notes: input.notes?.trim() || null,
+      heldAtTeamAdmin: !dispatchNow,
     },
     requestId: input.requestId,
   }).catch(() => undefined);
 
+  if (dispatchNow && txResult.queueId !== null) {
+    await recordOrganizationAuditEvent({
+      organizationId: input.organizationId,
+      actorUserId: input.reviewerUserId,
+      actorRole: input.reviewerRole,
+      action: 'submission.forwarding_queued',
+      result: 'success',
+      targetType: 'forwarding_job',
+      targetId: String(txResult.queueId),
+      details: {
+        submissionId: txResult.saved.id,
+        idempotencyKey: txResult.idempotencyKey,
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+  }
+
+  const hydrated = await hydrateSubmissionRecords([txResult.saved]);
+  return {
+    submission: hydrated[0],
+    forwardingJobId: txResult.queueId,
+  };
+}
+
+/**
+ * Allows a Team Admin to edit a submitted, under-review, approved (not yet uploaded),
+ * or failed-upload report by creating a new immutable snapshot version.
+ */
+export async function adminEditSubmissionTransaction(input: {
+  organizationId: number;
+  submissionId: number;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  title?: string;
+  summary?: string | null;
+  payload?: Record<string, unknown>;
+  editNotes?: string;
+  requestId?: string;
+}): Promise<SubmissionRecord> {
+  const now = new Date();
+
+  const updated = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(submissions)
+      .where(
+        and(
+          eq(submissions.id, input.submissionId),
+          eq(submissions.organizationId, input.organizationId),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new SubmissionDomainError(
+        'SUBMISSION_NOT_FOUND',
+        'Submission was not found in this organization.',
+      );
+    }
+
+    if (
+      existing.status === 'FORWARDED' ||
+      existing.status === 'FORWARDING'
+    ) {
+      throw new SubmissionDomainError(
+        'IMMUTABLE_SUBMISSION',
+        `Submission cannot be edited while status is ${existing.status}.`,
+      );
+    }
+
+    if (
+      existing.status !== 'SUBMITTED' &&
+      existing.status !== 'UNDER_REVIEW' &&
+      existing.status !== 'APPROVED' &&
+      existing.status !== 'FORWARD_FAILED'
+    ) {
+      throw new SubmissionDomainError(
+        'INVALID_STATE_TRANSITION',
+        `Team Admin cannot edit submission from status ${existing.status}.`,
+      );
+    }
+
+    const [latestVer] = await tx
+      .select()
+      .from(submissionVersions)
+      .where(
+        and(
+          eq(submissionVersions.submissionId, existing.id),
+          eq(submissionVersions.versionNumber, existing.currentVersion),
+        ),
+      )
+      .limit(1);
+
+    if (!latestVer) {
+      throw new SubmissionDomainError(
+        'VALIDATION_FAILED',
+        'Latest submission snapshot version is missing.',
+      );
+    }
+
+    const nextVersion = existing.currentVersion + 1;
+    const nextTitle = input.title?.trim() || existing.title;
+    const nextSummary =
+      input.summary !== undefined ? input.summary : existing.summary;
+    const nextPayload = input.payload ?? latestVer.payloadSnapshot;
+    const snapshotSha256 = computeSubmissionSnapshotHash({
+      title: nextTitle,
+      summary: nextSummary,
+      payloadSnapshot: nextPayload,
+      fileReferences: latestVer.fileReferences,
+    });
+
+    await tx.insert(submissionVersions).values({
+      submissionId: existing.id,
+      organizationId: input.organizationId,
+      versionNumber: nextVersion,
+      title: nextTitle,
+      summary: nextSummary,
+      payloadSnapshot: nextPayload,
+      snapshotSha256,
+      fileReferences: latestVer.fileReferences,
+      validationSummary: latestVer.validationSummary,
+      createdByUserId: input.actorUserId,
+      isImmutable: existing.status === 'APPROVED' || existing.status === 'FORWARD_FAILED',
+      createdAt: now,
+    });
+
+    const nextStatus =
+      existing.status === 'FORWARD_FAILED' ? 'APPROVED' : existing.status;
+
+    const [saved] = await tx
+      .update(submissions)
+      .set({
+        title: nextTitle,
+        summary: nextSummary,
+        status: nextStatus,
+        currentVersion: nextVersion,
+        updatedAt: now,
+      })
+      .where(eq(submissions.id, existing.id))
+      .returning();
+
+    return saved;
+  });
+
   await recordOrganizationAuditEvent({
     organizationId: input.organizationId,
-    actorUserId: input.reviewerUserId,
-    actorRole: input.reviewerRole,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    action: 'submission.admin_edited',
+    result: 'success',
+    targetType: 'submission',
+    targetId: String(updated.id),
+    details: {
+      newVersion: updated.currentVersion,
+      title: updated.title,
+      editNotes: input.editNotes?.trim() || null,
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  const hydrated = await hydrateSubmissionRecords([updated]);
+  return hydrated[0];
+}
+
+/**
+ * Returns the organization's non-secret central server username identity.
+ * The permanent Organization UID generated by Super Admin serves as both
+ * Team Admin login ID and central server username.
+ */
+export async function getOrganizationServerIdentity(
+  organizationId: number,
+): Promise<{ organizationUid: string | null; serverUsername: string } | null> {
+  const [org] = await db
+    .select({
+      orgUid: organizations.orgUid,
+      code: organizations.code,
+    })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .limit(1);
+
+  if (!org) {
+    return null;
+  }
+
+  return {
+    organizationUid: org.orgUid ?? null,
+    serverUsername: org.orgUid ?? org.code,
+  };
+}
+
+/**
+ * Verifies that the supplied central server username and password match the
+ * organization's Super Admin-generated UID and active Team Admin password.
+ * Never logs or persists the plaintext password.
+ */
+export async function verifyOrganizationServerCredentials(input: {
+  organizationId: number;
+  serverUsername: string;
+  serverPassword: string;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  requestId?: string;
+}): Promise<{ serverUsername: string; organizationUid: string | null }> {
+  const [org] = await db
+    .select({
+      id: organizations.id,
+      orgUid: organizations.orgUid,
+      code: organizations.code,
+      primaryAdminUserId: organizations.primaryAdminUserId,
+    })
+    .from(organizations)
+    .where(eq(organizations.id, input.organizationId))
+    .limit(1);
+
+  if (!org) {
+    throw new SubmissionDomainError(
+      'ORG_NOT_FOUND',
+      'Organization was not found.',
+    );
+  }
+
+  const expectedUsername = (org.orgUid ?? org.code).trim();
+  const providedUsername = input.serverUsername.trim();
+  if (
+    !providedUsername ||
+    providedUsername.toUpperCase() !== expectedUsername.toUpperCase()
+  ) {
+    await recordOrganizationAuditEvent({
+      organizationId: input.organizationId,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'submission.server_credentials_failed',
+      result: 'denied',
+      targetType: 'organization',
+      targetId: String(input.organizationId),
+      details: {
+        reason: 'username_mismatch',
+        expectedServerUsername: expectedUsername,
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+    throw new SubmissionDomainError(
+      'INVALID_SERVER_CREDENTIALS',
+      `Invalid server credentials. Use this organization's UID (${expectedUsername}) as server username and the corresponding Team Admin password.`,
+    );
+  }
+
+  // Primary Team Admin credential hash is the single source of truth;
+  // fall back to active actor credential only if primaryAdminUserId is unset.
+  const credentialUserId = org.primaryAdminUserId ?? input.actorUserId;
+  const [credRow] = await db
+    .select({ passwordHash: userCredentials.passwordHash })
+    .from(userCredentials)
+    .where(eq(userCredentials.userId, credentialUserId))
+    .limit(1);
+
+  const passwordValid = credRow
+    ? await verifyPassword(input.serverPassword, credRow.passwordHash)
+    : false;
+
+  if (!passwordValid) {
+    await recordOrganizationAuditEvent({
+      organizationId: input.organizationId,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'submission.server_credentials_failed',
+      result: 'denied',
+      targetType: 'organization',
+      targetId: String(input.organizationId),
+      details: {
+        reason: 'password_mismatch',
+        serverUsername: expectedUsername,
+      },
+      requestId: input.requestId,
+    }).catch(() => undefined);
+    throw new SubmissionDomainError(
+      'INVALID_SERVER_CREDENTIALS',
+      'Invalid server credentials. Check your Organization UID (server username) and password.',
+    );
+  }
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    action: 'submission.server_credentials_verified',
+    result: 'success',
+    targetType: 'organization',
+    targetId: String(input.organizationId),
+    details: {
+      serverUsername: expectedUsername,
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  return {
+    serverUsername: expectedUsername,
+    organizationUid: org.orgUid ?? null,
+  };
+}
+
+/**
+ * Explicitly queues a Team Admin-accepted (APPROVED) or previously failed submission
+ * for upload to the central server. Only Team Admin / authorized reviewers may call this.
+ */
+export async function queueApprovedSubmissionForUpload(input: {
+  organizationId: number;
+  submissionId: number;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  requestId?: string;
+}): Promise<{ submission: SubmissionRecord; forwardingJobId: number }> {
+  const now = new Date();
+  const env = getServerEnv();
+
+  const txResult = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(submissions)
+      .where(
+        and(
+          eq(submissions.id, input.submissionId),
+          eq(submissions.organizationId, input.organizationId),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new SubmissionDomainError(
+        'SUBMISSION_NOT_FOUND',
+        'Submission was not found in this organization.',
+      );
+    }
+
+    if (existing.status === 'FORWARDED') {
+      throw new SubmissionDomainError(
+        'INVALID_STATE_TRANSITION',
+        'This submission has already been uploaded to the central server.',
+      );
+    }
+
+    if (existing.status === 'FORWARDING') {
+      const [existingJob] = await tx
+        .select({ id: submissionForwardingQueue.id })
+        .from(submissionForwardingQueue)
+        .where(eq(submissionForwardingQueue.submissionId, existing.id))
+        .limit(1);
+      if (existingJob) {
+        return { saved: existing, queueId: existingJob.id };
+      }
+    }
+
+    if (
+      existing.status !== 'APPROVED' &&
+      existing.status !== 'FORWARD_FAILED'
+    ) {
+      throw new SubmissionDomainError(
+        'INVALID_STATE_TRANSITION',
+        `Only accepted submissions (APPROVED or FORWARD_FAILED) can be uploaded to the server. Current status: ${existing.status}.`,
+      );
+    }
+
+    const [versionRow] = await tx
+      .select()
+      .from(submissionVersions)
+      .where(
+        and(
+          eq(submissionVersions.submissionId, existing.id),
+          eq(submissionVersions.versionNumber, existing.currentVersion),
+        ),
+      )
+      .limit(1);
+
+    if (!versionRow) {
+      throw new SubmissionDomainError(
+        'VALIDATION_FAILED',
+        'Submission snapshot version is missing.',
+      );
+    }
+
+    await tx
+      .update(submissionVersions)
+      .set({ isImmutable: true })
+      .where(eq(submissionVersions.id, versionRow.id));
+
+    const [saved] = await tx
+      .update(submissions)
+      .set({
+        status: 'FORWARDING',
+        lockedAfterApproval: true,
+        updatedAt: now,
+      })
+      .where(eq(submissions.id, existing.id))
+      .returning();
+
+    const idempotencyKey = buildStableForwardingKey(
+      input.organizationId,
+      existing.id,
+      existing.currentVersion,
+    );
+
+    const [existingQueue] = await tx
+      .select()
+      .from(submissionForwardingQueue)
+      .where(eq(submissionForwardingQueue.submissionId, existing.id))
+      .limit(1);
+
+    let queueId: number;
+    if (existingQueue) {
+      await tx
+        .update(submissionForwardingQueue)
+        .set({
+          submissionVersionId: versionRow.id,
+          idempotencyKey,
+          status: 'QUEUED',
+          attemptCount: 0,
+          maxAttempts: env.centralForwardingMaxAttempts,
+          lastError: null,
+          lockedAt: null,
+          nextAttemptAt: now,
+          updatedAt: now,
+        })
+        .where(eq(submissionForwardingQueue.id, existingQueue.id));
+      queueId = existingQueue.id;
+    } else {
+      const [insertedQueue] = await tx
+        .insert(submissionForwardingQueue)
+        .values({
+          submissionId: existing.id,
+          submissionVersionId: versionRow.id,
+          organizationId: input.organizationId,
+          idempotencyKey,
+          status: 'QUEUED',
+          attemptCount: 0,
+          maxAttempts: env.centralForwardingMaxAttempts,
+          nextAttemptAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning({ id: submissionForwardingQueue.id });
+      queueId = insertedQueue.id;
+    }
+
+    return { saved, queueId };
+  });
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
     action: 'submission.forwarding_queued',
     result: 'success',
     targetType: 'forwarding_job',
     targetId: String(txResult.queueId),
     details: {
       submissionId: txResult.saved.id,
-      idempotencyKey: txResult.idempotencyKey,
+      versionNumber: txResult.saved.currentVersion,
+      triggeredByTeamAdmin: true,
     },
     requestId: input.requestId,
   }).catch(() => undefined);
@@ -1495,7 +1990,7 @@ export async function listSubmissionsFilteredPaginated(input: {
   submittedByUserId?: number;
   submissionType?: SubmissionType;
   statusFilter?: SubmissionStatus;
-  viewMode?: 'pending' | 'history' | 'all';
+  viewMode?: 'pending' | 'ready' | 'history' | 'all';
   search?: string;
   fromDate?: Date;
   toDate?: Date;
@@ -1519,6 +2014,10 @@ export async function listSubmissionsFilteredPaginated(input: {
   } else if (input.viewMode === 'pending') {
     conditions.push(
       inArray(submissions.status, ['SUBMITTED', 'UNDER_REVIEW']),
+    );
+  } else if (input.viewMode === 'ready') {
+    conditions.push(
+      inArray(submissions.status, ['APPROVED', 'FORWARD_FAILED']),
     );
   } else if (input.viewMode === 'history') {
     conditions.push(
@@ -1581,6 +2080,7 @@ export async function listSubmissionsFilteredPaginated(input: {
   const summary: SubmissionQueueSummary = {
     pendingCount: countMap.get('SUBMITTED') ?? 0,
     underReviewCount: countMap.get('UNDER_REVIEW') ?? 0,
+    readyToUploadCount: countMap.get('APPROVED') ?? 0,
     approvedForwardingCount:
       (countMap.get('APPROVED') ?? 0) + (countMap.get('FORWARDING') ?? 0),
     forwardedCount: countMap.get('FORWARDED') ?? 0,
@@ -1922,6 +2422,7 @@ export async function claimDueForwardingJobs(input: {
         envelope: {
           idempotencyKey: job.idempotencyKey,
           organizationId: String(org.id),
+          organizationUid: org.orgUid ?? null,
           organizationCode: org.code,
           organizationName: org.name,
           submissionId: String(sub.id),
@@ -2286,7 +2787,14 @@ export async function listWorkflowNotificationsForUser(input: {
     items: rows.map((r) => ({
       id: String(r.id),
       organizationId: String(r.organizationId),
-      submissionId: String(r.submissionId),
+      submissionId:
+        r.submissionId !== null && r.submissionId !== undefined
+          ? String(r.submissionId)
+          : null,
+      category: r.category ?? 'submission',
+      referenceType: r.referenceType ?? null,
+      referenceId: r.referenceId ?? null,
+      targetView: r.targetView ?? null,
       eventType: (r.eventType as NotificationEventType) ?? 'submission.received',
       title: r.title,
       message: r.message,
@@ -2326,7 +2834,14 @@ export async function markWorkflowNotificationRead(input: {
   return {
     id: String(updated.id),
     organizationId: String(updated.organizationId),
-    submissionId: String(updated.submissionId),
+    submissionId:
+      updated.submissionId !== null && updated.submissionId !== undefined
+        ? String(updated.submissionId)
+        : null,
+    category: updated.category ?? 'submission',
+    referenceType: updated.referenceType ?? null,
+    referenceId: updated.referenceId ?? null,
+    targetView: updated.targetView ?? null,
     eventType: (updated.eventType as NotificationEventType) ?? 'submission.received',
     title: updated.title,
     message: updated.message,

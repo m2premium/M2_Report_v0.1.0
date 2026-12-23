@@ -1,20 +1,25 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  adminEditSubmissionTransaction,
   approveSubmissionTransaction,
   createOrSaveSubmission,
+  getOrganizationServerIdentity,
   getSubmissionDetailBundle,
   listSubmissionsFilteredPaginated,
   listWorkflowNotificationsForUser,
   markWorkflowNotificationRead,
   prepareRetryForFailedForwarding,
+  queueApprovedSubmissionForUpload,
   rejectSubmissionTransaction,
   resubmitRejectedSubmission,
   startSubmissionReview,
   submitDraftSubmission,
   updateDraftSubmission,
+  verifyOrganizationServerCredentials,
   withdrawSubmission,
 } from '../../../db/submissionRepository.ts';
+import { getActiveSubscriptionForEnforcement } from '../../../db/subscriptionRepository.ts';
 import { evaluateMemberModulePermission } from '../../../db/userManagementRepository.ts';
 import { APP_CONFIG } from '../../../shared/config/appConfig.ts';
 import type { SubmissionStatus } from '../../../shared/types/tenant.ts';
@@ -24,6 +29,7 @@ import {
   sendSuccess,
 } from '../../errors/AppError.ts';
 import {
+  requireActiveSubscriptionForTeamAdmin,
   requireAuth,
   requirePermission,
   resolveTenantContext,
@@ -109,7 +115,33 @@ const StartReviewSchema = z.object({
 
 const ApproveSubmissionSchema = z.object({
   notes: z.string().trim().max(1000).optional(),
+  uploadNow: z.boolean().optional(),
   dispatchSynchronously: z.boolean().optional(),
+});
+
+const AdminEditSubmissionSchema = z.object({
+  title: z.string().trim().min(3).max(160).optional(),
+  summary: z.string().trim().max(1000).optional().nullable(),
+  payload: z.record(z.string(), z.unknown()).optional(),
+  editNotes: z.string().trim().max(500).optional(),
+});
+
+const ServerCredentialsSchema = z.object({
+  serverUsername: z.string().trim().min(1, 'Server username (Organization UID) is required.').max(120),
+  serverPassword: z.string().min(1, 'Server password is required.').max(200),
+});
+
+const UploadToServerSchema = z.object({
+  dispatchSynchronously: z.boolean().optional(),
+  serverUsername: z.string().trim().max(120).optional(),
+  serverPassword: z.string().max(200).optional(),
+});
+
+const UploadBatchSchema = z.object({
+  submissionIds: z.array(z.coerce.number().int().positive()).min(1).max(25),
+  dispatchSynchronously: z.boolean().optional(),
+  serverUsername: z.string().trim().max(120).optional(),
+  serverPassword: z.string().max(200).optional(),
 });
 
 const RejectSubmissionSchema = z.object({
@@ -141,7 +173,7 @@ const ListSubmissionsQuerySchema = z.object({
   status: SubmissionStatusEnum.optional(),
   submissionType: SubmissionTypeEnum.optional(),
   submittedByUserId: z.coerce.number().int().positive().optional(),
-  view: z.enum(['pending', 'history', 'all']).optional(),
+  view: z.enum(['pending', 'ready', 'history', 'all']).optional(),
   q: z.string().trim().max(120).optional(),
   from: z.string().trim().optional(),
   to: z.string().trim().optional(),
@@ -172,6 +204,46 @@ function parseOptionalDateFilter(raw: string | undefined, label: string): Date |
     throw new ValidationError(`Invalid ${label} date filter.`);
   }
   return parsed;
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str =
+    value === null || value === undefined
+      ? ''
+      : typeof value === 'object'
+        ? JSON.stringify(value)
+        : String(value);
+  const formulaSafe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${formulaSafe.replaceAll('"', '""')}"`;
+}
+
+function buildSubmissionCsv(input: {
+  submissionId: string;
+  title: string;
+  submissionType: string;
+  status: string;
+  version: number;
+  submittedBy: string;
+  summary: string | null;
+  payload: Record<string, unknown>;
+}): string {
+  const lines: string[] = [];
+  lines.push(
+    ['Field', 'Value'].map((h) => escapeCsvCell(h)).join(','),
+  );
+  lines.push(['Submission ID', input.submissionId].map(escapeCsvCell).join(','));
+  lines.push(['Title', input.title].map(escapeCsvCell).join(','));
+  lines.push(['Module Type', input.submissionType].map(escapeCsvCell).join(','));
+  lines.push(['Status', input.status].map(escapeCsvCell).join(','));
+  lines.push(['Version', input.version].map(escapeCsvCell).join(','));
+  lines.push(['Submitter', input.submittedBy].map(escapeCsvCell).join(','));
+  lines.push(['Summary', input.summary ?? ''].map(escapeCsvCell).join(','));
+
+  for (const [k, v] of Object.entries(input.payload)) {
+    lines.push([`payload.${k}`, v].map(escapeCsvCell).join(','));
+  }
+
+  return lines.join('\r\n');
 }
 
 export function createSubmissionWorkflowRouter(): Router {
@@ -256,24 +328,48 @@ export function createSubmissionWorkflowRouter(): Router {
         }
 
         const tenant = req.tenantContext!;
-        const result = await listSubmissionsFilteredPaginated({
-          organizationId: Number(tenant.organizationId),
-          submittedByUserId: parsedQuery.data.submittedByUserId,
-          submissionType: parsedQuery.data.submissionType,
-          statusFilter: parsedQuery.data.status as SubmissionStatus | undefined,
-          viewMode: parsedQuery.data.view ?? 'pending',
-          search: parsedQuery.data.q,
-          fromDate: parseOptionalDateFilter(parsedQuery.data.from, 'from'),
-          toDate: parseOptionalDateFilter(parsedQuery.data.to, 'to'),
-          page: parsedQuery.data.page,
-          limit: parsedQuery.data.limit,
-        });
+        const [result, serverIdentity, subCheck] = await Promise.all([
+          listSubmissionsFilteredPaginated({
+            organizationId: Number(tenant.organizationId),
+            submittedByUserId: parsedQuery.data.submittedByUserId,
+            submissionType: parsedQuery.data.submissionType,
+            statusFilter: parsedQuery.data.status as SubmissionStatus | undefined,
+            viewMode: parsedQuery.data.view ?? 'pending',
+            search: parsedQuery.data.q,
+            fromDate: parseOptionalDateFilter(parsedQuery.data.from, 'from'),
+            toDate: parseOptionalDateFilter(parsedQuery.data.to, 'to'),
+            page: parsedQuery.data.page,
+            limit: parsedQuery.data.limit,
+          }),
+          getOrganizationServerIdentity(Number(tenant.organizationId)),
+          getActiveSubscriptionForEnforcement(Number(tenant.organizationId)),
+        ]);
+
+        const readOnlyExpired =
+          tenant.effectiveRole === 'org_admin' && !subCheck.active;
 
         return sendSuccess(req, res, {
           organizationId: tenant.organizationId,
           organizationName: tenant.organizationName,
+          organizationUid: serverIdentity?.organizationUid ?? null,
+          serverUsername: serverIdentity?.serverUsername ?? null,
           centralServerConfigured:
             getActiveCentralServerTransport().isConfigured(),
+          readOnlyExpired,
+          subscriptionSummary: {
+            isActive: subCheck.active,
+            status: subCheck.status,
+            displayStatus:
+              subCheck.subscription?.displayStatus ?? subCheck.status,
+            effectiveAccessStatus: subCheck.effectiveAccessStatus,
+            planName: subCheck.subscription?.planName ?? null,
+            expiresAt: subCheck.subscription?.expiresAt ?? null,
+            paidExpiresAt: subCheck.subscription?.paidExpiresAt ?? null,
+            gracePeriodDays: subCheck.subscription?.gracePeriodDays ?? 25,
+            graceExpiresAt: subCheck.subscription?.graceExpiresAt ?? null,
+            inGracePeriod: subCheck.inGracePeriod,
+            graceDaysRemaining: subCheck.graceDaysRemaining,
+          },
           ...result,
         });
       } catch (err) {
@@ -604,6 +700,7 @@ export function createSubmissionWorkflowRouter(): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:submissions:review'),
+    requireActiveSubscriptionForTeamAdmin('submission_review'),
     async (req, res, next) => {
       try {
         const submissionId = parseSubmissionIdParam(req.params.submissionId);
@@ -641,6 +738,7 @@ export function createSubmissionWorkflowRouter(): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:submissions:review'),
+    requireActiveSubscriptionForTeamAdmin('submission_approve'),
     async (req, res, next) => {
       try {
         const submissionId = parseSubmissionIdParam(req.params.submissionId);
@@ -651,6 +749,9 @@ export function createSubmissionWorkflowRouter(): Router {
 
         const tenant = req.tenantContext!;
         const principal = req.principal!;
+        const dispatchNow = Boolean(
+          parsed.data.uploadNow || parsed.data.dispatchSynchronously,
+        );
 
         let approvedResult;
         try {
@@ -660,13 +761,14 @@ export function createSubmissionWorkflowRouter(): Router {
             reviewerUserId: Number(principal.userId),
             reviewerRole: tenant.effectiveRole,
             notes: parsed.data.notes,
+            dispatchNow,
             requestId: req.requestId,
           });
         } catch (domainErr) {
           mapSubmissionDomainError(domainErr);
         }
 
-        if (parsed.data.dispatchSynchronously) {
+        if (parsed.data.dispatchSynchronously && approvedResult.forwardingJobId !== null) {
           await processPendingForwardingJobs({
             specificJobId: approvedResult.forwardingJobId,
             requestId: req.requestId,
@@ -686,14 +788,413 @@ export function createSubmissionWorkflowRouter(): Router {
           });
         }
 
-        triggerBackgroundForwarding(
-          approvedResult.forwardingJobId,
-          req.requestId,
-        );
+        if (dispatchNow && approvedResult.forwardingJobId !== null) {
+          triggerBackgroundForwarding(
+            approvedResult.forwardingJobId,
+            req.requestId,
+          );
+        }
 
         return sendSuccess(req, res, {
           submission: approvedResult.submission,
-          forwardingJobId: String(approvedResult.forwardingJobId),
+          forwardingJobId:
+            approvedResult.forwardingJobId !== null
+              ? String(approvedResult.forwardingJobId)
+              : null,
+          heldAtTeamAdmin: !dispatchNow,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Team Admin: edit a submitted/under-review/approved/failed report before uploading to server
+  router.patch(
+    '/org/submissions/:submissionId/admin-edit',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    requireActiveSubscriptionForTeamAdmin('submission_admin_edit'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const parsed = AdminEditSubmissionSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid report edit details.',
+            parsed.error.issues.map((i) => ({
+              field: i.path.join('.'),
+              message: i.message,
+            })),
+          );
+        }
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+
+        let updated;
+        try {
+          updated = await adminEditSubmissionTransaction({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            title: parsed.data.title,
+            summary: parsed.data.summary,
+            payload: parsed.data.payload,
+            editNotes: parsed.data.editNotes,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, { submission: updated });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Team Admin: download a user submission/report package (JSON or CSV)
+  router.get(
+    '/org/submissions/:submissionId/download',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:submissions:review'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const formatRaw = String(req.query.format ?? 'json').toLowerCase();
+        const format = formatRaw === 'csv' ? 'csv' : 'json';
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+
+        let detail;
+        try {
+          detail = await getSubmissionDetailBundle({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            canReviewAllOrg: true,
+            centralServerConfigured:
+              getActiveCentralServerTransport().isConfigured(),
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        const latestVer = detail.versions[0];
+        const safeBase = `m2_submission_${detail.submission.id}_v${detail.submission.currentVersion}`;
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+
+        if (format === 'csv') {
+          const csvBody = buildSubmissionCsv({
+            submissionId: detail.submission.id,
+            title: detail.submission.title,
+            submissionType: detail.submission.submissionType,
+            status: detail.submission.status,
+            version: detail.submission.currentVersion,
+            submittedBy:
+              detail.submission.submittedByName ||
+              detail.submission.submittedByEmail ||
+              detail.submission.submittedByUserId,
+            summary: detail.submission.summary,
+            payload: latestVer?.payloadSnapshot ?? {},
+          });
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${safeBase}.csv"`,
+          );
+          return res.status(200).send(csvBody);
+        }
+
+        const jsonBody = JSON.stringify(
+          {
+            exportedAt: new Date().toISOString(),
+            organizationId: tenant.organizationId,
+            submission: detail.submission,
+            payload: latestVer?.payloadSnapshot ?? {},
+            fileReferences: latestVer?.fileReferences ?? [],
+            decisions: detail.decisions,
+            acknowledgement: detail.acknowledgement,
+          },
+          null,
+          2,
+        );
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${safeBase}.json"`,
+        );
+        return res.status(200).send(jsonBody);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Team Admin: verify Organization UID + password as central server credentials
+  router.post(
+    '/org/submissions/verify-server-credentials',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    async (req, res, next) => {
+      try {
+        const parsed = ServerCredentialsSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Enter both Server Username (Organization UID) and Server Password.',
+            parsed.error.issues.map((i) => ({
+              field: i.path.join('.'),
+              message: i.message,
+            })),
+          );
+        }
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        let verified;
+        try {
+          verified = await verifyOrganizationServerCredentials({
+            organizationId: Number(tenant.organizationId),
+            serverUsername: parsed.data.serverUsername,
+            serverPassword: parsed.data.serverPassword,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, {
+          verified: true,
+          serverUsername: verified.serverUsername,
+          organizationUid: verified.organizationUid,
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Team Admin: explicitly upload a single accepted submission to the central server
+  router.post(
+    '/org/submissions/:submissionId/upload-to-server',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    requireActiveSubscriptionForTeamAdmin('submission_upload'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const parsed = UploadToServerSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid upload request options.');
+        }
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        const hasUsername =
+          typeof parsed.data.serverUsername === 'string' &&
+          parsed.data.serverUsername.length > 0;
+        const hasPassword =
+          typeof parsed.data.serverPassword === 'string' &&
+          parsed.data.serverPassword.length > 0;
+
+        let ephemeralOrgAuth:
+          | { username: string; password: string }
+          | undefined;
+        if (hasUsername || hasPassword) {
+          if (!hasUsername || !hasPassword) {
+            throw new ValidationError(
+              'Both Server Username (Organization UID) and Server Password are required.',
+            );
+          }
+          try {
+            const verified = await verifyOrganizationServerCredentials({
+              organizationId: Number(tenant.organizationId),
+              serverUsername: parsed.data.serverUsername!,
+              serverPassword: parsed.data.serverPassword!,
+              actorUserId: Number(principal.userId),
+              actorRole: tenant.effectiveRole,
+              requestId: req.requestId,
+            });
+            ephemeralOrgAuth = {
+              username: verified.serverUsername,
+              password: parsed.data.serverPassword!,
+            };
+          } catch (domainErr) {
+            mapSubmissionDomainError(domainErr);
+          }
+        }
+
+        let queued;
+        try {
+          queued = await queueApprovedSubmissionForUpload({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        if (parsed.data.dispatchSynchronously) {
+          await processPendingForwardingJobs({
+            specificJobId: queued.forwardingJobId,
+            requestId: req.requestId,
+            ephemeralOrgAuth,
+          });
+          const refreshed = await getSubmissionDetailBundle({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            canReviewAllOrg: true,
+            centralServerConfigured:
+              getActiveCentralServerTransport().isConfigured(),
+          });
+          return sendSuccess(req, res, {
+            submission: refreshed.submission,
+            forwardingJobId: String(queued.forwardingJobId),
+            acknowledgement: refreshed.acknowledgement,
+          });
+        }
+
+        triggerBackgroundForwarding(queued.forwardingJobId, req.requestId);
+
+        return sendSuccess(req, res, {
+          submission: queued.submission,
+          forwardingJobId: String(queued.forwardingJobId),
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Team Admin: batch upload selected accepted submissions to the central server
+  router.post(
+    '/org/submissions/upload-batch',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    requireActiveSubscriptionForTeamAdmin('submission_batch_upload'),
+    async (req, res, next) => {
+      try {
+        const parsed = UploadBatchSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Select at least one accepted submission to upload.',
+            parsed.error.issues.map((i) => ({
+              field: i.path.join('.'),
+              message: i.message,
+            })),
+          );
+        }
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        const hasUsername =
+          typeof parsed.data.serverUsername === 'string' &&
+          parsed.data.serverUsername.length > 0;
+        const hasPassword =
+          typeof parsed.data.serverPassword === 'string' &&
+          parsed.data.serverPassword.length > 0;
+
+        let ephemeralOrgAuth:
+          | { username: string; password: string }
+          | undefined;
+        if (hasUsername || hasPassword) {
+          if (!hasUsername || !hasPassword) {
+            throw new ValidationError(
+              'Both Server Username (Organization UID) and Server Password are required.',
+            );
+          }
+          try {
+            const verified = await verifyOrganizationServerCredentials({
+              organizationId: Number(tenant.organizationId),
+              serverUsername: parsed.data.serverUsername!,
+              serverPassword: parsed.data.serverPassword!,
+              actorUserId: Number(principal.userId),
+              actorRole: tenant.effectiveRole,
+              requestId: req.requestId,
+            });
+            ephemeralOrgAuth = {
+              username: verified.serverUsername,
+              password: parsed.data.serverPassword!,
+            };
+          } catch (domainErr) {
+            mapSubmissionDomainError(domainErr);
+          }
+        }
+
+        const uniqueIds = Array.from(new Set(parsed.data.submissionIds));
+
+        const results: Array<{
+          submissionId: string;
+          status: string;
+          forwardingJobId?: string;
+          error?: string;
+        }> = [];
+
+        for (const subId of uniqueIds) {
+          try {
+            const queued = await queueApprovedSubmissionForUpload({
+              organizationId: Number(tenant.organizationId),
+              submissionId: subId,
+              actorUserId: Number(principal.userId),
+              actorRole: tenant.effectiveRole,
+              requestId: req.requestId,
+            });
+            if (parsed.data.dispatchSynchronously) {
+              await processPendingForwardingJobs({
+                specificJobId: queued.forwardingJobId,
+                requestId: req.requestId,
+                ephemeralOrgAuth,
+              });
+              const refreshed = await getSubmissionDetailBundle({
+                organizationId: Number(tenant.organizationId),
+                submissionId: subId,
+                actorUserId: Number(principal.userId),
+                canReviewAllOrg: true,
+                centralServerConfigured:
+                  getActiveCentralServerTransport().isConfigured(),
+              });
+              results.push({
+                submissionId: String(subId),
+                status: refreshed.submission.status,
+                forwardingJobId: String(queued.forwardingJobId),
+              });
+            } else {
+              triggerBackgroundForwarding(queued.forwardingJobId, req.requestId);
+              results.push({
+                submissionId: String(subId),
+                status: 'FORWARDING',
+                forwardingJobId: String(queued.forwardingJobId),
+              });
+            }
+          } catch (err) {
+            results.push({
+              submissionId: String(subId),
+              status: 'SKIPPED',
+              error: err instanceof Error ? err.message : 'Unable to upload submission.',
+            });
+          }
+        }
+
+        const queuedCount = results.filter((r) => r.status !== 'SKIPPED').length;
+        return sendSuccess(req, res, {
+          requestedCount: uniqueIds.length,
+          queuedCount,
+          results,
         });
       } catch (err) {
         next(err);
@@ -706,6 +1207,7 @@ export function createSubmissionWorkflowRouter(): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:submissions:review'),
+    requireActiveSubscriptionForTeamAdmin('submission_reject'),
     async (req, res, next) => {
       try {
         const submissionId = parseSubmissionIdParam(req.params.submissionId);
@@ -750,6 +1252,7 @@ export function createSubmissionWorkflowRouter(): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:submissions:review'),
+    requireActiveSubscriptionForTeamAdmin('submission_forward_retry'),
     async (req, res, next) => {
       try {
         const submissionId = parseSubmissionIdParam(req.params.submissionId);

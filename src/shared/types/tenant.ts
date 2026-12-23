@@ -139,10 +139,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:collect:access',
     'module:analysis:access',
     'module:reporting:access',
-    'module:sync_jobs:access',
     'module:attendance_gps:access',
-    'module:skin:access',
-    'module:security:access',
   ],
   org_user: [
     'org:read',
@@ -156,10 +153,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<PlatformRole, readonly Permission
     'module:collect:access',
     'module:analysis:access',
     'module:reporting:access',
-    'module:sync_jobs:access',
     'module:attendance_gps:access',
-    'module:skin:access',
-    'module:security:access',
   ],
 };
 
@@ -174,6 +168,8 @@ export interface AuthenticatedPrincipal {
   accountStatus: AccountStatus;
   mustChangePassword?: boolean;
   optionalPasswordChange?: boolean;
+  termsAcceptanceRequired?: boolean;
+  activeTermsVersionCode?: string | null;
   sessionId?: string;
 }
 
@@ -270,6 +266,9 @@ export interface SubscriptionPlanRecord {
   currency: string;
   durationType: PlanDurationType;
   durationDays: number;
+  tierCode?: 'm2_starter' | 'm2_professional' | 'm2_vip' | null;
+  durationMonths?: 1 | 2 | 3 | 6 | 9 | 12 | null;
+  durationLabel?: string;
   maxUsers: number;
   features: SubscriptionPlanFeatures;
   isActive: boolean;
@@ -277,6 +276,40 @@ export interface SubscriptionPlanRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface OfficialTierDurationSlot {
+  readonly tierCode: 'm2_starter' | 'm2_professional' | 'm2_vip';
+  readonly durationMonths: 1 | 2 | 3 | 6 | 9 | 12;
+  readonly durationLabel: string;
+  readonly planCode: string;
+  readonly defaultMaxUsers: number;
+  readonly configured: boolean;
+  readonly plan: SubscriptionPlanRecord | null;
+}
+
+export interface OfficialTierCatalogEntry {
+  readonly tierCode: 'm2_starter' | 'm2_professional' | 'm2_vip';
+  readonly name: string;
+  readonly tagline: string;
+  readonly allowedDurations: readonly [
+    1 | 2 | 3 | 6 | 9 | 12,
+    1 | 2 | 3 | 6 | 9 | 12,
+  ];
+  readonly durations: readonly OfficialTierDurationSlot[];
+}
+
+export type EffectiveSubscriptionAccessStatus =
+  | 'ACTIVE'
+  | 'GRACE_PERIOD'
+  | 'EXPIRED'
+  | 'PENDING_RENEWAL'
+  | 'SUSPENDED'
+  | 'PENDING_PAYMENT'
+  | 'PAYMENT_VERIFIED'
+  | 'PENDING_APPROVAL'
+  | 'CANCELLED'
+  | 'PAYMENT_FAILED'
+  | 'NONE';
 
 export interface OrganizationSubscriptionRecord {
   id: string;
@@ -289,10 +322,33 @@ export interface OrganizationSubscriptionRecord {
   priceCents: number;
   currency: string;
   maxUsers: number;
+  approvedMaxUsers?: number | null;
   features: SubscriptionPlanFeatures;
   status: Module003SubscriptionStatus;
+  displayStatus?:
+    | 'ACTIVE'
+    | 'EXPIRING_SOON'
+    | 'GRACE_PERIOD'
+    | 'EXPIRED'
+    | 'SUSPENDED'
+    | 'PENDING_RENEWAL'
+    | 'PENDING_PAYMENT'
+    | 'PAYMENT_VERIFIED'
+    | 'PENDING_APPROVAL'
+    | 'CANCELLED'
+    | 'PAYMENT_FAILED';
+  effectiveAccessStatus?: EffectiveSubscriptionAccessStatus;
+  tierCode?: 'm2_starter' | 'm2_professional' | 'm2_vip' | null;
+  durationMonths?: 1 | 2 | 3 | 6 | 9 | 12 | null;
+  durationLabel?: string | null;
   startsAt: string | null;
   expiresAt: string | null;
+  paidStartsAt?: string | null;
+  paidExpiresAt?: string | null;
+  gracePeriodDays?: number;
+  graceExpiresAt?: string | null;
+  inGracePeriod?: boolean;
+  graceDaysRemaining?: number;
   paymentVerifiedAt: string | null;
   autoApproveAt: string | null;
   approvedAt: string | null;
@@ -304,6 +360,71 @@ export interface OrganizationSubscriptionRecord {
   renewalOfSubscriptionId: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TermsSectionRecord {
+  readonly id: string;
+  readonly order: number;
+  readonly heading: string;
+  readonly body: string;
+}
+
+export interface TermsVersionRecord {
+  readonly id: string;
+  readonly versionCode: string;
+  readonly title: string;
+  readonly summary: string | null;
+  readonly isMandatory: boolean;
+  readonly status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+  readonly sections: readonly TermsSectionRecord[];
+  readonly documentHash: string;
+  readonly privacyPolicyVersion: string;
+  readonly locationPolicyVersion: string;
+  readonly publishedAt: string | null;
+  readonly publishedByUserId: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface TermsAcceptanceRecord {
+  readonly id: string;
+  readonly userId: string;
+  readonly organizationId: string | null;
+  readonly termsVersionId: string;
+  readonly versionCode: string;
+  readonly documentHash: string;
+  readonly status: string;
+  readonly privacyConsentVersion: string;
+  readonly locationPolicyAcknowledgedVersion: string;
+  readonly deviceGpsPermissionGranted: boolean;
+  readonly acceptedAt: string;
+}
+
+export interface OrganizationTermsMonitoringRow {
+  readonly organizationId: string;
+  readonly organizationName: string;
+  readonly organizationCode: string;
+  readonly orgUid: string | null;
+  readonly teamAdminUserId: string | null;
+  readonly teamAdminDisplayName: string | null;
+  readonly teamAdminEmail: string | null;
+  readonly acceptanceStatus: 'ACCEPTED' | 'PENDING';
+  readonly acceptedVersionCode: string | null;
+  readonly acceptedAt: string | null;
+}
+
+export interface TermsAdminMonitoringOverview {
+  readonly activeVersion: TermsVersionRecord | null;
+  readonly organizations: readonly OrganizationTermsMonitoringRow[];
+  readonly acceptedCount: number;
+  readonly pendingCount: number;
+  readonly versions: readonly TermsVersionRecord[];
+  readonly recentAcceptances: readonly (TermsAcceptanceRecord & {
+    readonly userDisplayName: string | null;
+    readonly userEmail: string | null;
+    readonly organizationName: string | null;
+    readonly organizationCode: string | null;
+  })[];
 }
 
 export interface PaymentTransactionRecord {
@@ -410,6 +531,8 @@ export interface OrganizationBillingOverview {
   plans: readonly SubscriptionPlanRecord[];
   payments: readonly PaymentTransactionRecord[];
   auditHistory: readonly SubscriptionAuditEventRecord[];
+  supportedCurrencies?: readonly ('NGN' | 'USD')[];
+  usdToNgnRate?: number;
 }
 
 export interface AdminBillingOverview {
@@ -437,6 +560,13 @@ export interface OrganizationSubscription {
   updatedAt: string;
 }
 
+export type AdminCredentialStatus =
+  | 'default'
+  | 'custom'
+  | 'expired'
+  | 'pending_activation'
+  | 'missing';
+
 export interface OrganizationAdminSummary {
   userId: string;
   loginId?: string | null;
@@ -445,6 +575,23 @@ export interface OrganizationAdminSummary {
   displayName: string | null;
   role: OrganizationMemberRole;
   status: 'active' | 'invited' | 'revoked';
+  accountStatus?: AccountStatus;
+  mustChangePassword?: boolean;
+  usesDefaultPassword?: boolean;
+  defaultPassword?: string | null;
+  credentialStatus?: AdminCredentialStatus;
+  isProtectedSuperAdmin?: boolean;
+}
+
+export interface ResetOrganizationAdminCredentialsResult {
+  organizationId: string;
+  organizationName: string;
+  orgUid: string | null;
+  organizationEmail: string | null;
+  primaryAdmin: OrganizationAdminSummary;
+  mode: 'default' | 'custom';
+  defaultPassword: string | null;
+  revokedSessions: number;
 }
 
 export interface Organization {
@@ -688,7 +835,11 @@ export interface OrganizationSeatPolicy {
 export interface OrgUsersDashboardSummary {
   totalUsers: number;
   activeUsers: number;
+  suspendedUsers?: number;
+  deactivatedUsers?: number;
   pendingInvites: number;
+  pendingRegistrations?: number;
+  activeRegistrationLinks?: number;
   availableSeats: number;
   seatPolicy: OrganizationSeatPolicy;
   subscriptionFeatures?: SubscriptionPlanFeatures | null;
@@ -772,7 +923,15 @@ export type NotificationEventType =
   | 'submission.approved'
   | 'submission.rejected'
   | 'forwarding.succeeded'
-  | 'forwarding.failed';
+  | 'forwarding.failed'
+  | 'user.registration_requested'
+  | 'user.registration_approved'
+  | 'user.registration_approval_failed'
+  | 'user.registration_email_failed'
+  | 'attendance.exception'
+  | 'attendance.override'
+  | 'org.updated'
+  | 'chat.message_received';
 
 export interface SubmissionFileRef {
   readonly fileId: string;
@@ -908,7 +1067,11 @@ export interface SubmissionDetailBundle {
 export interface WorkflowNotificationRecord {
   readonly id: string;
   readonly organizationId: string;
-  readonly submissionId: string;
+  readonly submissionId: string | null;
+  readonly category?: string;
+  readonly referenceType?: string | null;
+  readonly referenceId?: string | null;
+  readonly targetView?: string | null;
   readonly eventType: NotificationEventType;
   readonly title: string;
   readonly message: string;
@@ -920,6 +1083,7 @@ export interface WorkflowNotificationRecord {
 export interface SubmissionQueueSummary {
   readonly pendingCount: number;
   readonly underReviewCount: number;
+  readonly readyToUploadCount?: number;
   readonly approvedForwardingCount: number;
   readonly forwardedCount: number;
   readonly failedForwardCount: number;
@@ -1430,3 +1594,109 @@ export interface PersonnelDirectoryEntry {
   readonly hasBankDetails: boolean;
   readonly completionPercentage: number;
 }
+
+export type UserRegistrationRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export type StaffRegistrationLinkStatus =
+  | 'ACTIVE'
+  | 'REVOKED'
+  | 'EXPIRED'
+  | 'LIMIT_REACHED';
+
+export interface StaffRegistrationLinkRecord {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly linkCode: string;
+  readonly description: string | null;
+  readonly status: StaffRegistrationLinkStatus;
+  readonly effectiveStatus: StaffRegistrationLinkStatus;
+  readonly maxRegistrations: number | null;
+  readonly registrationsCount: number;
+  readonly remainingRegistrations: number | null;
+  readonly expiresAt: string | null;
+  readonly revokedAt: string | null;
+  readonly createdByUserId: string | null;
+  readonly createdByName: string | null;
+  readonly registrationUrl: string;
+  readonly isUsable: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface StaffRegistrationLinkDetailBundle {
+  readonly link: StaffRegistrationLinkRecord;
+  readonly requests: readonly UserRegistrationRequestRecord[];
+}
+
+export interface PublicRegistrationOrganizationInfo {
+  readonly organizationName: string;
+  readonly organizationUid: string | null;
+  readonly registrationCode: string;
+  readonly status: OrganizationStatus;
+  readonly linkCode?: string | null;
+  readonly linkDescription?: string | null;
+  readonly expiresAt?: string | null;
+  readonly maxRegistrations?: number | null;
+  readonly registrationsCount?: number | null;
+  readonly remainingRegistrations?: number | null;
+}
+
+export interface PublicUserRegistrationConfirmation {
+  readonly requestReference: string;
+  readonly fullName: string;
+  readonly email: string;
+  readonly phoneNumber: string;
+  readonly organizationName: string;
+  readonly organizationUid: string | null;
+  readonly linkCode?: string | null;
+  readonly status: 'PENDING';
+  readonly submittedAt: string;
+}
+
+export interface UserRegistrationRequestRecord {
+  readonly id: string;
+  readonly requestReference: string;
+  readonly organizationId: string;
+  readonly organizationName: string;
+  readonly organizationUid: string | null;
+  readonly registrationLinkId?: string | null;
+  readonly registrationLinkCode?: string | null;
+  readonly fullName: string;
+  readonly email: string;
+  readonly phoneNumber: string;
+  readonly status: UserRegistrationRequestStatus;
+  readonly rejectionReason: string | null;
+  readonly assignedUid: string | null;
+  readonly createdUserId: string | null;
+  readonly reviewedByUserId: string | null;
+  readonly reviewedByName: string | null;
+  readonly reviewedAt: string | null;
+  readonly submittedAt: string;
+  readonly updatedAt: string;
+  readonly emailNotification: {
+    readonly id: string;
+    readonly status: RegistrationNotificationStatus;
+    readonly errorMessage: string | null;
+    readonly attemptCount: number;
+    readonly requiresConfiguration: boolean;
+    readonly sentAt: string | null;
+  } | null;
+}
+
+export interface UserRegistrationSummaryCounts {
+  readonly pending: number;
+  readonly approved: number;
+  readonly rejected: number;
+  readonly total: number;
+}
+
+export interface ApproveUserRegistrationResult {
+  readonly request: UserRegistrationRequestRecord;
+  readonly member: OrganizationMemberRecord;
+  readonly credentials: {
+    readonly assignedUid: string;
+    readonly initialPassword: string;
+  };
+  readonly notification: RegistrationNotificationRecord;
+}
+

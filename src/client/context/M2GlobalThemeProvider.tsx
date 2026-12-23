@@ -9,8 +9,15 @@ import {
   type ReactNode,
 } from 'react';
 import { M2ThemeRegistry } from '../../shared/skin/M2ThemeRegistry.ts';
+import {
+  ROLE_HEADER_CSS_VAR_NAMES,
+  buildRoleHeaderCssVars,
+  resolvePermanentRoleHeader,
+} from '../../shared/skin/M2ThemeTokens.ts';
+import type { PlatformRole } from '../../shared/types/tenant.ts';
 import type {
   M2GlobalThemeState,
+  M2RoleHeaderTokenSpec,
   M2SkinOverviewPayload,
   M2ThemeHistoryRecord,
   M2ThemeId,
@@ -30,6 +37,7 @@ interface M2GlobalThemeContextValue {
   readonly activeState: M2GlobalThemeState;
   readonly activeTheme: M2ThemeTokens;
   readonly displayedTheme: M2ThemeTokens;
+  readonly roleHeader: M2RoleHeaderTokenSpec | null;
   readonly previewThemeId: M2ThemeId | null;
   readonly isPreviewing: boolean;
   readonly presets: readonly M2ThemeTokens[];
@@ -118,6 +126,33 @@ export function applyThemeTokensToDocument(theme: M2ThemeTokens): void {
   }
 }
 
+export function applyRoleHeaderTokensToDocument(
+  role: PlatformRole | null,
+): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (!role) {
+    root.removeAttribute('data-m2-role-header');
+    if (document.body) {
+      document.body.removeAttribute('data-m2-role-header');
+    }
+    for (const varName of ROLE_HEADER_CSS_VAR_NAMES) {
+      root.style.removeProperty(varName);
+    }
+    return;
+  }
+
+  const spec = resolvePermanentRoleHeader(role);
+  root.setAttribute('data-m2-role-header', spec.role);
+  if (document.body) {
+    document.body.setAttribute('data-m2-role-header', spec.role);
+  }
+  const roleVars = buildRoleHeaderCssVars(spec.role);
+  for (const [varName, value] of Object.entries(roleVars)) {
+    root.style.setProperty(varName, value);
+  }
+}
+
 const M2GlobalThemeContext = createContext<M2GlobalThemeContextValue | null>(
   null,
 );
@@ -190,7 +225,7 @@ export function M2GlobalThemeProvider({ children }: { children: ReactNode }) {
   }, [apiClient, acceptAuthoritativeState]);
 
   const refreshHistory = useCallback(async () => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || effectiveRole !== 'super_admin') {
       setHistory([]);
       return;
     }
@@ -205,15 +240,17 @@ export function M2GlobalThemeProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoadingHistory(false);
     }
-  }, [apiClient, isAuthenticated]);
+  }, [apiClient, isAuthenticated, effectiveRole]);
 
   // Sync on initial mount and whenever authentication identity/role changes
   useEffect(() => {
     void refreshThemeState();
-    if (isAuthenticated) {
+    if (isAuthenticated && effectiveRole === 'super_admin') {
       void refreshHistory();
     } else {
-      setCanManageGlobalTheme(false);
+      if (!isAuthenticated) {
+        setCanManageGlobalTheme(false);
+      }
       setHistory([]);
       setPreviewThemeId(null);
     }
@@ -324,10 +361,22 @@ export function M2GlobalThemeProvider({ children }: { children: ReactNode }) {
     [previewThemeId, activeTheme],
   );
 
+  const roleHeader = useMemo<M2RoleHeaderTokenSpec | null>(() => {
+    if (!isAuthenticated || !principal) {
+      return null;
+    }
+    return resolvePermanentRoleHeader(effectiveRole);
+  }, [isAuthenticated, principal, effectiveRole]);
+
   // Apply active or live-preview theme tokens onto document root synchronously on state update
   useEffect(() => {
     applyThemeTokensToDocument(displayedTheme);
   }, [displayedTheme]);
+
+  // Apply or clear protected permanent role-header tokens independently of Global Skin changes
+  useEffect(() => {
+    applyRoleHeaderTokensToDocument(roleHeader ? roleHeader.role : null);
+  }, [roleHeader, displayedTheme]);
 
   const selectPreviewTheme = useCallback(
     (themeId: M2ThemeId) => {
@@ -472,6 +521,7 @@ export function M2GlobalThemeProvider({ children }: { children: ReactNode }) {
       activeState,
       activeTheme,
       displayedTheme,
+      roleHeader,
       previewThemeId,
       isPreviewing: Boolean(previewThemeId && previewThemeId !== activeTheme.id),
       presets,
@@ -495,6 +545,7 @@ export function M2GlobalThemeProvider({ children }: { children: ReactNode }) {
       activeState,
       activeTheme,
       displayedTheme,
+      roleHeader,
       previewThemeId,
       presets,
       canManageGlobalTheme,

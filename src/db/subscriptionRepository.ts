@@ -6,6 +6,7 @@ import {
   eq,
   inArray,
   isNotNull,
+  isNull,
   lte,
   ne,
   or,
@@ -24,10 +25,36 @@ import {
   subscriptionPlans,
   users,
 } from './schema.ts';
+import { getServerEnv } from '../server/config/env.ts';
+import {
+  SUPPORTED_BILLING_CURRENCIES,
+  convertPlanAmountMinor,
+  type BillingCurrency,
+} from '../shared/config/currency.ts';
+import {
+  OFFICIAL_GRACE_PERIOD_DAYS,
+  OFFICIAL_SUBSCRIPTION_TIERS,
+  addCalendarDaysUtc,
+  addCalendarMonthsUtc,
+  calculateGracePeriodMetrics,
+  deriveSubscriptionDisplayStatus,
+  estimateCalendarDaysForMonths,
+  formatDurationLabel,
+  getDefaultUserLimitForSlot,
+  getOfficialPlanCode,
+  getOfficialPlanName,
+  getOfficialTierDefinition,
+  isOfficialTierCode,
+  isValidTierDurationCombination,
+  mapTierCodeToLegacyTier,
+  type OfficialDurationMonths,
+  type OfficialTierCode,
+} from '../shared/config/subscriptionTiers.ts';
 import type {
   ApprovalDecisionState,
   ApprovalMode,
   Module003SubscriptionStatus,
+  OfficialTierCatalogEntry,
   OrganizationBillingOverview,
   OrganizationSubscriptionRecord,
   PaymentReceipt,
@@ -50,6 +77,7 @@ export class SubscriptionDomainError extends Error {
     | 'PLAN_INACTIVE'
     | 'DUPLICATE_PLAN_CODE'
     | 'INVALID_PLAN_DURATION'
+    | 'INVALID_TIER_DURATION'
     | 'ORG_NOT_FOUND'
     | 'ORG_CLOSED'
     | 'SUBSCRIPTION_NOT_FOUND'
@@ -91,6 +119,22 @@ export function resolveDurationDays(
   return customDurationDays;
 }
 
+function normalizeDurationMonths(
+  value: number | null | undefined,
+): OfficialDurationMonths | null {
+  if (
+    value === 1 ||
+    value === 2 ||
+    value === 3 ||
+    value === 6 ||
+    value === 9 ||
+    value === 12
+  ) {
+    return value;
+  }
+  return null;
+}
+
 function mapPlanRow(
   row: typeof subscriptionPlans.$inferSelect,
   subscribedOrgCount?: number,
@@ -102,6 +146,13 @@ function mapPlanRow(
       ? row.durationType
       : 'monthly';
 
+  const tierCode =
+    row.tierCode && isOfficialTierCode(row.tierCode) ? row.tierCode : null;
+  const durationMonths = normalizeDurationMonths(row.durationMonths);
+  const durationLabel = durationMonths
+    ? formatDurationLabel(durationMonths)
+    : `${durationType} (${row.durationDays}d)`;
+
   return {
     id: String(row.id),
     code: row.code,
@@ -111,6 +162,9 @@ function mapPlanRow(
     currency: row.currency,
     durationType,
     durationDays: row.durationDays,
+    tierCode,
+    durationMonths,
+    durationLabel,
     maxUsers: row.maxUsers,
     features: row.features,
     isActive: row.isActive,
@@ -307,13 +361,43 @@ export async function createSubscriptionPlan(input: {
   currency: string;
   durationType: PlanDurationType;
   durationDays?: number | null;
+  tierCode?: string | null;
+  durationMonths?: number | null;
   maxUsers: number;
   features: SubscriptionPlanFeatures;
   isActive?: boolean;
   createdByUserId: number;
 }): Promise<SubscriptionPlanRecord> {
   const normalizedCode = input.code.trim().toUpperCase();
-  const durationDays = resolveDurationDays(input.durationType, input.durationDays);
+
+  let validatedTierCode: OfficialTierCode | null = null;
+  let validatedDurationMonths: OfficialDurationMonths | null = null;
+  if (input.tierCode !== undefined && input.tierCode !== null) {
+    if (
+      !isOfficialTierCode(input.tierCode) ||
+      typeof input.durationMonths !== 'number' ||
+      !isValidTierDurationCombination(input.tierCode, input.durationMonths)
+    ) {
+      throw new SubscriptionDomainError(
+        'INVALID_TIER_DURATION',
+        'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+      );
+    }
+    validatedTierCode = input.tierCode;
+    validatedDurationMonths = input.durationMonths;
+  } else if (
+    input.durationMonths !== undefined &&
+    input.durationMonths !== null
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_TIER_DURATION',
+      'tierCode is required when durationMonths is specified.',
+    );
+  }
+
+  const durationDays = validatedDurationMonths
+    ? estimateCalendarDaysForMonths(validatedDurationMonths)
+    : resolveDurationDays(input.durationType, input.durationDays);
 
   const existing = await db
     .select({ id: subscriptionPlans.id })
@@ -338,6 +422,8 @@ export async function createSubscriptionPlan(input: {
       currency: input.currency.trim().toUpperCase(),
       durationType: input.durationType,
       durationDays,
+      tierCode: validatedTierCode,
+      durationMonths: validatedDurationMonths,
       maxUsers: input.maxUsers,
       features: input.features,
       isActive: input.isActive ?? true,
@@ -357,6 +443,8 @@ export async function updateSubscriptionPlan(
     currency?: string;
     durationType?: PlanDurationType;
     durationDays?: number | null;
+    tierCode?: string | null;
+    durationMonths?: number | null;
     maxUsers?: number;
     features?: SubscriptionPlanFeatures;
   },
@@ -375,6 +463,38 @@ export async function updateSubscriptionPlan(
     );
   }
 
+  const nextTierCodeRaw =
+    input.tierCode !== undefined ? input.tierCode : existing.tierCode;
+  const nextDurationMonthsRaw =
+    input.durationMonths !== undefined
+      ? input.durationMonths
+      : existing.durationMonths;
+
+  let nextTierCode: OfficialTierCode | null = null;
+  let nextDurationMonths: OfficialDurationMonths | null = null;
+  if (nextTierCodeRaw !== null && nextTierCodeRaw !== undefined) {
+    if (
+      !isOfficialTierCode(nextTierCodeRaw) ||
+      typeof nextDurationMonthsRaw !== 'number' ||
+      !isValidTierDurationCombination(nextTierCodeRaw, nextDurationMonthsRaw)
+    ) {
+      throw new SubscriptionDomainError(
+        'INVALID_TIER_DURATION',
+        'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+      );
+    }
+    nextTierCode = nextTierCodeRaw;
+    nextDurationMonths = nextDurationMonthsRaw;
+  } else if (
+    nextDurationMonthsRaw !== null &&
+    nextDurationMonthsRaw !== undefined
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_TIER_DURATION',
+      'tierCode is required when durationMonths is specified.',
+    );
+  }
+
   const nextDurationType: PlanDurationType =
     input.durationType ??
     (existing.durationType === 'quarterly' ||
@@ -383,8 +503,9 @@ export async function updateSubscriptionPlan(
       ? existing.durationType
       : 'monthly');
 
-  const nextDurationDays =
-    input.durationType !== undefined || input.durationDays !== undefined
+  const nextDurationDays = nextDurationMonths
+    ? estimateCalendarDaysForMonths(nextDurationMonths)
+    : input.durationType !== undefined || input.durationDays !== undefined
       ? resolveDurationDays(
           nextDurationType,
           input.durationDays ??
@@ -398,6 +519,8 @@ export async function updateSubscriptionPlan(
     updatedAt: new Date(),
     durationType: nextDurationType,
     durationDays: nextDurationDays,
+    tierCode: nextTierCode,
+    durationMonths: nextDurationMonths,
   };
 
   if (input.name !== undefined) updates.name = input.name.trim();
@@ -530,6 +653,32 @@ async function hydrateSubscriptionRow(
       ? row.approvalType
       : null;
 
+  const normalizedStatus = normalizeSubscriptionStatus(row.status);
+  const planTierCode =
+    planRow?.tierCode && isOfficialTierCode(planRow.tierCode)
+      ? planRow.tierCode
+      : null;
+  const planDurationMonths = normalizeDurationMonths(planRow?.durationMonths);
+
+  const grace = calculateGracePeriodMetrics({
+    paidExpiresAt: row.expiresAt,
+    gracePeriodDays: row.gracePeriodDays,
+    graceExpiresAt: row.graceExpiresAt,
+  });
+
+  const displayStatus = deriveSubscriptionDisplayStatus({
+    status: normalizedStatus,
+    expiresAt: row.expiresAt,
+    graceExpiresAt: grace.graceExpiresAt,
+    gracePeriodDays: grace.gracePeriodDays,
+    renewalOfSubscriptionId: row.renewalOfSubscriptionId,
+  });
+
+  const effectiveAccessStatus =
+    displayStatus === 'EXPIRING_SOON' ? 'ACTIVE' : displayStatus;
+
+  const snapshottedMaxUsers = row.approvedMaxUsers ?? planRow?.maxUsers ?? 10;
+
   return {
     id: String(row.id),
     organizationId: String(row.organizationId),
@@ -539,8 +688,9 @@ async function hydrateSubscriptionRow(
     planCode: planRow?.code ?? 'UNKNOWN',
     planName: planRow?.name ?? 'Subscription Plan',
     priceCents: planRow?.priceCents ?? 0,
-    currency: planRow?.currency ?? 'GBP',
-    maxUsers: planRow?.maxUsers ?? 10,
+    currency: planRow?.currency ?? 'NGN',
+    maxUsers: snapshottedMaxUsers,
+    approvedMaxUsers: row.approvedMaxUsers ?? null,
     features: planRow?.features ?? {
       validation: true,
       collect: true,
@@ -548,9 +698,27 @@ async function hydrateSubscriptionRow(
       exportFormats: ['csv'],
       maxMonthlyRecords: null,
     },
-    status: normalizeSubscriptionStatus(row.status),
+    status: normalizedStatus,
+    displayStatus,
+    effectiveAccessStatus,
+    tierCode: planTierCode,
+    durationMonths: planDurationMonths,
+    durationLabel: planDurationMonths
+      ? formatDurationLabel(planDurationMonths)
+      : planRow
+        ? `${planRow.durationDays} days`
+        : null,
     startsAt: row.startsAt ? row.startsAt.toISOString() : null,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+    paidStartsAt: row.startsAt ? row.startsAt.toISOString() : null,
+    paidExpiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+    gracePeriodDays: grace.gracePeriodDays,
+    graceExpiresAt: grace.graceExpiresAt
+      ? grace.graceExpiresAt.toISOString()
+      : null,
+    inGracePeriod: normalizedStatus === 'ACTIVE' && grace.inGracePeriod,
+    graceDaysRemaining:
+      normalizedStatus === 'ACTIVE' ? grace.graceDaysRemaining : 0,
     paymentVerifiedAt: row.paymentVerifiedAt
       ? row.paymentVerifiedAt.toISOString()
       : null,
@@ -577,6 +745,7 @@ export async function initiateSubscriptionAndPayment(input: {
   providerCode: string;
   providerMode: 'sandbox_development' | 'live';
   providerTransactionId: string;
+  preferredCurrency?: BillingCurrency;
   idempotencyKey?: string;
   requestId?: string;
 }): Promise<{
@@ -663,6 +832,17 @@ export async function initiateSubscriptionAndPayment(input: {
       })
       .returning();
 
+    const env = getServerEnv();
+    const chargeCurrency = input.preferredCurrency ?? plan.currency;
+    const chargeAmountCents = input.preferredCurrency
+      ? convertPlanAmountMinor(
+          plan.priceCents,
+          plan.currency,
+          input.preferredCurrency,
+          env.usdToNgnRate,
+        )
+      : plan.priceCents;
+
     const paymentReference = generateUniquePaymentReference();
 
     const [createdPayment] = await tx
@@ -676,8 +856,8 @@ export async function initiateSubscriptionAndPayment(input: {
         providerCode: input.providerCode,
         providerTransactionId: input.providerTransactionId,
         providerMode: input.providerMode,
-        amountCents: plan.priceCents,
-        currency: plan.currency,
+        amountCents: chargeAmountCents,
+        currency: chargeCurrency,
         status: 'PENDING',
         verificationStatus: 'UNVERIFIED',
         idempotencyKey: input.idempotencyKey ?? null,
@@ -712,8 +892,10 @@ export async function initiateSubscriptionAndPayment(input: {
       newStatus: 'PENDING',
       details: {
         paymentReference,
-        amountCents: plan.priceCents,
-        currency: plan.currency,
+        amountCents: chargeAmountCents,
+        currency: chargeCurrency,
+        basePlanAmountCents: plan.priceCents,
+        basePlanCurrency: plan.currency,
         providerCode: input.providerCode,
         providerMode: input.providerMode,
       },
@@ -928,10 +1110,6 @@ export async function recordPaymentVerificationOutcome(input: {
       .returning();
 
     if (effectiveVerified) {
-      const autoApproveAt = new Date(
-        effectiveNow.getTime() + input.autoApproveHours * 60 * 60 * 1000,
-      );
-
       const [updatedPayment] = await tx
         .update(paymentTransactions)
         .set({
@@ -958,7 +1136,7 @@ export async function recordPaymentVerificationOutcome(input: {
           .set({
             status: 'PENDING_APPROVAL',
             paymentVerifiedAt: effectiveNow,
-            autoApproveAt,
+            autoApproveAt: null,
             updatedAt: effectiveNow,
           })
           .where(eq(organizationSubscriptions.id, sub.id))
@@ -971,7 +1149,7 @@ export async function recordPaymentVerificationOutcome(input: {
           organizationId: sub.organizationId,
           paymentTransactionId: payment.id,
           decision: 'PENDING',
-          scheduledAutoApproveAt: autoApproveAt,
+          scheduledAutoApproveAt: null,
           createdAt: effectiveNow,
         });
 
@@ -998,7 +1176,7 @@ export async function recordPaymentVerificationOutcome(input: {
           paymentReference: payment.paymentReference,
           providerEventId: input.providerEventId,
           verificationMethod: input.verificationMethod,
-          autoApproveAt: autoApproveAt.toISOString(),
+          manualApprovalRequired: true,
         },
         requestId: input.requestId,
         createdAt: effectiveNow,
@@ -1205,9 +1383,12 @@ export async function approveSubscriptionManually(input: {
       );
     }
 
-    const expiresAt = new Date(
-      effectiveNow.getTime() + plan.durationDays * 24 * 60 * 60 * 1000,
-    );
+    const planDurationMonths = normalizeDurationMonths(plan.durationMonths);
+    const expiresAt = planDurationMonths
+      ? addCalendarMonthsUtc(effectiveNow, planDurationMonths)
+      : new Date(effectiveNow.getTime() + plan.durationDays * 24 * 60 * 60 * 1000);
+    const gracePeriodDays = OFFICIAL_GRACE_PERIOD_DAYS;
+    const graceExpiresAt = addCalendarDaysUtc(expiresAt, gracePeriodDays);
 
     const [activated] = await tx
       .update(organizationSubscriptions)
@@ -1215,6 +1396,9 @@ export async function approveSubscriptionManually(input: {
         status: 'ACTIVE',
         startsAt: effectiveNow,
         expiresAt,
+        approvedMaxUsers: plan.maxUsers,
+        gracePeriodDays,
+        graceExpiresAt,
         approvedAt: effectiveNow,
         approvedByUserId: input.approvedByUserId,
         approvalType: 'MANUAL',
@@ -1275,9 +1459,13 @@ export async function approveSubscriptionManually(input: {
       .update(organizations)
       .set({
         subscriptionStatus: 'verified_active',
-        subscriptionTier: deriveLegacyTierFromPlan(plan.code, plan.maxUsers),
+        subscriptionTier:
+          plan.tierCode && isOfficialTierCode(plan.tierCode)
+            ? mapTierCodeToLegacyTier(plan.tierCode)
+            : deriveLegacyTierFromPlan(plan.code, plan.maxUsers),
         seatLimit: plan.maxUsers,
         subscriptionReference: verifiedPayment.paymentReference,
+        onboardingSubscriptionStatus: 'COMPLETED',
         updatedAt: effectiveNow,
       })
       .where(eq(organizations.id, existing.organizationId));
@@ -1436,199 +1624,50 @@ export async function rejectSubscriptionManually(input: {
   return hydrateSubscriptionRow(updatedRow);
 }
 
+/**
+ * M2R-MANUAL-SUBSCRIPTION-019:
+ * Automatic subscription approval/renewal is disabled. Subscriptions may only be
+ * activated, renewed, or changed manually by an authorized Super Admin after
+ * independent payment verification.
+ */
 export async function autoApproveDueSubscriptions(
-  now: Date = new Date(),
-  requestId?: string,
+  _now: Date = new Date(),
+  _requestId?: string,
 ): Promise<number> {
-  const candidates = await db
-    .select({ id: organizationSubscriptions.id })
-    .from(organizationSubscriptions)
-    .where(
-      and(
-        eq(organizationSubscriptions.status, 'PENDING_APPROVAL'),
-        isNotNull(organizationSubscriptions.paymentVerifiedAt),
-        isNotNull(organizationSubscriptions.autoApproveAt),
-        lte(organizationSubscriptions.autoApproveAt, now),
-      ),
-    );
-
-  let approvedCount = 0;
-
-  for (const candidate of candidates) {
-    const activatedSub = await db.transaction(async (tx) => {
-      const [sub] = await tx
-        .select()
-        .from(organizationSubscriptions)
-        .where(
-          and(
-            eq(organizationSubscriptions.id, candidate.id),
-            eq(organizationSubscriptions.status, 'PENDING_APPROVAL'),
-            isNotNull(organizationSubscriptions.paymentVerifiedAt),
-            isNotNull(organizationSubscriptions.autoApproveAt),
-            lte(organizationSubscriptions.autoApproveAt, now),
-          ),
-        )
-        .limit(1);
-
-      if (!sub) {
-        return null;
-      }
-
-      const [verifiedPayment] = await tx
-        .select()
-        .from(paymentTransactions)
-        .where(
-          and(
-            eq(paymentTransactions.subscriptionId, sub.id),
-            eq(paymentTransactions.status, 'SUCCEEDED'),
-            eq(paymentTransactions.verificationStatus, 'VERIFIED'),
-          ),
-        )
-        .orderBy(desc(paymentTransactions.verifiedAt))
-        .limit(1);
-
-      if (!verifiedPayment) {
-        return null;
-      }
-
-      const [plan] = await tx
-        .select()
-        .from(subscriptionPlans)
-        .where(eq(subscriptionPlans.id, sub.planId))
-        .limit(1);
-
-      if (!plan) {
-        return null;
-      }
-
-      const expiresAt = new Date(
-        now.getTime() + plan.durationDays * 24 * 60 * 60 * 1000,
-      );
-
-      const [activated] = await tx
-        .update(organizationSubscriptions)
-        .set({
-          status: 'ACTIVE',
-          startsAt: now,
-          expiresAt,
-          approvedAt: now,
-          approvedByUserId: null,
-          approvalType: 'AUTO_24H',
-          rejectionReason: null,
-          suspensionReason: null,
-          updatedAt: now,
-        })
-        .where(
-          and(
-            eq(organizationSubscriptions.id, sub.id),
-            eq(organizationSubscriptions.status, 'PENDING_APPROVAL'),
-          ),
-        )
-        .returning();
-
-      if (!activated) {
-        return null;
-      }
-
-      await tx
-        .update(organizationSubscriptions)
-        .set({ status: 'EXPIRED', updatedAt: now })
-        .where(
-          and(
-            eq(organizationSubscriptions.organizationId, sub.organizationId),
-            eq(organizationSubscriptions.status, 'ACTIVE'),
-            ne(organizationSubscriptions.id, sub.id),
-          ),
-        );
-
-      await tx
-        .update(subscriptionApprovals)
-        .set({
-          decision: 'APPROVED',
-          approvalType: 'AUTO_24H',
-          decidedByUserId: null,
-          reason:
-            'Automatically approved 24 hours after independent payment verification.',
-          decidedAt: now,
-        })
-        .where(
-          and(
-            eq(subscriptionApprovals.subscriptionId, sub.id),
-            eq(subscriptionApprovals.decision, 'PENDING'),
-          ),
-        );
-
-      await tx
-        .update(organizations)
-        .set({
-          subscriptionStatus: 'verified_active',
-          subscriptionTier: deriveLegacyTierFromPlan(plan.code, plan.maxUsers),
-          seatLimit: plan.maxUsers,
-          subscriptionReference: verifiedPayment.paymentReference,
-          updatedAt: now,
-        })
-        .where(eq(organizations.id, sub.organizationId));
-
-      await writeSubscriptionAudit(tx as unknown as typeof db, {
-        organizationId: sub.organizationId,
-        subscriptionId: sub.id,
-        paymentTransactionId: verifiedPayment.id,
-        actorUserId: null,
-        actorRole: 'system_auto_approver',
-        action: 'subscription.auto_approved',
-        previousStatus: 'PENDING_APPROVAL',
-        newStatus: 'ACTIVE',
-        details: {
-          approvalType: 'AUTO_24H',
-          paymentVerifiedAt: sub.paymentVerifiedAt?.toISOString() ?? null,
-          autoApproveAt: sub.autoApproveAt?.toISOString() ?? null,
-          expiresAt: expiresAt.toISOString(),
-        },
-        requestId,
-        createdAt: now,
-      });
-
-      return activated;
-    });
-
-    if (activatedSub) {
-      approvedCount += 1;
-      await recordOrganizationAuditEvent({
-        organizationId: activatedSub.organizationId,
-        actorUserId: null,
-        actorRole: 'system_auto_approver',
-        action: 'subscription.auto_approved',
-        result: 'success',
-        targetType: 'organization_subscription',
-        targetId: String(activatedSub.id),
-        details: {
-          approvalType: 'AUTO_24H',
-          expiresAt: activatedSub.expiresAt?.toISOString() ?? null,
-          notificationMessage:
-            'Subscription automatically approved after 24-hour verification window.',
-        },
-        requestId,
-      }).catch(() => undefined);
-    }
-  }
-
-  return approvedCount;
+  void _now;
+  void _requestId;
+  return 0;
 }
 
 export async function expireDueSubscriptions(
   now: Date = new Date(),
   requestId?: string,
 ): Promise<number> {
-  const dueRows = await db
-    .select({ id: organizationSubscriptions.id })
+  // Only expire subscriptions whose 25-calendar-day free grace period has also elapsed.
+  const activeRows = await db
+    .select({
+      id: organizationSubscriptions.id,
+      expiresAt: organizationSubscriptions.expiresAt,
+      gracePeriodDays: organizationSubscriptions.gracePeriodDays,
+      graceExpiresAt: organizationSubscriptions.graceExpiresAt,
+    })
     .from(organizationSubscriptions)
     .where(
       and(
         eq(organizationSubscriptions.status, 'ACTIVE'),
         isNotNull(organizationSubscriptions.expiresAt),
-        lte(organizationSubscriptions.expiresAt, now),
       ),
     );
+
+  const dueRows = activeRows.filter((row) => {
+    const metrics = calculateGracePeriodMetrics({
+      paidExpiresAt: row.expiresAt,
+      gracePeriodDays: row.gracePeriodDays,
+      graceExpiresAt: row.graceExpiresAt,
+      now,
+    });
+    return metrics.isFullyExpired;
+  });
 
   let expiredCount = 0;
 
@@ -1638,6 +1677,14 @@ export async function expireDueSubscriptions(
         .update(organizationSubscriptions)
         .set({
           status: 'EXPIRED',
+          graceExpiresAt:
+            candidate.graceExpiresAt ??
+            (candidate.expiresAt
+              ? addCalendarDaysUtc(
+                  candidate.expiresAt,
+                  candidate.gracePeriodDays ?? OFFICIAL_GRACE_PERIOD_DAYS,
+                )
+              : null),
           updatedAt: now,
         })
         .where(
@@ -1645,7 +1692,6 @@ export async function expireDueSubscriptions(
             eq(organizationSubscriptions.id, candidate.id),
             eq(organizationSubscriptions.status, 'ACTIVE'),
             isNotNull(organizationSubscriptions.expiresAt),
-            lte(organizationSubscriptions.expiresAt, now),
           ),
         )
         .returning();
@@ -1828,6 +1874,7 @@ export async function setOrganizationSubscriptionSuspension(input: {
       .set({
         subscriptionStatus: 'verified_active',
         seatLimit: plan?.maxUsers ?? 10,
+        onboardingSubscriptionStatus: 'COMPLETED',
         updatedAt: effectiveNow,
       })
       .where(eq(organizations.id, existing.organizationId));
@@ -1890,38 +1937,128 @@ export async function getActiveSubscriptionForEnforcement(
   now: Date = new Date(),
 ): Promise<{
   active: boolean;
+  inGracePeriod: boolean;
+  graceDaysRemaining: number;
+  effectiveAccessStatus:
+    | 'ACTIVE'
+    | 'GRACE_PERIOD'
+    | 'EXPIRED'
+    | 'SUSPENDED'
+    | 'PENDING_RENEWAL'
+    | 'PENDING_PAYMENT'
+    | 'PAYMENT_VERIFIED'
+    | 'PENDING_APPROVAL'
+    | 'CANCELLED'
+    | 'PAYMENT_FAILED'
+    | 'NONE';
   status: Module003SubscriptionStatus | 'NONE';
   subscription: OrganizationSubscriptionRecord | null;
 }> {
-  const [latest] = await db
+  const [explicitActiveRow] = await db
     .select()
     .from(organizationSubscriptions)
-    .where(eq(organizationSubscriptions.organizationId, organizationId))
-    .orderBy(desc(organizationSubscriptions.createdAt))
+    .where(
+      and(
+        eq(organizationSubscriptions.organizationId, organizationId),
+        eq(organizationSubscriptions.status, 'ACTIVE'),
+      ),
+    )
+    .orderBy(
+      desc(organizationSubscriptions.expiresAt),
+      desc(organizationSubscriptions.id),
+    )
     .limit(1);
 
-  if (!latest) {
-    return { active: false, status: 'NONE', subscription: null };
+  const recentRows = explicitActiveRow
+    ? [explicitActiveRow]
+    : await db
+        .select()
+        .from(organizationSubscriptions)
+        .where(eq(organizationSubscriptions.organizationId, organizationId))
+        .orderBy(
+          desc(organizationSubscriptions.createdAt),
+          desc(organizationSubscriptions.id),
+        )
+        .limit(10);
+
+  if (recentRows.length === 0) {
+    return {
+      active: false,
+      inGracePeriod: false,
+      graceDaysRemaining: 0,
+      effectiveAccessStatus: 'NONE',
+      status: 'NONE',
+      subscription: null,
+    };
   }
 
-  if (
-    latest.status === 'ACTIVE' &&
-    latest.expiresAt &&
-    latest.expiresAt <= now
-  ) {
-    await expireDueSubscriptions(now);
-    const [reloaded] = await db
-      .select()
-      .from(organizationSubscriptions)
-      .where(eq(organizationSubscriptions.id, latest.id))
-      .limit(1);
-    const sub = reloaded ? await hydrateSubscriptionRow(reloaded) : null;
-    return { active: false, status: 'EXPIRED', subscription: sub };
+  // Prefer a live ACTIVE subscription (including one inside its free 25-day grace period)
+  // so an unpaid renewal checkout does not lock out current access.
+  const activeCandidate =
+    explicitActiveRow ?? recentRows.find((row) => row.status === 'ACTIVE');
+  if (activeCandidate) {
+    const grace = calculateGracePeriodMetrics({
+      paidExpiresAt: activeCandidate.expiresAt,
+      gracePeriodDays: activeCandidate.gracePeriodDays,
+      graceExpiresAt: activeCandidate.graceExpiresAt,
+      now,
+    });
+
+    if (grace.isFullyExpired) {
+      await expireDueSubscriptions(now);
+      const [reloaded] = await db
+        .select()
+        .from(organizationSubscriptions)
+        .where(eq(organizationSubscriptions.id, activeCandidate.id))
+        .limit(1);
+      const sub = reloaded ? await hydrateSubscriptionRow(reloaded) : null;
+      return {
+        active: false,
+        inGracePeriod: false,
+        graceDaysRemaining: 0,
+        effectiveAccessStatus: 'EXPIRED',
+        status: 'EXPIRED',
+        subscription: sub,
+      };
+    }
+
+    const hydratedActive = await hydrateSubscriptionRow(activeCandidate);
+    const computedDisplay = deriveSubscriptionDisplayStatus({
+      status: 'ACTIVE',
+      expiresAt: activeCandidate.expiresAt,
+      graceExpiresAt: grace.graceExpiresAt,
+      gracePeriodDays: grace.gracePeriodDays,
+      renewalOfSubscriptionId: activeCandidate.renewalOfSubscriptionId,
+      now,
+    });
+    return {
+      active: true,
+      inGracePeriod: grace.inGracePeriod,
+      graceDaysRemaining: grace.graceDaysRemaining,
+      effectiveAccessStatus: grace.inGracePeriod ? 'GRACE_PERIOD' : 'ACTIVE',
+      status: hydratedActive.status,
+      subscription: {
+        ...hydratedActive,
+        displayStatus: computedDisplay,
+        effectiveAccessStatus: grace.inGracePeriod ? 'GRACE_PERIOD' : 'ACTIVE',
+        gracePeriodDays: grace.gracePeriodDays,
+        graceExpiresAt: grace.graceExpiresAt
+          ? grace.graceExpiresAt.toISOString()
+          : null,
+        inGracePeriod: grace.inGracePeriod,
+        graceDaysRemaining: grace.graceDaysRemaining,
+      },
+    };
   }
 
+  const latest = recentRows[0];
   const hydrated = await hydrateSubscriptionRow(latest);
+  const effStatus = hydrated.effectiveAccessStatus ?? hydrated.status;
   return {
     active: hydrated.status === 'ACTIVE',
+    inGracePeriod: false,
+    graceDaysRemaining: 0,
+    effectiveAccessStatus: effStatus,
     status: hydrated.status,
     subscription: hydrated,
   };
@@ -2058,6 +2195,8 @@ export async function getOrganizationBillingOverview(input: {
     plans,
     payments,
     auditHistory,
+    supportedCurrencies: SUPPORTED_BILLING_CURRENCIES,
+    usdToNgnRate: getServerEnv().usdToNgnRate,
   };
 }
 
@@ -2104,22 +2243,32 @@ export async function getAdminBillingOverview(input: {
 
   const plans = await listSubscriptionPlans({ includeInactive: true });
 
-  const subRows = input.statusFilter
-    ? await db
-        .select()
-        .from(organizationSubscriptions)
-        .where(eq(organizationSubscriptions.status, input.statusFilter))
-        .orderBy(desc(organizationSubscriptions.updatedAt))
-        .limit(100)
-    : await db
-        .select()
-        .from(organizationSubscriptions)
-        .orderBy(desc(organizationSubscriptions.updatedAt))
-        .limit(100);
+  const derivedFilter =
+    input.statusFilter === 'EXPIRING_SOON' ||
+    input.statusFilter === 'PENDING_RENEWAL' ||
+    input.statusFilter === 'EXPIRED';
 
-  const subscriptions = await Promise.all(
+  const subRows =
+    input.statusFilter && !derivedFilter
+      ? await db
+          .select()
+          .from(organizationSubscriptions)
+          .where(eq(organizationSubscriptions.status, input.statusFilter))
+          .orderBy(desc(organizationSubscriptions.updatedAt))
+          .limit(100)
+      : await db
+          .select()
+          .from(organizationSubscriptions)
+          .orderBy(desc(organizationSubscriptions.updatedAt))
+          .limit(100);
+
+  const hydratedSubs = await Promise.all(
     subRows.map((row) => hydrateSubscriptionRow(row)),
   );
+  const subscriptions =
+    input.statusFilter && derivedFilter
+      ? hydratedSubs.filter((sub) => (sub.displayStatus ?? sub.status) === input.statusFilter)
+      : hydratedSubs;
 
   const paymentRows = await db
     .select({
@@ -2245,4 +2394,620 @@ export async function getPaymentTransactionById(
   }
 
   return mapPaymentRow(row);
+}
+
+// --- M2R-SUBSCRIPTION-TIERS-016: Official Three-Tier Subscription Helpers ---
+
+export async function listOfficialTierCatalog(options?: {
+  activeOnly?: boolean;
+}): Promise<OfficialTierCatalogEntry[]> {
+  const rows = await db
+    .select()
+    .from(subscriptionPlans)
+    .where(isNotNull(subscriptionPlans.tierCode))
+    .orderBy(subscriptionPlans.durationMonths, subscriptionPlans.id);
+
+  const planIds = rows.map((r) => r.id);
+  const countMap = new Map<number, Set<number>>();
+
+  if (planIds.length > 0) {
+    const subRows = await db
+      .select({
+        planId: organizationSubscriptions.planId,
+        organizationId: organizationSubscriptions.organizationId,
+      })
+      .from(organizationSubscriptions)
+      .where(
+        and(
+          inArray(organizationSubscriptions.planId, planIds),
+          inArray(organizationSubscriptions.status, [
+            'ACTIVE',
+            'PENDING_APPROVAL',
+            'PAYMENT_VERIFIED',
+          ]),
+        ),
+      );
+
+    for (const row of subRows) {
+      const existingSet = countMap.get(row.planId) ?? new Set<number>();
+      existingSet.add(row.organizationId);
+      countMap.set(row.planId, existingSet);
+    }
+  }
+
+  const slotMap = new Map<string, SubscriptionPlanRecord>();
+  for (const row of rows) {
+    if (!row.tierCode || !isOfficialTierCode(row.tierCode)) continue;
+    const months = normalizeDurationMonths(row.durationMonths);
+    if (!months || !isValidTierDurationCombination(row.tierCode, months)) continue;
+    if (options?.activeOnly && !row.isActive) continue;
+
+    const record = mapPlanRow(row, countMap.get(row.id)?.size ?? 0);
+    slotMap.set(`${row.tierCode}:${months}`, record);
+  }
+
+  return OFFICIAL_SUBSCRIPTION_TIERS.map((tier) => ({
+    tierCode: tier.tierCode,
+    name: tier.name,
+    tagline: tier.tagline,
+    allowedDurations: tier.allowedDurations,
+    durations: tier.allowedDurations.map((months) => {
+      const plan = slotMap.get(`${tier.tierCode}:${months}`) ?? null;
+      return {
+        tierCode: tier.tierCode,
+        durationMonths: months,
+        durationLabel: formatDurationLabel(months),
+        planCode: getOfficialPlanCode(tier.tierCode, months),
+        defaultMaxUsers: getDefaultUserLimitForSlot(tier.tierCode, months),
+        configured: plan !== null,
+        plan,
+      };
+    }),
+  }));
+}
+
+export async function upsertOfficialTierPlan(input: {
+  tierCode: string;
+  durationMonths: number;
+  priceCents: number;
+  currency: BillingCurrency;
+  isActive: boolean;
+  description?: string | null;
+  maxUsers: number;
+  features: SubscriptionPlanFeatures;
+  actorUserId: number;
+}): Promise<SubscriptionPlanRecord> {
+  if (
+    !isOfficialTierCode(input.tierCode) ||
+    !Number.isInteger(input.durationMonths) ||
+    !isValidTierDurationCombination(input.tierCode, input.durationMonths)
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_TIER_DURATION',
+      'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+    );
+  }
+
+  if (!Number.isInteger(input.priceCents) || input.priceCents < 100) {
+    throw new SubscriptionDomainError(
+      'INVALID_PLAN_DURATION',
+      'A valid explicit subscription price (minimum 1.00) must be configured.',
+    );
+  }
+
+  if (!SUPPORTED_BILLING_CURRENCIES.includes(input.currency)) {
+    throw new SubscriptionDomainError(
+      'INVALID_PLAN_DURATION',
+      'Currency must be NGN or USD.',
+    );
+  }
+
+  const tierCode = input.tierCode;
+  const durationMonths = input.durationMonths;
+  const planCode = getOfficialPlanCode(tierCode, durationMonths);
+  const planName = getOfficialPlanName(tierCode, durationMonths);
+  const durationDays = estimateCalendarDaysForMonths(durationMonths);
+  const now = new Date();
+
+  const [existing] = await db
+    .select()
+    .from(subscriptionPlans)
+    .where(
+      or(
+        eq(subscriptionPlans.code, planCode),
+        and(
+          eq(subscriptionPlans.tierCode, tierCode),
+          eq(subscriptionPlans.durationMonths, durationMonths),
+        ),
+      ),
+    )
+    .limit(1);
+
+  if (existing) {
+    const [updated] = await db
+      .update(subscriptionPlans)
+      .set({
+        code: planCode,
+        name: planName,
+        description: input.description?.trim() || null,
+        priceCents: input.priceCents,
+        currency: input.currency,
+        durationType: 'custom',
+        durationDays,
+        tierCode,
+        durationMonths,
+        maxUsers: input.maxUsers,
+        features: input.features,
+        isActive: input.isActive,
+        updatedAt: now,
+      })
+      .where(eq(subscriptionPlans.id, existing.id))
+      .returning();
+
+    const [subCountRow] = await db
+      .select({ total: count() })
+      .from(organizationSubscriptions)
+      .where(
+        and(
+          eq(organizationSubscriptions.planId, existing.id),
+          inArray(organizationSubscriptions.status, [
+            'ACTIVE',
+            'PENDING_APPROVAL',
+            'PAYMENT_VERIFIED',
+          ]),
+        ),
+      );
+
+    return mapPlanRow(updated, Number(subCountRow?.total ?? 0));
+  }
+
+  const [inserted] = await db
+    .insert(subscriptionPlans)
+    .values({
+      code: planCode,
+      name: planName,
+      description: input.description?.trim() || null,
+      priceCents: input.priceCents,
+      currency: input.currency,
+      durationType: 'custom',
+      durationDays,
+      tierCode,
+      durationMonths,
+      maxUsers: input.maxUsers,
+      features: input.features,
+      isActive: input.isActive,
+      createdByUserId: input.actorUserId,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+
+  return mapPlanRow(inserted, 0);
+}
+
+export async function resolveOfficialPlanByTierAndDuration(
+  tierCode: string,
+  durationMonths: number,
+  options?: { allowInactive?: boolean },
+): Promise<SubscriptionPlanRecord> {
+  if (
+    !isOfficialTierCode(tierCode) ||
+    !Number.isInteger(durationMonths) ||
+    !isValidTierDurationCombination(tierCode, durationMonths)
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_TIER_DURATION',
+      'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+    );
+  }
+
+  const planCode = getOfficialPlanCode(tierCode, durationMonths);
+  const [row] = await db
+    .select()
+    .from(subscriptionPlans)
+    .where(
+      or(
+        eq(subscriptionPlans.code, planCode),
+        and(
+          eq(subscriptionPlans.tierCode, tierCode),
+          eq(subscriptionPlans.durationMonths, durationMonths),
+        ),
+      ),
+    )
+    .limit(1);
+
+  if (!row) {
+    throw new SubscriptionDomainError(
+      'PLAN_NOT_FOUND',
+      `${getOfficialPlanName(tierCode, durationMonths)} has not been configured with a price yet.`,
+    );
+  }
+
+  if (!options?.allowInactive && !row.isActive) {
+    throw new SubscriptionDomainError(
+      'PLAN_INACTIVE',
+      `${getOfficialPlanName(tierCode, durationMonths)} is currently inactive.`,
+    );
+  }
+
+  return mapPlanRow(row);
+}
+
+export async function assignOfficialSubscriptionByAdmin(input: {
+  organizationId: number;
+  tierCode: string;
+  durationMonths: number;
+  assignedByUserId: number;
+  startsAt?: Date;
+  reason?: string | null;
+  requestId?: string;
+}): Promise<OrganizationSubscriptionRecord> {
+  if (
+    !isOfficialTierCode(input.tierCode) ||
+    !Number.isInteger(input.durationMonths) ||
+    !isValidTierDurationCombination(input.tierCode, input.durationMonths)
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_TIER_DURATION',
+      'Invalid subscription tier and duration combination. Starter allows 1 or 2 months, Professional allows 3 or 6 months, and VIP allows 9 or 12 months.',
+    );
+  }
+
+  const tierCode = input.tierCode;
+  const durationMonths = input.durationMonths;
+  const tierDef = getOfficialTierDefinition(tierCode)!;
+  const planCode = getOfficialPlanCode(tierCode, durationMonths);
+  const startDate =
+    input.startsAt && !Number.isNaN(input.startsAt.getTime())
+      ? input.startsAt
+      : new Date();
+  const expiresAt = addCalendarMonthsUtc(startDate, durationMonths);
+  const now = new Date();
+
+  const createdRow = await db.transaction(async (tx) => {
+    const [org] = await tx
+      .select()
+      .from(organizations)
+      .where(
+        and(
+          eq(organizations.id, input.organizationId),
+          isNull(organizations.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!org) {
+      throw new SubscriptionDomainError(
+        'ORG_NOT_FOUND',
+        'Organization workspace was not found.',
+      );
+    }
+
+    if (org.status === 'CLOSED') {
+      throw new SubscriptionDomainError(
+        'ORG_CLOSED',
+        'Closed organizations cannot be assigned a new subscription.',
+      );
+    }
+
+    const [plan] = await tx
+      .select()
+      .from(subscriptionPlans)
+      .where(
+        or(
+          eq(subscriptionPlans.code, planCode),
+          and(
+            eq(subscriptionPlans.tierCode, tierCode),
+            eq(subscriptionPlans.durationMonths, durationMonths),
+          ),
+        ),
+      )
+      .limit(1);
+
+    if (!plan) {
+      throw new SubscriptionDomainError(
+        'PLAN_NOT_FOUND',
+        `${getOfficialPlanName(tierCode, durationMonths)} must be configured with a price before it can be assigned.`,
+      );
+    }
+
+    if (!plan.isActive) {
+      throw new SubscriptionDomainError(
+        'PLAN_INACTIVE',
+        `${getOfficialPlanName(tierCode, durationMonths)} is currently inactive and cannot be assigned.`,
+      );
+    }
+
+    const [previousSub] = await tx
+      .select({
+        id: organizationSubscriptions.id,
+        status: organizationSubscriptions.status,
+      })
+      .from(organizationSubscriptions)
+      .where(eq(organizationSubscriptions.organizationId, org.id))
+      .orderBy(desc(organizationSubscriptions.createdAt), desc(organizationSubscriptions.id))
+      .limit(1);
+
+    // Retire previously ACTIVE subscriptions cleanly without deleting history.
+    await tx
+      .update(organizationSubscriptions)
+      .set({
+        status: 'EXPIRED',
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(organizationSubscriptions.organizationId, org.id),
+          eq(organizationSubscriptions.status, 'ACTIVE'),
+        ),
+      );
+
+    const gracePeriodDays = OFFICIAL_GRACE_PERIOD_DAYS;
+    const graceExpiresAt = addCalendarDaysUtc(expiresAt, gracePeriodDays);
+
+    const [inserted] = await tx
+      .insert(organizationSubscriptions)
+      .values({
+        organizationId: org.id,
+        planId: plan.id,
+        status: 'ACTIVE',
+        startsAt: startDate,
+        expiresAt,
+        approvedMaxUsers: plan.maxUsers,
+        gracePeriodDays,
+        graceExpiresAt,
+        approvedAt: now,
+        approvedByUserId: input.assignedByUserId,
+        approvalType: 'MANUAL',
+        renewalOfSubscriptionId: previousSub?.id ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    await tx
+      .update(organizations)
+      .set({
+        subscriptionStatus: 'verified_active',
+        subscriptionTier: mapTierCodeToLegacyTier(tierCode),
+        seatLimit: plan.maxUsers,
+        onboardingSubscriptionStatus: 'COMPLETED',
+        updatedAt: now,
+      })
+      .where(eq(organizations.id, org.id));
+
+    await writeSubscriptionAudit(tx as unknown as typeof db, {
+      organizationId: org.id,
+      subscriptionId: inserted.id,
+      actorUserId: input.assignedByUserId,
+      actorRole: 'super_admin',
+      action: 'subscription.admin_assigned',
+      previousStatus: previousSub?.status ?? null,
+      newStatus: 'ACTIVE',
+      details: {
+        tierCode,
+        tierName: tierDef.name,
+        durationMonths,
+        durationLabel: formatDurationLabel(durationMonths),
+        planCode: plan.code,
+        planName: plan.name,
+        priceCents: plan.priceCents,
+        currency: plan.currency,
+        startsAt: startDate.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+        renewalOfSubscriptionId: previousSub?.id ?? null,
+        reason: input.reason?.trim() || null,
+      },
+      requestId: input.requestId,
+      createdAt: now,
+    });
+
+    return {
+      inserted,
+      orgId: org.id,
+      tierName: tierDef.name,
+      planCode: plan.code,
+      priceCents: plan.priceCents,
+      currency: plan.currency,
+    };
+  });
+
+  await recordOrganizationAuditEvent({
+    organizationId: createdRow.orgId,
+    actorUserId: input.assignedByUserId,
+    actorRole: 'super_admin',
+    action: 'subscription.admin_assigned',
+    result: 'success',
+    targetType: 'organization_subscription',
+    targetId: String(createdRow.inserted.id),
+    details: {
+      tierCode,
+      tierName: createdRow.tierName,
+      durationMonths,
+      durationLabel: formatDurationLabel(durationMonths),
+      planCode: createdRow.planCode,
+      priceCents: createdRow.priceCents,
+      currency: createdRow.currency,
+      startsAt: startDate.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      reason: input.reason?.trim() || null,
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  return hydrateSubscriptionRow(createdRow.inserted);
+}
+
+export async function listOrganizationsForSubscriptionAssignment(): Promise<
+  Array<{
+    id: string;
+    name: string;
+    code: string;
+    orgUid: string | null;
+    status: string;
+    subscriptionStatus: string;
+    subscriptionTier: string;
+  }>
+> {
+  const rows = await db
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      code: organizations.code,
+      orgUid: organizations.orgUid,
+      status: organizations.status,
+      subscriptionStatus: organizations.subscriptionStatus,
+      subscriptionTier: organizations.subscriptionTier,
+    })
+    .from(organizations)
+    .where(and(isNull(organizations.deletedAt), ne(organizations.status, 'CLOSED')))
+    .orderBy(organizations.name, organizations.id);
+
+  return rows.map((row) => ({
+    id: String(row.id),
+    name: row.name,
+    code: row.code,
+    orgUid: row.orgUid,
+    status: row.status,
+    subscriptionStatus: row.subscriptionStatus,
+    subscriptionTier: row.subscriptionTier,
+  }));
+}
+
+export async function updateOrganizationSubscriptionLimitByAdmin(input: {
+  subscriptionId: number;
+  approvedMaxUsers?: number;
+  gracePeriodDays?: number;
+  reason: string;
+  actorUserId: number;
+  requestId?: string;
+}): Promise<OrganizationSubscriptionRecord> {
+  if (
+    input.approvedMaxUsers === undefined &&
+    input.gracePeriodDays === undefined
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_PLAN_DURATION',
+      'Provide a user limit or grace period value to update.',
+    );
+  }
+  if (
+    input.approvedMaxUsers !== undefined &&
+    (!Number.isInteger(input.approvedMaxUsers) ||
+      input.approvedMaxUsers < 1 ||
+      input.approvedMaxUsers > 100000)
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_PLAN_DURATION',
+      'User limit must be a whole number between 1 and 100,000.',
+    );
+  }
+  if (
+    input.gracePeriodDays !== undefined &&
+    (!Number.isInteger(input.gracePeriodDays) ||
+      input.gracePeriodDays < 0 ||
+      input.gracePeriodDays > 365)
+  ) {
+    throw new SubscriptionDomainError(
+      'INVALID_PLAN_DURATION',
+      'Grace period days must be a whole number between 0 and 365.',
+    );
+  }
+
+  const now = new Date();
+  const updated = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(organizationSubscriptions)
+      .where(eq(organizationSubscriptions.id, input.subscriptionId))
+      .limit(1);
+
+    if (!existing) {
+      throw new SubscriptionDomainError(
+        'SUBSCRIPTION_NOT_FOUND',
+        'Subscription record was not found.',
+      );
+    }
+
+    const nextLimit = input.approvedMaxUsers ?? existing.approvedMaxUsers;
+    const nextGraceDays = input.gracePeriodDays ?? existing.gracePeriodDays;
+    const nextGraceExpiresAt = existing.expiresAt
+      ? addCalendarDaysUtc(existing.expiresAt, nextGraceDays)
+      : existing.graceExpiresAt;
+
+    const [row] = await tx
+      .update(organizationSubscriptions)
+      .set({
+        ...(input.approvedMaxUsers !== undefined
+          ? { approvedMaxUsers: input.approvedMaxUsers }
+          : {}),
+        ...(input.gracePeriodDays !== undefined
+          ? {
+              gracePeriodDays: nextGraceDays,
+              graceExpiresAt: nextGraceExpiresAt,
+            }
+          : {}),
+        updatedAt: now,
+      })
+      .where(eq(organizationSubscriptions.id, existing.id))
+      .returning();
+
+    if (
+      input.approvedMaxUsers !== undefined &&
+      existing.status === 'ACTIVE'
+    ) {
+      await tx
+        .update(organizations)
+        .set({
+          seatLimit: input.approvedMaxUsers,
+          updatedAt: now,
+        })
+        .where(eq(organizations.id, existing.organizationId));
+    }
+
+    await writeSubscriptionAudit(tx as unknown as typeof db, {
+      organizationId: existing.organizationId,
+      subscriptionId: existing.id,
+      actorUserId: input.actorUserId,
+      actorRole: 'super_admin',
+      action: 'subscription.limit_updated',
+      previousStatus: existing.status,
+      newStatus: existing.status,
+      details: {
+        previousMaxUsers: existing.approvedMaxUsers,
+        nextMaxUsers: nextLimit,
+        previousGracePeriodDays: existing.gracePeriodDays,
+        nextGracePeriodDays: nextGraceDays,
+        nextGraceExpiresAt: nextGraceExpiresAt
+          ? nextGraceExpiresAt.toISOString()
+          : null,
+        reason: input.reason.trim(),
+      },
+      requestId: input.requestId,
+      createdAt: now,
+    });
+
+    return row;
+  });
+
+  await recordOrganizationAuditEvent({
+    organizationId: updated.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: 'super_admin',
+    action: 'subscription.limit_updated',
+    result: 'success',
+    targetType: 'organization_subscription',
+    targetId: String(updated.id),
+    details: {
+      approvedMaxUsers: updated.approvedMaxUsers,
+      gracePeriodDays: updated.gracePeriodDays,
+      graceExpiresAt: updated.graceExpiresAt
+        ? updated.graceExpiresAt.toISOString()
+        : null,
+      reason: input.reason.trim(),
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  return hydrateSubscriptionRow(updated);
 }

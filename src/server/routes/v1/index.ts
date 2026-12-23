@@ -23,6 +23,7 @@ import {
   listOrganizationsAdvancedPaginated,
   recordOrganizationAuditEvent,
   registerOrganizationWithInitialAdmin,
+  resetOrganizationPrimaryAdminCredentials,
   transitionOrganizationStatus,
   updateOrganizationDetails,
   updateOrganizationSettings,
@@ -33,10 +34,13 @@ import {
   listAuditEventsPaginated,
 } from '../../../db/repositories.ts';
 import { getActiveSubscriptionForEnforcement } from '../../../db/subscriptionRepository.ts';
+import { notifyOrganizationAdminsEvent } from '../../../db/submissionRepository.ts';
 import { evaluateMemberModulePermission } from '../../../db/userManagementRepository.ts';
 import { APP_CONFIG } from '../../../shared/config/appConfig.ts';
 import {
   getAuthoritativeModules,
+  getModuleById,
+  isModuleVisibleForRole,
   validateModuleRegistry,
 } from '../../../shared/registry/moduleRegistry.ts';
 import {
@@ -54,6 +58,7 @@ import {
   logoutCurrentSession,
   requestPasswordReset,
 } from '../../auth/authService.ts';
+import { LOCKED_SUPER_ADMIN_EMAIL } from '../../auth/password.ts';
 import { SlidingWindowRateLimiter } from '../../auth/rateLimiter.ts';
 import { getServerEnv } from '../../config/env.ts';
 import {
@@ -65,6 +70,7 @@ import {
   sendSuccess,
 } from '../../errors/AppError.ts';
 import {
+  requireActiveSubscriptionForTeamAdmin,
   requireAuth,
   requirePermission,
   resolveTenantContext,
@@ -81,6 +87,7 @@ import {
   dispatchRegistrationEmailNotification,
 } from '../../services/registrationNotificationService.ts';
 import { extractTrustedClientIp } from '../../services/securityUtils.ts';
+import { getPublicAppUpdateManifest } from '../../services/updateEngine.ts';
 import { createAnalysisRouter } from './analysisRoutes.ts';
 import { createAttendanceGpsRouter } from './attendanceGpsRoutes.ts';
 import { createBillingRouter } from './billingRoutes.ts';
@@ -95,6 +102,9 @@ import { createSyncJobsRouter } from './syncJobsRoutes.ts';
 import { createUserManagementRouter } from './userManagementRoutes.ts';
 import { createValidationRouter } from './validationRoutes.ts';
 import { createVerificationRouter } from './verificationRoutes.ts';
+import { createTermsRouter } from './termsRoutes.ts';
+import { createSubscriptionRequestRouter } from './subscriptionRequestRoutes.ts';
+import { createAlphaRouter } from './alphaRoutes.ts';
 
 const PaginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -312,8 +322,29 @@ const EmailCorrectionSchema = z.object({
 
 const DeleteOrganizationSchema = z.object({
   mode: z.enum(['delete', 'archive']).default('delete'),
+  force: z.boolean().optional().default(false),
   reason: z.string().trim().max(240).optional(),
 });
+
+const ResetOrgAdminCredentialsSchema = z
+  .object({
+    mode: z.enum(['default', 'custom']).default('default'),
+    newPassword: z
+      .string()
+      .min(10, 'Custom password must be at least 10 characters.')
+      .max(128)
+      .optional()
+      .nullable(),
+  })
+  .refine(
+    (val) =>
+      val.mode === 'default' ||
+      Boolean(val.newPassword && val.newPassword.trim().length >= 10),
+    {
+      message: 'Please provide a strong custom password (at least 10 characters).',
+      path: ['newPassword'],
+    },
+  );
 
 const TransitionOrganizationStatusSchema = z.object({
   status: OrganizationStatusEnum,
@@ -426,14 +457,27 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
   router.get('/meta', (req, res) => {
     const modules = getAuthoritativeModules();
     const registryValidation = validateModuleRegistry(modules);
+    const coreDef = getModuleById('m2-core');
     return sendSuccess(req, res, {
       appName: APP_CONFIG.appName,
+      shortName: APP_CONFIG.appName,
+      version: coreDef?.version ?? '0.3.0',
       defaultApiVersion: APP_CONFIG.defaultApiVersion,
       supportedApiVersions: APP_CONFIG.supportedApiVersions,
       supportedPlatforms: APP_CONFIG.platforms,
       registryValid: registryValidation.valid,
       modules,
     });
+  });
+
+  router.get('/app/update-manifest', async (req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+      const manifest = await getPublicAppUpdateManifest();
+      return sendSuccess(req, res, manifest);
+    } catch (err) {
+      next(err);
+    }
   });
 
   // --- Module 001: Authentication & Session Routes ---
@@ -689,7 +733,9 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         principal,
         memberships,
         permissions,
-        modules: getAuthoritativeModules(),
+        modules: getAuthoritativeModules().filter((mod) =>
+          isModuleVisibleForRole(mod.id, principal.platformRole),
+        ),
       });
     } catch (err) {
       next(err);
@@ -820,11 +866,32 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         }
 
         await syncRbacDefinitionsToDatabase().catch(() => undefined);
-        const updated = await assignUserPlatformRole({
-          targetUserId: parsed.data.userId,
-          newRole: parsed.data.role,
-          assignedByUserId: Number(principal.userId),
-        });
+        let updated;
+        try {
+          updated = await assignUserPlatformRole({
+            targetUserId: parsed.data.userId,
+            newRole: parsed.data.role,
+            assignedByUserId: Number(principal.userId),
+          });
+        } catch (roleErr) {
+          if (
+            roleErr instanceof Error &&
+            roleErr.message === 'LOCKED_SUPER_ADMIN_IMMUTABLE'
+          ) {
+            throw new AuthorizationError(
+              `The default Super Admin account (${LOCKED_SUPER_ADMIN_EMAIL}) is permanent and its role cannot be modified.`,
+            );
+          }
+          if (
+            roleErr instanceof Error &&
+            roleErr.message === 'LOCKED_SUPER_ADMIN_EXCLUSIVE'
+          ) {
+            throw new AuthorizationError(
+              `Only ${LOCKED_SUPER_ADMIN_EMAIL} is authorized to hold the Super Admin role.`,
+            );
+          }
+          throw roleErr;
+        }
 
         if (!updated) {
           throw new NotFoundError('Target user account was not found.');
@@ -934,7 +1001,9 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
         }
 
         const moduleAuthEntries = await Promise.all(
-          getAuthoritativeModules().map(async (mod) => {
+          getAuthoritativeModules()
+            .filter((mod) => isModuleVisibleForRole(mod.id, effectiveRole))
+            .map(async (mod) => {
             const rolePermitted = mod.requiredPermissions.every((perm) =>
               authorizationService.hasPermission(effectiveRole, perm),
             );
@@ -1186,64 +1255,14 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           requestId: req.requestId,
         }).catch(() => undefined);
 
-        const orgNotification = await dispatchRegistrationEmailNotification({
-          organizationId: Number(registered.organization.id),
-          eventType: 'org.registered',
-          recipientEmail: registered.organization.contactEmail ?? parsed.data.contactEmail,
-          subject: `Organization Registered: ${registered.organization.name} (${registered.organization.orgUid ?? registered.organization.code})`,
-          bodyText: `Organization "${registered.organization.name}" has been registered on M2 Report with UID ${registered.organization.orgUid ?? registered.organization.code}.`,
-          assignedUid: registered.organization.orgUid ?? null,
-          metadata: {
-            organizationCode: registered.organization.code,
-            orgPrefix: registered.organization.orgPrefix ?? null,
-          },
-        }).catch(() => null);
-
-        const activationUrl =
-          registered.activationRequired && registered.rawInviteToken
-            ? buildActivationUrl(registered.rawInviteToken)
-            : null;
-
-        const adminNotification = registered.initialAdminCreatedNew
-          ? await dispatchRegistrationEmailNotification({
-              organizationId: Number(registered.organization.id),
-              userId: Number(registered.primaryAdmin.userId),
-              invitationId: registered.invitationId
-                ? Number(registered.invitationId)
-                : undefined,
-              eventType: 'company_admin.created',
-              recipientEmail: registered.primaryAdmin.email,
-              subject: registered.activationRequired
-                ? `Activate Your M2 Report Team Admin Account (${registered.primaryAdmin.assignedUid ?? registered.organization.orgUid})`
-                : `Team Admin Account Created (${registered.primaryAdmin.assignedUid ?? registered.organization.orgUid})`,
-              bodyText: activationUrl
-                ? buildM2ActivationEmailBody({
-                    recipientName: registered.primaryAdmin.displayName,
-                    organizationName: registered.organization.name,
-                    roleLabel: 'Team Admin',
-                    assignedUid: registered.primaryAdmin.assignedUid ?? null,
-                    activationUrl,
-                    expiresAt: registered.inviteExpiresAt ?? '',
-                  })
-                : `Your M2 Report Team Admin account for "${registered.organization.name}" is ready. Assigned UID: ${registered.primaryAdmin.assignedUid ?? 'Assigned'}. Sign in using your assigned UID or Login ID and update your password on first login.`,
-              assignedUid: registered.primaryAdmin.assignedUid ?? null,
-              metadata: {
-                loginId: registered.primaryAdmin.loginId ?? null,
-                activationRequired: registered.activationRequired,
-                requiresPasswordChange: Boolean(registered.temporaryPassword),
-                expiresAt: registered.inviteExpiresAt ?? null,
-              },
-            }).catch(() => null)
-          : null;
-
         return sendSuccess(
           req,
           res,
           {
             ...registered,
             notifications: {
-              organization: orgNotification,
-              companyAdmin: adminNotification,
+              organization: null,
+              companyAdmin: null,
             },
           },
           201,
@@ -1289,7 +1308,10 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     async (req, res, next) => {
       try {
         const orgId = Number(req.tenantContext!.organizationId);
-        const profile = await getOrganizationProfileById(orgId);
+        const profile = await getOrganizationProfileById(orgId, {
+          includeSuperAdminCredentialMeta:
+            req.principal!.platformRole === 'super_admin',
+        });
         if (!profile) {
           throw new NotFoundError('Organization workspace was not found.');
         }
@@ -1305,6 +1327,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:manage'),
+    requireActiveSubscriptionForTeamAdmin('organization.update'),
     async (req, res, next) => {
       try {
         const principal = req.principal!;
@@ -1561,6 +1584,64 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     },
   );
 
+  router.post(
+    '/organizations/:organizationId/reset-admin-credentials',
+    requireAuth,
+    requirePermission('platform:manage'),
+    async (req, res, next) => {
+      try {
+        const orgIdNum = Number(req.params.organizationId);
+        if (!Number.isInteger(orgIdNum) || orgIdNum <= 0) {
+          throw new ValidationError('Invalid organization identifier.');
+        }
+
+        const parsed = ResetOrgAdminCredentialsSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError(
+            'Invalid password reset payload.',
+            parsed.error.issues.map((issue) => ({
+              field: issue.path.join('.'),
+              message: issue.message,
+            })),
+          );
+        }
+
+        const principal = req.principal!;
+        let result;
+        try {
+          result = await resetOrganizationPrimaryAdminCredentials({
+            organizationId: orgIdNum,
+            mode: parsed.data.mode,
+            newPassword: parsed.data.newPassword ?? null,
+            actorUserId: Number(principal.userId),
+          });
+        } catch (domainErr) {
+          mapOrganizationDomainError(domainErr);
+        }
+
+        await recordOrganizationAuditEvent({
+          organizationId: orgIdNum,
+          actorUserId: Number(principal.userId),
+          actorRole: principal.platformRole,
+          action: 'organization.admin_credentials_reset',
+          result: 'success',
+          targetType: 'user',
+          targetId: result.primaryAdmin.userId,
+          details: {
+            resetMode: result.mode,
+            revokedSessions: result.revokedSessions,
+            orgUid: result.orgUid,
+          },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+
+        return sendSuccess(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.delete(
     '/organizations/:organizationId',
     requireAuth,
@@ -1579,6 +1660,8 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
               : typeof req.query.mode === 'string'
                 ? req.query.mode
                 : 'delete',
+          force:
+            req.body?.force === true || req.query.force === 'true',
           reason:
             typeof req.body?.reason === 'string'
               ? req.body.reason
@@ -1603,6 +1686,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           outcome = await deleteOrArchiveOrganization({
             organizationId: orgIdNum,
             mode: parsed.data.mode,
+            force: parsed.data.force,
             reason: parsed.data.reason ?? null,
             actorUserId: Number(principal.userId),
           });
@@ -1624,6 +1708,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           details: {
             orgUid: outcome.organization.orgUid ?? null,
             outcome: outcome.outcome,
+            force: parsed.data.force,
             reason: parsed.data.reason ?? null,
             protectedRecordCount: outcome.impact.protectedRecordCount,
           },
@@ -1835,6 +1920,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:manage'),
+    requireActiveSubscriptionForTeamAdmin('org_profile.update'),
     async (req, res, next) => {
       try {
         const principal = req.principal!;
@@ -1921,6 +2007,18 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           requestId: req.requestId,
         }).catch(() => undefined);
 
+        await notifyOrganizationAdminsEvent({
+          organizationId: orgId,
+          category: 'organization',
+          referenceType: 'organization',
+          referenceId: updated.id,
+          targetView: 'org_profile',
+          eventType: 'org.updated',
+          title: 'Organization profile updated',
+          message: `Organization profile details were updated (${Object.keys(parsed.data).join(', ') || 'contact info'}).`,
+          dedupePrefix: `org_upd:${orgId}:${Date.now()}`,
+        }).catch(() => undefined);
+
         return sendSuccess(req, res, updated);
       } catch (err) {
         next(err);
@@ -1933,6 +2031,7 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
     requireAuth,
     resolveTenantContext({ required: true, requireActive: true }),
     requirePermission('org:settings:manage'),
+    requireActiveSubscriptionForTeamAdmin('org_settings.update'),
     async (req, res, next) => {
       try {
         const parsed = UpdateOrganizationSettingsSchema.safeParse(req.body);
@@ -1970,6 +2069,18 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
           targetId: String(orgId),
           details: { updatedFields: Object.keys(parsed.data) },
           requestId: req.requestId,
+        }).catch(() => undefined);
+
+        await notifyOrganizationAdminsEvent({
+          organizationId: orgId,
+          category: 'organization',
+          referenceType: 'organization_settings',
+          referenceId: String(orgId),
+          targetView: 'org_profile',
+          eventType: 'org.updated',
+          title: 'Organization workspace settings updated',
+          message: `Workspace settings were updated (${Object.keys(parsed.data).join(', ') || 'configuration'}).`,
+          dedupePrefix: `org_set:${orgId}:${Date.now()}`,
         }).catch(() => undefined);
 
         return sendSuccess(req, res, settings);
@@ -2085,6 +2196,15 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
 
   // --- Module 012: Security, Audit & Monitoring Engine ---
   router.use(createSecurityRouter());
+
+  // --- Module 013: M2 Alpha Support Background Services ---
+  router.use(createAlphaRouter());
+
+  // --- M2R-SUBSCRIPTION-TERMS-018: Terms & Conditions & Consent ---
+  router.use(createTermsRouter());
+
+  // --- M2R-MANUAL-SUBSCRIPTION-019: Manual Subscription Renewal & Change Plan Requests ---
+  router.use(createSubscriptionRequestRouter());
 
   return router;
 }

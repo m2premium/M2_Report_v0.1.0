@@ -343,122 +343,56 @@ describe('M2R-ORG-LOGIN-UID-005: First Email Login vs Subsequent Organization UI
     });
   }, 25_000);
 
-  it('T1-T4: Blocks pre-activation Org UID login, allows Organization Email first login atomically, rejects repeated Email login afterward, and requires UID-only', async () => {
-    // 1. Pre-first-login attempt with Organization UID MUST fail (403)
+  it('T1-T4: Enforces immediate Organization UID-only login for Team Admin, rejects email sign-in, and skips password-change prompt', async () => {
+    // 1. Organization Email login MUST be rejected (403) even immediately after registration
+    await expect(
+      postLogin({
+        identifier: orgAEmail,
+        password: orgAInitialPassword,
+        accessScope: 'team_admin',
+        loginStage: 'first_login',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    await expect(
+      postLogin({
+        identifier: orgAEmail,
+        password: orgAInitialPassword,
+        accessScope: 'team_admin',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+
+    // Wrong password on Org UID login MUST return 401
     await expect(
       postLogin({
         identifier: orgAUid,
-        password: orgAInitialPassword,
+        password: 'WrongPassword#123',
         accessScope: 'team_admin',
         loginStage: 'regular',
       }),
-    ).rejects.toMatchObject({ status: 403 });
-
-    await expect(
-      postLogin({
-        identifier: orgAUid,
-        password: orgAInitialPassword,
-        accessScope: 'team_admin',
-      }),
-    ).rejects.toMatchObject({ status: 403 });
-
-    // Wrong password on first email login MUST return 401 and leave firstLoginCompletedAt unset
-    await expect(
-      postLogin({
-        identifier: orgAEmail,
-        password: 'WrongPassword#123',
-        accessScope: 'team_admin',
-        loginStage: 'first_login',
-      }),
     ).rejects.toMatchObject({ status: 401 });
 
-    const [beforeVerifyRow] = await db
-      .select({ firstLoginCompletedAt: organizations.firstLoginCompletedAt })
-      .from(organizations)
-      .where(eq(organizations.id, Number(orgAId)))
-      .limit(1);
-    expect(beforeVerifyRow?.firstLoginCompletedAt).toBeNull();
-
-    // 2. Concurrent first-login email calls: strictly ONE verifies and succeeds, the other MUST be blocked
-    const firstResults = await Promise.allSettled([
-      postLogin({
-        identifier: orgAEmail,
-        password: orgAInitialPassword,
-        accessScope: 'team_admin',
-        loginStage: 'first_login',
-      }),
-      postLogin({
-        identifier: orgAEmail,
-        password: orgAInitialPassword,
-        accessScope: 'team_admin',
-        loginStage: 'first_login',
-      }),
-    ]);
-
-    const fulfilled = firstResults.filter((r) => r.status === 'fulfilled');
-    const rejected = firstResults.filter((r) => r.status === 'rejected');
-    expect(fulfilled.length).toBe(1);
-    expect(rejected.length).toBe(1);
-
-    const firstSuccess = fulfilled[0] as PromiseFulfilledResult<
-      Awaited<ReturnType<typeof postLogin>>
-    >;
-    expect(firstSuccess.value.data.firstLoginVerifiedNow).toBe(true);
-    expect(firstSuccess.value.data.permanentOrgUid).toBe(orgAUid);
-    expect(firstSuccess.value.data.principal.optionalPasswordChange).toBe(true);
-    expect(firstSuccess.value.data.memberships[0]?.firstLoginCompletedAt).toBeTruthy();
-
-    // 3. Repeated Organization Email login after activation MUST be blocked (403)
-    await expect(
-      postLogin({
-        identifier: orgAEmail,
-        password: orgAInitialPassword,
-        accessScope: 'team_admin',
-      }),
-    ).rejects.toMatchObject({ status: 403 });
-
-    await expect(
-      postLogin({
-        identifier: orgAEmail,
-        password: orgAInitialPassword,
-        accessScope: 'team_admin',
-        loginStage: 'first_login',
-      }),
-    ).rejects.toMatchObject({ status: 403 });
-
-    // Audit log must record organization.first_login_verified with zero plaintext passwords
-    const verifyAudits = await db
-      .select()
-      .from(organizationAuditEvents)
-      .where(
-        and(
-          eq(organizationAuditEvents.organizationId, Number(orgAId)),
-          eq(organizationAuditEvents.action, 'organization.first_login_verified'),
-        ),
-      );
-    expect(verifyAudits.length).toBe(1);
-    expect(JSON.stringify(verifyAudits[0]?.details ?? {})).not.toContain(
-      orgAInitialPassword,
-    );
-
-    // 4. Optional password change -> Continue Without Changing preserves initial password for subsequent Org UID login
-    const orgAClient = new M2ApiClient({
-      baseUrl,
-      getAccessToken: () => firstSuccess.value.data.token,
-      getOrganizationId: () => orgAId,
+    // 2. Immediate login with Organization UID + Initial Password succeeds with zero forced/optional change
+    const uidLogin = await postLogin({
+      identifier: orgAUid,
+      password: orgAInitialPassword,
+      accessScope: 'team_admin',
+      loginStage: 'regular',
     });
-    await orgAClient.post('/auth/first-login/continue', {});
+    expect(uidLogin.data.memberships[0]?.organizationId).toBe(orgAId);
+    expect(uidLogin.data.permanentOrgUid).toBe(orgAUid);
+    expect(uidLogin.data.principal.mustChangePassword).toBe(false);
+    expect(uidLogin.data.principal.optionalPasswordChange).toBe(false);
+    expect(uidLogin.data.memberships[0]?.firstLoginCompletedAt).toBeTruthy();
 
-    // Even after skipping password change, Organization Email MUST remain blocked
-    await expect(
-      postLogin({
-        identifier: orgAEmail,
-        password: orgAInitialPassword,
-        accessScope: 'team_admin',
-      }),
-    ).rejects.toMatchObject({ status: 403 });
+    // 3. No Team Admin registration email notification should have been queued
+    const orgNotifs = await db
+      .select()
+      .from(registrationNotifications)
+      .where(eq(registrationNotifications.organizationId, Number(orgAId)));
+    expect(orgNotifs.length).toBe(0);
 
-    // Subsequent login with ONLY Organization UID + Initial Password succeeds without email!
+    // 4. Subsequent login with ONLY Organization UID + Initial Password continues to succeed
     const subsequentUidLogin = await postLogin({
       identifier: orgAUid,
       password: orgAInitialPassword,
@@ -466,19 +400,18 @@ describe('M2R-ORG-LOGIN-UID-005: First Email Login vs Subsequent Organization UI
       loginStage: 'regular',
     });
     expect(subsequentUidLogin.data.memberships[0]?.organizationId).toBe(orgAId);
+    expect(subsequentUidLogin.data.principal.mustChangePassword).toBe(false);
     expect(subsequentUidLogin.data.principal.optionalPasswordChange).toBe(false);
-    expect(subsequentUidLogin.data.firstLoginVerifiedNow).toBe(false);
   }, 25_000);
 
   it('T5-T8: Supports Change Password flow for subsequent UID logins, keeps Org UID/Email immutable, and prevents cross-tenant access', async () => {
-    // Org B: First login via Organization Email + Initial Password
+    // Org B: Immediate login via Organization UID + Initial Password
     const firstB = await postLogin({
-      identifier: orgBEmail,
+      identifier: orgBUid,
       password: orgBInitialPassword,
       accessScope: 'team_admin',
-      loginStage: 'first_login',
+      loginStage: 'regular',
     });
-    expect(firstB.data.firstLoginVerifiedNow).toBe(true);
     expect(firstB.data.permanentOrgUid).toBe(orgBUid);
 
     // Org B Admin chooses Change Password after first login
