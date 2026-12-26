@@ -5,7 +5,9 @@ import {
   eq,
   gte,
   inArray,
+  isNull,
   lte,
+  ne,
   or,
 } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
@@ -304,6 +306,7 @@ export async function getReportingMetadataForActor(input: {
             status: organizations.status,
           })
           .from(organizations)
+          .where(isNull(organizations.deletedAt))
           .orderBy(organizations.name)
       : input.tenantOrganizationId !== null
         ? await db
@@ -314,7 +317,12 @@ export async function getReportingMetadataForActor(input: {
               status: organizations.status,
             })
             .from(organizations)
-            .where(eq(organizations.id, input.tenantOrganizationId))
+            .where(
+              and(
+                eq(organizations.id, input.tenantOrganizationId),
+                isNull(organizations.deletedAt),
+              ),
+            )
         : [];
 
   const memberRows =
@@ -491,6 +499,7 @@ async function computeReportDataset(input: {
             await db
               .select({ id: organizations.id, name: organizations.name })
               .from(organizations)
+              .where(isNull(organizations.deletedAt))
           ).map((o) => [o.id, o.name]),
         )
       : null;
@@ -621,6 +630,7 @@ async function computeReportDataset(input: {
     }
 
     const conds = [
+      ne(collectRecords.status, 'DELETED'),
       gte(collectRecords.createdAt, input.fromDate),
       lte(collectRecords.createdAt, input.toDate),
     ];
@@ -745,6 +755,8 @@ async function computeReportDataset(input: {
 
     const conds = [
       inArray(submissions.status, targetStatuses),
+      isNull(submissions.deletedAt),
+      isNull(submissions.archivedAt),
       gte(submissions.createdAt, input.fromDate),
       lte(submissions.createdAt, input.toDate),
     ];
@@ -1480,7 +1492,12 @@ export async function executeUnifiedReport(input: {
     const [orgRow] = await db
       .select({ name: organizations.name, code: organizations.code })
       .from(organizations)
-      .where(eq(organizations.id, organizationId))
+      .where(
+        and(
+          eq(organizations.id, organizationId),
+          isNull(organizations.deletedAt),
+        ),
+      )
       .limit(1);
     if (!orgRow) {
       throw new NotFoundError('Selected organization was not found.');

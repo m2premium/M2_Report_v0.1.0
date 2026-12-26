@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../../db/index.ts';
 import {
   attendanceSessions,
@@ -228,8 +228,22 @@ export async function inspectAllModulesHealth(input: {
         ? db
             .select({ total: count() })
             .from(submissions)
-            .where(eq(submissions.organizationId, organizationId))
-        : db.select({ total: count() }).from(submissions),
+            .where(
+              and(
+                eq(submissions.organizationId, organizationId),
+                isNull(submissions.deletedAt),
+                isNull(submissions.archivedAt),
+              ),
+            )
+        : db
+            .select({ total: count() })
+            .from(submissions)
+            .where(
+              and(
+                isNull(submissions.deletedAt),
+                isNull(submissions.archivedAt),
+              ),
+            ),
       organizationId !== null
         ? db
             .select({ total: count() })
@@ -237,19 +251,35 @@ export async function inspectAllModulesHealth(input: {
             .where(
               and(
                 eq(submissions.organizationId, organizationId),
-                eq(submissions.status, 'FAILED'),
+                eq(submissions.status, 'FORWARD_FAILED'),
+                isNull(submissions.deletedAt),
+                isNull(submissions.archivedAt),
               ),
             )
         : db
             .select({ total: count() })
             .from(submissions)
-            .where(eq(submissions.status, 'FAILED')),
+            .where(
+              and(
+                eq(submissions.status, 'FORWARD_FAILED'),
+                isNull(submissions.deletedAt),
+                isNull(submissions.archivedAt),
+              ),
+            ),
       organizationId !== null
         ? db
             .select({ total: count() })
             .from(storedFiles)
-            .where(eq(storedFiles.organizationId, organizationId))
-        : db.select({ total: count() }).from(storedFiles),
+            .where(
+              and(
+                eq(storedFiles.organizationId, organizationId),
+                eq(storedFiles.status, 'ACTIVE'),
+              ),
+            )
+        : db
+            .select({ total: count() })
+            .from(storedFiles)
+            .where(eq(storedFiles.status, 'ACTIVE')),
       organizationId !== null
         ? db
             .select({ total: count() })
@@ -308,14 +338,30 @@ export async function inspectAllModulesHealth(input: {
         ? db
             .select({ total: count() })
             .from(collectForms)
-            .where(eq(collectForms.organizationId, organizationId))
-        : db.select({ total: count() }).from(collectForms),
+            .where(
+              and(
+                eq(collectForms.organizationId, organizationId),
+                ne(collectForms.status, 'ARCHIVED'),
+              ),
+            )
+        : db
+            .select({ total: count() })
+            .from(collectForms)
+            .where(ne(collectForms.status, 'ARCHIVED')),
       organizationId !== null
         ? db
             .select({ total: count() })
             .from(collectRecords)
-            .where(eq(collectRecords.organizationId, organizationId))
-        : db.select({ total: count() }).from(collectRecords),
+            .where(
+              and(
+                eq(collectRecords.organizationId, organizationId),
+                ne(collectRecords.status, 'DELETED'),
+              ),
+            )
+        : db
+            .select({ total: count() })
+            .from(collectRecords)
+            .where(ne(collectRecords.status, 'DELETED')),
       organizationId !== null
         ? db
             .select({ total: count() })

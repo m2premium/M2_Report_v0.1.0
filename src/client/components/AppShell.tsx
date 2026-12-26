@@ -472,7 +472,7 @@ export function AppShell({
     const collapsed = !isMobileDrawer && sidebarCollapsed;
     return (
       <div
-        data-role-sidebar=""
+        data-role-sidebar={effectiveRole}
         className="m2-gradient-sidebar flex flex-col h-full select-none"
       >
         {/* Brand Header */}
@@ -1225,7 +1225,10 @@ export function AppShell({
                 <span className="relative inline-flex items-center justify-center">
                   <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                   {item.id === 'chat' && unreadChatCount > 0 ? (
-                    <span className="absolute -top-1.5 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold flex items-center justify-center">
+                    <span
+                      data-status-dot="true"
+                      className="absolute -top-1.5 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-rose-600 text-white text-[9px] font-mono font-bold flex items-center justify-center"
+                    >
                       {unreadChatCount > 9 ? '9+' : unreadChatCount}
                     </span>
                   ) : null}

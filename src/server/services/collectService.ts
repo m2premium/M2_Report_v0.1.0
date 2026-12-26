@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, count, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   checkCollectFormUpdatesForClient,
@@ -353,7 +353,12 @@ export async function listPlatformFormsForSuperAdmin(): Promise<
         total: count(),
       })
       .from(collectRecords)
-      .where(inArray(collectRecords.formId, formIds))
+      .where(
+        and(
+          inArray(collectRecords.formId, formIds),
+          ne(collectRecords.status, 'DELETED'),
+        ),
+      )
       .groupBy(collectRecords.formId),
     versionIds.length > 0
       ? db

@@ -25,6 +25,10 @@ import { ChangePasswordGate } from './client/components/ChangePasswordGate.tsx';
 import { SubscriptionRecoveryPortal } from './client/components/SubscriptionRecoveryPortal.tsx';
 import { TermsAcceptanceGate } from './client/components/TermsAcceptanceGate.tsx';
 import { LoginView, type LoginPortal } from './client/components/LoginView.tsx';
+import {
+  M2_REPORT_SPLASH_CONFIG,
+  M2SplashScreen,
+} from './client/components/M2SplashScreen.tsx';
 import { ModuleCard } from './client/components/ModuleCard.tsx';
 import { ErrorState, LoadingState } from './client/components/StateViews.tsx';
 import {
@@ -330,6 +334,7 @@ function UnauthenticatedShell({
             <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2 sm:gap-3">
               <button
                 type="button"
+                data-role-login-btn="org_user"
                 onClick={() => onOpenLogin('user')}
                 className="m2-tactile-btn min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer whitespace-nowrap"
               >
@@ -339,6 +344,7 @@ function UnauthenticatedShell({
 
               <button
                 type="button"
+                data-role-login-btn="org_admin"
                 onClick={() => onOpenLogin('team_admin')}
                 className="m2-tactile-btn min-h-[42px] sm:min-h-[44px] px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer whitespace-nowrap"
               >
@@ -349,6 +355,7 @@ function UnauthenticatedShell({
 
             <button
               type="button"
+              data-role-login-btn="super_admin"
               onClick={onOpenSuperAdminLogin}
               className="m2-tactile-btn w-full min-h-[42px] sm:min-h-[46px] px-4 sm:px-5 py-2 text-xs sm:text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
             >
@@ -781,8 +788,27 @@ function AuthenticatedWorkspace({
   );
 }
 
+const SPLASH_ENTERED_STORAGE_KEY = 'm2_report_splash_entered_v1';
+
 function PlatformRouter() {
   const { isAuthenticated, authLoading, sessionExpiredMessage } = usePlatform();
+
+  const [splashEntered, setSplashEntered] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(SPLASH_ENTERED_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleEnterPortal = useCallback(() => {
+    try {
+      window.sessionStorage.setItem(SPLASH_ENTERED_STORAGE_KEY, '1');
+    } catch {
+      // Ignore storage access errors in restricted browsing contexts.
+    }
+    setSplashEntered(true);
+  }, []);
 
   const [isRegisterRoute, setIsRegisterRoute] = useState<boolean>(
     () => (window.location.pathname.replace(/\/+$/, '') || '/') === '/register',
@@ -961,6 +987,14 @@ function PlatformRouter() {
               }
             }
           }}
+        />
+      );
+    }
+    if (!splashEntered) {
+      return (
+        <M2SplashScreen
+          config={M2_REPORT_SPLASH_CONFIG}
+          onEnterPortal={handleEnterPortal}
         />
       );
     }

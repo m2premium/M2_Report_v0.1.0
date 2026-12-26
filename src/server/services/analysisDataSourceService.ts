@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
-import { and, asc, desc, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   collectFormAssignments,
@@ -536,6 +536,8 @@ export async function listAvailableDataSources(input: {
       and(
         eq(submissions.organizationId, input.organizationId),
         inArray(submissions.status, APPROVED_STATUSES),
+        isNull(submissions.deletedAt),
+        isNull(submissions.archivedAt),
       ),
     );
 
@@ -910,6 +912,8 @@ export async function loadAnalysisDataset(input: {
         and(
           eq(submissions.organizationId, input.organizationId),
           inArray(submissions.status, APPROVED_STATUSES),
+          isNull(submissions.deletedAt),
+          isNull(submissions.archivedAt),
         ),
       )
       .orderBy(asc(submissions.id))

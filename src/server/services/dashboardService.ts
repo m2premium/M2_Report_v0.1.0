@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, or } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { buildActorScopeKey } from '../../db/reportingRepository.ts';
 import {
@@ -227,6 +227,7 @@ export async function getSuperAdminDashboardData(input: {
       registeredAt: organizations.registeredAt,
     })
     .from(organizations)
+    .where(isNull(organizations.deletedAt))
     .orderBy(desc(organizations.registeredAt));
 
   if (selectedOrgId !== null && !allOrgs.some((o) => o.id === selectedOrgId)) {
@@ -237,52 +238,95 @@ export async function getSuperAdminDashboardData(input: {
   const scopedOrgs = selectedOrgId
     ? allOrgs.filter((o) => o.id === selectedOrgId)
     : allOrgs;
+  const scopedOrgIds = scopedOrgs.map((o) => o.id);
 
   const orgsInRange = scopedOrgs.filter(
     (o) => o.registeredAt >= fromDate && o.registeredAt <= toDate,
   );
 
-  // Users (if org filtered, inspect memberships in that org; otherwise platform users)
-  const userRows =
-    selectedOrgId !== null
-      ? await db
-          .select({
-            id: users.id,
-            accountStatus: users.accountStatus,
-            membershipStatus: organizationMemberships.status,
-            createdAt: users.createdAt,
-          })
-          .from(organizationMemberships)
-          .innerJoin(users, eq(organizationMemberships.userId, users.id))
-          .where(eq(organizationMemberships.organizationId, selectedOrgId))
-      : await db
-          .select({
-            id: users.id,
-            accountStatus: users.accountStatus,
-            createdAt: users.createdAt,
-          })
-          .from(users);
+  // Users: strictly deduplicated real users belonging to non-deleted org(s) plus platform Super Admins.
+  let userRows: {
+    id: number;
+    accountStatus: string;
+    membershipStatus?: string;
+    createdAt: Date;
+  }[] = [];
+
+  if (selectedOrgId !== null) {
+    userRows = await db
+      .select({
+        id: users.id,
+        accountStatus: users.accountStatus,
+        membershipStatus: organizationMemberships.status,
+        createdAt: users.createdAt,
+      })
+      .from(organizationMemberships)
+      .innerJoin(users, eq(organizationMemberships.userId, users.id))
+      .where(eq(organizationMemberships.organizationId, selectedOrgId));
+  } else {
+    const [superAdminRows, activeOrgMemberRows] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          accountStatus: users.accountStatus,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .where(eq(users.platformRole, 'super_admin')),
+      scopedOrgIds.length > 0
+        ? db
+            .select({
+              id: users.id,
+              accountStatus: users.accountStatus,
+              membershipStatus: organizationMemberships.status,
+              createdAt: users.createdAt,
+            })
+            .from(organizationMemberships)
+            .innerJoin(users, eq(organizationMemberships.userId, users.id))
+            .where(inArray(organizationMemberships.organizationId, scopedOrgIds))
+        : Promise.resolve([]),
+    ]);
+    const dedupUsers = new Map<
+      number,
+      {
+        id: number;
+        accountStatus: string;
+        membershipStatus?: string;
+        createdAt: Date;
+      }
+    >();
+    for (const sa of superAdminRows) {
+      dedupUsers.set(sa.id, sa);
+    }
+    for (const member of activeOrgMemberRows) {
+      const existing = dedupUsers.get(member.id);
+      if (!existing || existing.membershipStatus !== 'active') {
+        dedupUsers.set(member.id, member);
+      }
+    }
+    userRows = Array.from(dedupUsers.values());
+  }
 
   const usersInRange = userRows.filter(
     (u) => u.createdAt >= fromDate && u.createdAt <= toDate,
   );
   const activeUsersCount = userRows.filter((u) => {
-    if ('membershipStatus' in u) {
+    if (u.membershipStatus !== undefined) {
       return u.accountStatus === 'active' && u.membershipStatus === 'active';
     }
     return u.accountStatus === 'active';
   }).length;
 
-  // Subscriptions & Approvals
-  const subConditions = selectedOrgId
-    ? [eq(organizationSubscriptions.organizationId, selectedOrgId)]
-    : [];
-  const subRows = await db
-    .select({
-      status: organizationSubscriptions.status,
-    })
-    .from(organizationSubscriptions)
-    .where(subConditions.length > 0 ? and(...subConditions) : undefined);
+  // Subscriptions & Approvals (scoped strictly to non-deleted organizations)
+  const subRows =
+    scopedOrgIds.length > 0
+      ? await db
+          .select({
+            status: organizationSubscriptions.status,
+          })
+          .from(organizationSubscriptions)
+          .where(inArray(organizationSubscriptions.organizationId, scopedOrgIds))
+      : [];
 
   const subBreakdownMap = new Map<string, number>();
   for (const s of subRows) {
@@ -292,95 +336,102 @@ export async function getSuperAdminDashboardData(input: {
     ([status, count]) => ({ status, count }),
   );
 
-  const pendingSubApprovalsRows = await db
-    .select({ id: subscriptionApprovals.id })
-    .from(subscriptionApprovals)
-    .where(
-      selectedOrgId
-        ? and(
-            eq(subscriptionApprovals.organizationId, selectedOrgId),
-            eq(subscriptionApprovals.decision, 'PENDING'),
+  const pendingSubApprovalsRows =
+    scopedOrgIds.length > 0
+      ? await db
+          .select({ id: subscriptionApprovals.id })
+          .from(subscriptionApprovals)
+          .where(
+            and(
+              inArray(subscriptionApprovals.organizationId, scopedOrgIds),
+              eq(subscriptionApprovals.decision, 'PENDING'),
+            ),
           )
-        : eq(subscriptionApprovals.decision, 'PENDING'),
-    );
+      : [];
 
-  // Validation jobs in range
-  const valConditions = [
-    gte(validationJobs.createdAt, fromDate),
-    lte(validationJobs.createdAt, toDate),
-  ];
-  if (selectedOrgId !== null) {
-    valConditions.push(eq(validationJobs.organizationId, selectedOrgId));
-  }
-  const valRows = moduleMatchesFilter(filterModule, 'm2-validation')
-    ? await db
-        .select({
-          id: validationJobs.id,
-          status: validationJobs.status,
-          validCount: validationJobs.validCount,
-          failedCount: validationJobs.failedCount,
-          createdAt: validationJobs.createdAt,
-        })
-        .from(validationJobs)
-        .where(and(...valConditions))
-    : [];
+  // Validation jobs in range (scoped to non-deleted organizations)
+  const valRows =
+    scopedOrgIds.length > 0 && moduleMatchesFilter(filterModule, 'm2-validation')
+      ? await db
+          .select({
+            id: validationJobs.id,
+            status: validationJobs.status,
+            validCount: validationJobs.validCount,
+            failedCount: validationJobs.failedCount,
+            createdAt: validationJobs.createdAt,
+          })
+          .from(validationJobs)
+          .where(
+            and(
+              inArray(validationJobs.organizationId, scopedOrgIds),
+              gte(validationJobs.createdAt, fromDate),
+              lte(validationJobs.createdAt, toDate),
+            ),
+          )
+      : [];
 
-  // Collect records in range
-  const colConditions = [
-    gte(collectRecords.createdAt, fromDate),
-    lte(collectRecords.createdAt, toDate),
-  ];
-  if (selectedOrgId !== null) {
-    colConditions.push(eq(collectRecords.organizationId, selectedOrgId));
-  }
-  const collectRows = moduleMatchesFilter(filterModule, 'm2-collect')
-    ? await db
-        .select({
-          id: collectRecords.id,
-          createdAt: collectRecords.createdAt,
-        })
-        .from(collectRecords)
-        .where(and(...colConditions))
-    : [];
+  // Collect records in range (exclude DELETED records and deleted orgs)
+  const collectRows =
+    scopedOrgIds.length > 0 && moduleMatchesFilter(filterModule, 'm2-collect')
+      ? await db
+          .select({
+            id: collectRecords.id,
+            createdAt: collectRecords.createdAt,
+          })
+          .from(collectRecords)
+          .where(
+            and(
+              inArray(collectRecords.organizationId, scopedOrgIds),
+              ne(collectRecords.status, 'DELETED'),
+              gte(collectRecords.createdAt, fromDate),
+              lte(collectRecords.createdAt, toDate),
+            ),
+          )
+      : [];
 
-  // Analysis reports (saved_analyses) in range
-  const anaConditions = [
-    gte(savedAnalyses.createdAt, fromDate),
-    lte(savedAnalyses.createdAt, toDate),
-  ];
-  if (selectedOrgId !== null) {
-    anaConditions.push(eq(savedAnalyses.organizationId, selectedOrgId));
-  }
-  const analysisRows = moduleMatchesFilter(filterModule, 'm2-analysis')
-    ? await db
-        .select({
-          id: savedAnalyses.id,
-          createdAt: savedAnalyses.createdAt,
-        })
-        .from(savedAnalyses)
-        .where(and(...anaConditions))
-    : [];
+  // Analysis reports (saved_analyses) in range (scoped to non-deleted organizations)
+  const analysisRows =
+    scopedOrgIds.length > 0 && moduleMatchesFilter(filterModule, 'm2-analysis')
+      ? await db
+          .select({
+            id: savedAnalyses.id,
+            createdAt: savedAnalyses.createdAt,
+          })
+          .from(savedAnalyses)
+          .where(
+            and(
+              inArray(savedAnalyses.organizationId, scopedOrgIds),
+              gte(savedAnalyses.createdAt, fromDate),
+              lte(savedAnalyses.createdAt, toDate),
+            ),
+          )
+      : [];
 
-  // Workflow submissions in range
+  // Workflow submissions in range (exclude archived/deleted submissions and deleted orgs)
   const subWorkflowConditions = [
+    isNull(submissions.deletedAt),
+    isNull(submissions.archivedAt),
     gte(submissions.createdAt, fromDate),
     lte(submissions.createdAt, toDate),
   ];
-  if (selectedOrgId !== null) {
-    subWorkflowConditions.push(eq(submissions.organizationId, selectedOrgId));
+  if (scopedOrgIds.length > 0) {
+    subWorkflowConditions.push(inArray(submissions.organizationId, scopedOrgIds));
   }
   if (filterModule !== 'all' && filterModule !== 'm2-approval') {
     subWorkflowConditions.push(eq(submissions.sourceModuleId, filterModule));
   }
-  const submissionRows = await db
-    .select({
-      id: submissions.id,
-      sourceModuleId: submissions.sourceModuleId,
-      status: submissions.status,
-      createdAt: submissions.createdAt,
-    })
-    .from(submissions)
-    .where(and(...subWorkflowConditions));
+  const submissionRows =
+    scopedOrgIds.length > 0
+      ? await db
+          .select({
+            id: submissions.id,
+            sourceModuleId: submissions.sourceModuleId,
+            status: submissions.status,
+            createdAt: submissions.createdAt,
+          })
+          .from(submissions)
+          .where(and(...subWorkflowConditions))
+      : [];
 
   // Recent platform activities (sanitized: no passwordHashes, tokens, or secrets)
   const auditConditions = [
@@ -613,7 +664,12 @@ export async function getOrgAdminDashboardData(input: {
   const [org] = await db
     .select()
     .from(organizations)
-    .where(eq(organizations.id, input.organizationId))
+    .where(
+      and(
+        eq(organizations.id, input.organizationId),
+        isNull(organizations.deletedAt),
+      ),
+    )
     .limit(1);
 
   if (!org) {
@@ -770,7 +826,7 @@ export async function getOrgAdminDashboardData(input: {
         )
     : [];
 
-  // Collect forms & records & sync logs
+  // Collect forms & records & sync logs (exclude archived forms & deleted records)
   const forms = moduleMatchesFilter(filterModule, 'm2-collect')
     ? await db
         .select({
@@ -779,7 +835,12 @@ export async function getOrgAdminDashboardData(input: {
           formCode: collectForms.formCode,
         })
         .from(collectForms)
-        .where(eq(collectForms.organizationId, input.organizationId))
+        .where(
+          and(
+            eq(collectForms.organizationId, input.organizationId),
+            ne(collectForms.status, 'ARCHIVED'),
+          ),
+        )
     : [];
 
   const collectRecs = moduleMatchesFilter(filterModule, 'm2-collect')
@@ -794,6 +855,7 @@ export async function getOrgAdminDashboardData(input: {
         .where(
           and(
             eq(collectRecords.organizationId, input.organizationId),
+            ne(collectRecords.status, 'DELETED'),
             gte(collectRecords.createdAt, fromDate),
             lte(collectRecords.createdAt, toDate),
           ),
@@ -834,9 +896,11 @@ export async function getOrgAdminDashboardData(input: {
         )
     : [];
 
-  // Submissions in organization
+  // Active submissions in organization (exclude archived and soft-deleted)
   const subConditions = [
     eq(submissions.organizationId, input.organizationId),
+    isNull(submissions.deletedAt),
+    isNull(submissions.archivedAt),
     gte(submissions.createdAt, fromDate),
     lte(submissions.createdAt, toDate),
   ];
@@ -864,11 +928,10 @@ export async function getOrgAdminDashboardData(input: {
   );
   const rejectedSubs = subRows.filter((s) => s.status === 'REJECTED');
 
-  const pendingSyncsCount =
-    collectRecs.filter((r) => r.syncState !== 'SYNCED').length +
-    syncLogs.filter(
-      (l) => l.outcome === 'CONFLICT' || l.outcome === 'ATTACHMENT_PENDING',
-    ).length;
+  // Count distinct unsynced Collect records once (never add retry sync log rows on top).
+  const pendingSyncsCount = collectRecs.filter(
+    (r) => r.syncState !== 'SYNCED',
+  ).length;
   const failedSyncsCount = syncLogs.filter(
     (l) => l.outcome === 'FAILED' || l.outcome === 'VALIDATION_FAILED',
   ).length;
@@ -1041,9 +1104,8 @@ export async function getOrgAdminDashboardData(input: {
       attendanceCurrentlyWorking: workingNowCount,
       attendanceExceptionsCount: attendanceExceptionRows.length,
       totalValidationTasks: valJobs.length,
-      totalValidationReports: subRows.filter(
-        (s) => s.sourceModuleId === 'm2-validation',
-      ).length + valJobs.length,
+      // Single source of truth: count real validation jobs without double-counting linked workflow submissions.
+      totalValidationReports: valJobs.length,
       totalCollectForms: forms.length,
       totalCollectSubmissions: collectRecs.length,
       totalAnalysisReports: analyses.length,
@@ -1187,7 +1249,12 @@ export async function getOrgUserDashboardData(input: {
   const [org] = await db
     .select()
     .from(organizations)
-    .where(eq(organizations.id, input.organizationId))
+    .where(
+      and(
+        eq(organizations.id, input.organizationId),
+        isNull(organizations.deletedAt),
+      ),
+    )
     .limit(1);
 
   if (!org) {
@@ -1288,7 +1355,7 @@ export async function getOrgUserDashboardData(input: {
     (f) => f.createdByUserId === input.actorUserId || assignedIdsSet.has(f.id),
   ).length;
 
-  // Collect records collected by this user
+  // Collect records collected by this user (exclude DELETED)
   const myCollectRecs = moduleMatchesFilter(filterModule, 'm2-collect')
     ? await db
         .select({
@@ -1301,6 +1368,7 @@ export async function getOrgUserDashboardData(input: {
           and(
             eq(collectRecords.organizationId, input.organizationId),
             eq(collectRecords.collectorUserId, input.actorUserId),
+            ne(collectRecords.status, 'DELETED'),
             gte(collectRecords.createdAt, fromDate),
             lte(collectRecords.createdAt, toDate),
           ),
@@ -1344,10 +1412,12 @@ export async function getOrgUserDashboardData(input: {
         )
     : [];
 
-  // Personal submissions
+  // Personal active submissions (exclude archived and soft-deleted)
   const mySubConditions = [
     eq(submissions.organizationId, input.organizationId),
     eq(submissions.submittedByUserId, input.actorUserId),
+    isNull(submissions.deletedAt),
+    isNull(submissions.archivedAt),
     gte(submissions.createdAt, fromDate),
     lte(submissions.createdAt, toDate),
   ];
@@ -1374,11 +1444,10 @@ export async function getOrgUserDashboardData(input: {
   );
   const myRejectedSubs = mySubs.filter((s) => s.status === 'REJECTED');
 
-  const myPendingSyncCount =
-    myCollectRecs.filter((r) => r.syncState !== 'SYNCED').length +
-    mySyncLogs.filter(
-      (l) => l.outcome === 'CONFLICT' || l.outcome === 'ATTACHMENT_PENDING',
-    ).length;
+  // Count distinct unsynced Collect records once (no retry sync log double-count).
+  const myPendingSyncCount = myCollectRecs.filter(
+    (r) => r.syncState !== 'SYNCED',
+  ).length;
   const myFailedSyncCount = mySyncLogs.filter(
     (l) => l.outcome === 'FAILED' || l.outcome === 'VALIDATION_FAILED',
   ).length;

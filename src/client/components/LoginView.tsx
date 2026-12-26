@@ -548,6 +548,10 @@ export function LoginView({
                   type="button"
                   role="tab"
                   aria-selected={orgAccessScope === 'team_admin'}
+                  data-role-login-btn="org_admin"
+                  data-role-login-inactive={
+                    orgAccessScope !== 'team_admin' ? 'true' : undefined
+                  }
                   onClick={() => {
                     setOrgAccessScope('team_admin');
                     setErrorMessage(null);
@@ -567,6 +571,10 @@ export function LoginView({
                   type="button"
                   role="tab"
                   aria-selected={orgAccessScope === 'user'}
+                  data-role-login-btn="org_user"
+                  data-role-login-inactive={
+                    orgAccessScope !== 'user' ? 'true' : undefined
+                  }
                   onClick={() => {
                     setOrgAccessScope('user');
                     setErrorMessage(null);
@@ -667,6 +675,13 @@ export function LoginView({
                 <button
                   type="submit"
                   disabled={submitting}
+                  data-role-login-btn={
+                    isSuperAdminPortal
+                      ? 'super_admin'
+                      : orgAccessScope === 'team_admin'
+                        ? 'org_admin'
+                        : 'org_user'
+                  }
                   className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {submitting ? 'Signing in...' : 'Sign In'}
@@ -784,6 +799,7 @@ export function LoginView({
                 <button
                   type="submit"
                   disabled={submitting}
+                  data-role-login-btn="super_admin"
                   className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {submitting ? 'Creating...' : 'Create Super Admin'}
@@ -819,6 +835,13 @@ export function LoginView({
                 <button
                   type="submit"
                   disabled={submitting}
+                  data-role-login-btn={
+                    isSuperAdminPortal
+                      ? 'super_admin'
+                      : orgAccessScope === 'team_admin'
+                        ? 'org_admin'
+                        : 'org_user'
+                  }
                   className="m2-tactile-btn w-full min-h-[44px] px-4 py-2 text-sm font-semibold disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {submitting ? 'Submitting...' : 'Request Reset'}

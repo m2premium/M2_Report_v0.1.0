@@ -5,7 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
   return {
     plugins: [
       react(),
@@ -14,7 +14,9 @@ export default defineConfig(() => {
         registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         devOptions: {
-          enabled: true,
+          // Development preview skips SW registration to prevent stale cached modules;
+          // production builds (`vite build`) emit the full Workbox offline service worker.
+          enabled: command !== 'serve',
           type: 'module',
         },
         manifest: {

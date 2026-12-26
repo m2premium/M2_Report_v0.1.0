@@ -74,33 +74,38 @@ export async function getScopeFreshnessSignature(input: {
   if (input.organizationId === null) {
     const result = await db.execute(sql`
       SELECT
-        (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM organizations) AS o,
+        (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM organizations WHERE deleted_at IS NULL) AS o,
         (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM users) AS u,
         (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM organization_subscriptions) AS sub,
+        (SELECT count(*) || ':' || coalesce(max(coalesce(decided_at, created_at))::text, '') FROM subscription_approvals) AS suba,
         (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM validation_jobs) AS vj,
-        (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM collect_records) AS cr,
+        (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM collect_records WHERE status <> 'DELETED') AS cr,
         (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM saved_analyses) AS sa,
-        (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM submissions) AS s,
+        (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM submissions WHERE deleted_at IS NULL AND archived_at IS NULL) AS s,
         (SELECT count(*) || ':' || coalesce(max(created_at)::text, '') FROM audit_events) AS ae
     `);
     const row = (result.rows?.[0] as Record<string, string> | undefined) ?? {};
-    return [row.o, row.u, row.sub, row.vj, row.cr, row.sa, row.s, row.ae].join('|');
+    return [row.o, row.u, row.sub, row.suba, row.vj, row.cr, row.sa, row.s, row.ae].join('|');
   }
 
   const orgId = input.organizationId;
   const result = await db.execute(sql`
     SELECT
       (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM organization_memberships WHERE organization_id = ${orgId}) AS om,
+      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM user_registration_requests WHERE organization_id = ${orgId}) AS urr,
+      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM staff_registration_links WHERE organization_id = ${orgId}) AS srl,
+      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM attendance_sessions WHERE organization_id = ${orgId}) AS ats,
+      (SELECT count(*) || ':' || coalesce(max(created_at)::text, '') FROM attendance_exceptions WHERE organization_id = ${orgId}) AS ate,
       (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM validation_jobs WHERE organization_id = ${orgId}) AS vj,
-      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM collect_forms WHERE organization_id = ${orgId}) AS cf,
-      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM collect_records WHERE organization_id = ${orgId}) AS cr,
+      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM collect_forms WHERE organization_id = ${orgId} AND status <> 'ARCHIVED') AS cf,
+      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM collect_records WHERE organization_id = ${orgId} AND status <> 'DELETED') AS cr,
       (SELECT count(*) || ':' || coalesce(max(created_at)::text, '') FROM collect_sync_logs WHERE organization_id = ${orgId}) AS csl,
       (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM saved_analyses WHERE organization_id = ${orgId}) AS sa,
-      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM submissions WHERE organization_id = ${orgId}) AS s,
+      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM submissions WHERE organization_id = ${orgId} AND deleted_at IS NULL AND archived_at IS NULL) AS s,
       (SELECT count(*) || ':' || coalesce(max(created_at)::text, '') FROM organization_audit_events WHERE organization_id = ${orgId}) AS oae
   `);
   const row = (result.rows?.[0] as Record<string, string> | undefined) ?? {};
-  return [row.om, row.vj, row.cf, row.cr, row.csl, row.sa, row.s, row.oae].join('|');
+  return [row.om, row.urr, row.srl, row.ats, row.ate, row.vj, row.cf, row.cr, row.csl, row.sa, row.s, row.oae].join('|');
 }
 
 export async function countActiveInFlightReportRuns(): Promise<number> {
