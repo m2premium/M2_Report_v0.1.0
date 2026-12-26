@@ -12,8 +12,15 @@ import {
   listSavedAnalysesForActor,
   markAnalysisRunCompleted,
   markAnalysisRunFailed,
+  setSavedAnalysisLinkedSubmission,
   updateSavedAnalysisRecord,
 } from '../../db/analysisRepository.ts';
+import {
+  createOrSaveSubmission,
+  getSubmissionDetailBundle,
+  resubmitRejectedSubmission,
+} from '../../db/submissionRepository.ts';
+import { getActiveCentralServerTransport } from './centralServerClient.ts';
 import type { PaginatedResult } from '../../shared/types/common.ts';
 import type {
   AnalysisChartConfig,
@@ -32,6 +39,8 @@ import type {
   ExportJobRecord,
   GranularPermissionCode,
   PdfFormattingOptions,
+  PlatformRole,
+  SubmissionDetailBundle,
 } from '../../shared/types/tenant.ts';
 import { AuthorizationError } from '../errors/AppError.ts';
 import {
@@ -684,6 +693,143 @@ export async function approveSavedAnalysisForOrg(input: {
   }).catch(() => undefined);
 
   return approved;
+}
+
+export async function submitSavedAnalysisForApproval(input: {
+  organizationId: number;
+  analysisId: number;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  title?: string;
+  summary?: string;
+  changeNotes?: string;
+  requestId?: string;
+}): Promise<{
+  analysis: SavedAnalysisRecord;
+  submission: SubmissionDetailBundle;
+}> {
+  const existing = await getSavedAnalysisForActor({
+    organizationId: input.organizationId,
+    analysisId: input.analysisId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+  });
+
+  const payloadSnapshot: Record<string, unknown> = {
+    analysisId: existing.id,
+    datasetSourceType: existing.datasetSourceType,
+    datasetRefId: existing.datasetRefId,
+    datasetName: existing.datasetName,
+    datasetVersion: existing.datasetVersion,
+    scope: existing.scope,
+    pivotConfig: existing.pivotConfig,
+    filterConfig: existing.filterConfig,
+    chartConfig: existing.chartConfig,
+    summary: existing.lastSummary,
+    totalSourceRows: existing.lastSummary?.totalSourceRows ?? 0,
+    filteredRows: existing.lastSummary?.filteredRows ?? 0,
+    uniqueRecords: existing.lastSummary?.uniqueRecords ?? 0,
+  };
+
+  const title = (input.title?.trim() || existing.title).slice(0, 140);
+  const summary =
+    input.summary?.trim() ||
+    existing.description ||
+    `Analysis report on "${existing.datasetName}" (${existing.lastSummary?.filteredRows ?? 0} filtered rows).`;
+
+  const canReviewAllOrg =
+    input.actorRole === 'super_admin' || input.actorRole === 'org_admin';
+
+  let existingLinkedStatus: string | null = null;
+  let existingLinkedId: number | null = null;
+  if (existing.linkedSubmissionId) {
+    try {
+      const priorBundle = await getSubmissionDetailBundle({
+        organizationId: input.organizationId,
+        submissionId: Number(existing.linkedSubmissionId),
+        actorUserId: input.actorUserId,
+        canReviewAllOrg,
+        centralServerConfigured:
+          getActiveCentralServerTransport().isConfigured(),
+      });
+      existingLinkedId = Number(priorBundle.submission.id);
+      existingLinkedStatus = priorBundle.submission.status;
+    } catch {
+      existingLinkedId = null;
+      existingLinkedStatus = null;
+    }
+  }
+
+  const submissionRecord =
+    existingLinkedId &&
+    (existingLinkedStatus === 'REJECTED' ||
+      existingLinkedStatus === 'WITHDRAWN')
+      ? await resubmitRejectedSubmission({
+          organizationId: input.organizationId,
+          submissionId: existingLinkedId,
+          title,
+          summary,
+          payload: payloadSnapshot,
+          changeNotes:
+            input.changeNotes?.trim() ||
+            `Revised and resubmitted analysis report "${title}".`,
+          actorUserId: input.actorUserId,
+          actorRole: input.actorRole,
+          requestId: input.requestId,
+        })
+      : await createOrSaveSubmission({
+          organizationId: input.organizationId,
+          submissionType: 'analysis_report',
+          title,
+          summary,
+          sourceRecordRef: `ANL-${existing.id}`,
+          payload: payloadSnapshot,
+          action: 'submit',
+          parentSubmissionId:
+            existingLinkedId && existingLinkedStatus === 'APPROVED'
+              ? existingLinkedId
+              : null,
+          idempotencyKey:
+            existingLinkedId && existingLinkedStatus === 'APPROVED'
+              ? undefined
+              : `analysis-${existing.id}-u${existing.updatedAt}`,
+          actorUserId: input.actorUserId,
+          actorRole: input.actorRole,
+          requestId: input.requestId,
+        });
+
+  const updatedAnalysis = await setSavedAnalysisLinkedSubmission({
+    organizationId: input.organizationId,
+    analysisId: input.analysisId,
+    submissionId: Number(submissionRecord.id),
+  });
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    action: 'analysis.submitted_for_approval',
+    result: 'success',
+    targetType: 'saved_analysis',
+    targetId: existing.id,
+    details: {
+      title,
+      submissionId: submissionRecord.id,
+      version: submissionRecord.currentVersion,
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  const bundle = await getSubmissionDetailBundle({
+    organizationId: input.organizationId,
+    submissionId: Number(submissionRecord.id),
+    actorUserId: input.actorUserId,
+    canReviewAllOrg,
+    centralServerConfigured:
+      getActiveCentralServerTransport().isConfigured(),
+  });
+
+  return { analysis: updatedAnalysis, submission: bundle };
 }
 
 export async function listAnalysisRuns(input: {

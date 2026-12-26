@@ -101,6 +101,37 @@ export function CollectFormRenderer({
     };
   }, [previewUrls]);
 
+  // Auto-populate device submission_date and submission_time fields once on mount (never server_timestamp)
+  useEffect(() => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const localDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const localTime = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const rootQs = flattenSchemaQuestions(cachedForm.schema).filter(
+      (f) => f.groupPath === null,
+    );
+    const updates: Record<string, unknown> = {};
+    for (const item of rootQs) {
+      const q = item.node;
+      if (q.captureMode === 'manual') continue;
+      if (
+        q.type === 'submission_date' &&
+        (rootAnswers[q.name] === undefined || rootAnswers[q.name] === '')
+      ) {
+        updates[q.name] = localDate;
+      } else if (
+        q.type === 'submission_time' &&
+        (rootAnswers[q.name] === undefined || rootAnswers[q.name] === '')
+      ) {
+        updates[q.name] = localTime;
+      }
+    }
+    if (Object.keys(updates).length > 0) {
+      setRootAnswers((prev) => ({ ...prev, ...updates }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cachedForm.formVersionId]);
+
   const buildDraftPayload = (
     syncState: CollectLocalDraft['syncState'],
     overrideComputed?: {
@@ -198,7 +229,34 @@ export function CollectFormRenderer({
     }
   };
 
+  const applyGpsToCompanionFields = (coord: CollectGpsCoordinate) => {
+    const rootQs = flattenSchemaQuestions(cachedForm.schema).filter(
+      (f) => f.groupPath === null,
+    );
+    const updates: Record<string, unknown> = {};
+    for (const { node } of rootQs) {
+      if (node.type === 'latitude' && coord.latitude !== null) {
+        updates[node.name] = coord.latitude;
+      } else if (node.type === 'longitude' && coord.longitude !== null) {
+        updates[node.name] = coord.longitude;
+      } else if (
+        node.type === 'location_accuracy' &&
+        coord.accuracyMeters !== null
+      ) {
+        updates[node.name] = coord.accuracyMeters;
+      }
+    }
+    if (Object.keys(updates).length > 0) {
+      setRootAnswers((prev) => ({ ...prev, ...updates }));
+    }
+  };
+
   const handleCaptureGps = (onResult?: (coord: CollectGpsCoordinate) => void) => {
+    const timezone =
+      typeof Intl !== 'undefined'
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone ?? null
+        : null;
+
     if (
       typeof navigator === 'undefined' ||
       !('geolocation' in navigator)
@@ -209,6 +267,7 @@ export function CollectFormRenderer({
         accuracyMeters: null,
         status: 'unavailable',
         capturedAt: new Date().toISOString(),
+        timezone,
       };
       setGps(next);
       onResult?.(next);
@@ -224,8 +283,10 @@ export function CollectFormRenderer({
           accuracyMeters: Math.round(pos.coords.accuracy),
           status: 'captured',
           capturedAt: new Date().toISOString(),
+          timezone,
         };
         setGps(next);
+        applyGpsToCompanionFields(next);
         onResult?.(next);
         setGpsBusy(false);
       },
@@ -236,6 +297,7 @@ export function CollectFormRenderer({
           accuracyMeters: null,
           status: err.code === 1 ? 'denied' : 'unavailable',
           capturedAt: new Date().toISOString(),
+          timezone,
         };
         setGps(next);
         onResult?.(next);
@@ -374,6 +436,10 @@ export function CollectFormRenderer({
         a.fieldPath === fullPath &&
         (a.repeatEntryKey ?? null) === (repeatEntryKey ?? null),
     );
+
+    if (q.hidden) {
+      return null;
+    }
 
     return (
       <div
@@ -533,6 +599,10 @@ export function CollectFormRenderer({
           </div>
         ) : q.type === 'gps' ? (
           <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50 space-y-3">
+            <p className="text-xs text-slate-700 leading-relaxed">
+              {q.consentReason?.trim() ||
+                'Location is requested once when you press Capture to verify the collection point. No background tracking is performed.'}
+            </p>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
@@ -545,79 +615,165 @@ export function CollectFormRenderer({
                 className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-60"
               >
                 <MapPin className="w-4 h-4" />
-                <span>{gpsBusy ? 'Acquiring GPS...' : 'Capture GPS Location'}</span>
+                <span>
+                  {gpsBusy
+                    ? 'Acquiring GPS...'
+                    : gps.status === 'denied' || gps.status === 'unavailable'
+                      ? 'Retry GPS Location'
+                      : 'Allow & Capture GPS Location'}
+                </span>
               </button>
               <span className="text-xs font-mono text-slate-600">
                 Status: {gps.status}
+                {gps.accuracyMeters !== null ? ` (±${gps.accuracyMeters}m)` : ''}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <div>
-                <label className="block text-slate-600 mb-1">Latitude</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={gps.latitude ?? ''}
-                  onChange={(e) => {
-                    const nextGps: CollectGpsCoordinate = {
-                      ...gps,
-                      latitude:
-                        e.target.value === '' ? null : Number(e.target.value),
-                      status: e.target.value === '' ? 'none' : 'manual',
-                    };
-                    setGps(nextGps);
-                    setAnswer(q.name, nextGps);
-                  }}
-                  placeholder="-90 to 90"
-                  className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
-                />
+            {gps.status === 'denied' ? (
+              <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                {q.validation?.required
+                  ? 'Location permission was denied. This field is required — enable location permission in your browser/device settings and press Retry.'
+                  : 'Location permission was denied. No coordinates were recorded, and you can continue submitting this optional-location form.'}
+              </p>
+            ) : gps.status === 'unavailable' ? (
+              <p className="text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                GPS is unavailable right now. Move near an open window or retry
+                {q.validation?.required ? ' before submitting.' : ', or continue without GPS.'}
+              </p>
+            ) : null}
+
+            {gps.capturedAt ? (
+              <p className="text-[11px] font-mono text-slate-500">
+                Device capture: {gps.capturedAt}
+                {gps.timezone ? ` · ${gps.timezone}` : ''}
+              </p>
+            ) : null}
+
+            {q.captureMode === 'manual' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                <div>
+                  <label className="block text-slate-600 mb-1">Latitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={gps.latitude ?? ''}
+                    onChange={(e) => {
+                      const nextGps: CollectGpsCoordinate = {
+                        ...gps,
+                        latitude:
+                          e.target.value === '' ? null : Number(e.target.value),
+                        status: e.target.value === '' ? 'none' : 'manual',
+                      };
+                      setGps(nextGps);
+                      applyGpsToCompanionFields(nextGps);
+                      setAnswer(q.name, nextGps);
+                    }}
+                    placeholder="-90 to 90"
+                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 mb-1">Longitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={gps.longitude ?? ''}
+                    onChange={(e) => {
+                      const nextGps: CollectGpsCoordinate = {
+                        ...gps,
+                        longitude:
+                          e.target.value === '' ? null : Number(e.target.value),
+                        status: e.target.value === '' ? 'none' : 'manual',
+                      };
+                      setGps(nextGps);
+                      applyGpsToCompanionFields(nextGps);
+                      setAnswer(q.name, nextGps);
+                    }}
+                    placeholder="-180 to 180"
+                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 mb-1">Accuracy (m)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={gps.accuracyMeters ?? ''}
+                    onChange={(e) => {
+                      const nextGps: CollectGpsCoordinate = {
+                        ...gps,
+                        accuracyMeters:
+                          e.target.value === '' ? null : Number(e.target.value),
+                      };
+                      setGps(nextGps);
+                      applyGpsToCompanionFields(nextGps);
+                      setAnswer(q.name, nextGps);
+                    }}
+                    placeholder="meters"
+                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-slate-600 mb-1">Longitude</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={gps.longitude ?? ''}
-                  onChange={(e) => {
-                    const nextGps: CollectGpsCoordinate = {
-                      ...gps,
-                      longitude:
-                        e.target.value === '' ? null : Number(e.target.value),
-                      status: e.target.value === '' ? 'none' : 'manual',
-                    };
-                    setGps(nextGps);
-                    setAnswer(q.name, nextGps);
-                  }}
-                  placeholder="-180 to 180"
-                  className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
-                />
+            ) : gps.latitude !== null && gps.longitude !== null ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono bg-white border border-slate-200 rounded-lg px-3 py-2">
+                <div>Lat: {gps.latitude}</div>
+                <div>Lng: {gps.longitude}</div>
+                <div>Accuracy: ±{gps.accuracyMeters ?? '—'}m</div>
               </div>
-              <div>
-                <label className="block text-slate-600 mb-1">GPS Status</label>
-                <select
-                  value={gps.status}
-                  onChange={(e) => {
-                    const nextStatus = e.target
-                      .value as CollectGpsCoordinate['status'];
-                    const nextGps: CollectGpsCoordinate = {
-                      ...gps,
-                      status: nextStatus,
-                    };
-                    setGps(nextGps);
-                    setAnswer(q.name, nextGps);
-                  }}
-                  className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
-                >
-                  <option value="none">Not Captured</option>
-                  <option value="captured">Device Captured</option>
-                  <option value="manual">Manual Entry</option>
-                  <option value="denied">Permission Denied</option>
-                  <option value="unavailable">Indoors / Unavailable</option>
-                </select>
-              </div>
-            </div>
+            ) : null}
           </div>
+        ) : q.type === 'server_timestamp' ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+            <span className="font-semibold text-slate-900">
+              Authoritative Server Timestamp (UTC):{' '}
+            </span>
+            {val ? String(val) : 'Stamped automatically by server on submission receipt'}
+          </div>
+        ) : q.type === 'latitude' ||
+          q.type === 'longitude' ||
+          q.type === 'location_accuracy' ? (
+          <input
+            id={inputId}
+            type="number"
+            step="any"
+            readOnly={q.captureMode !== 'manual'}
+            value={
+              val !== undefined && val !== null && val !== ''
+                ? String(val)
+                : q.type === 'latitude'
+                  ? gps.latitude ?? ''
+                  : q.type === 'longitude'
+                    ? gps.longitude ?? ''
+                    : gps.accuracyMeters ?? ''
+            }
+            onChange={(e) =>
+              setAnswer(
+                q.name,
+                e.target.value === '' ? '' : Number(e.target.value),
+              )
+            }
+            placeholder={
+              q.type === 'latitude'
+                ? 'Captured from GPS (-90 to 90)'
+                : q.type === 'longitude'
+                  ? 'Captured from GPS (-180 to 180)'
+                  : 'Captured accuracy in meters'
+            }
+            className={`w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono text-slate-900 ${
+              q.captureMode === 'manual' ? 'bg-white' : 'bg-slate-50'
+            }`}
+          />
+        ) : q.type === 'submission_date' || q.type === 'submission_time' ? (
+          <input
+            id={inputId}
+            type={q.type === 'submission_date' ? 'date' : 'time'}
+            readOnly={q.captureMode !== 'manual'}
+            value={String(val ?? '')}
+            onChange={(e) => setAnswer(q.name, e.target.value)}
+            className={`w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono text-slate-900 ${
+              q.captureMode === 'manual' ? 'bg-white' : 'bg-slate-50'
+            }`}
+          />
         ) : q.type === 'calculation' ? (() => {
           const allFormQuestions = flattenSchemaQuestions(cachedForm.schema);
           const qByName = new Map(

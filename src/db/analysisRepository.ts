@@ -43,6 +43,10 @@ function toSavedAnalysisRecord(
     approvedByUserId:
       row.approvedByUserId !== null ? String(row.approvedByUserId) : null,
     approvedAt: row.approvedAt ? row.approvedAt.toISOString() : null,
+    linkedSubmissionId:
+      row.linkedSubmissionId !== null && row.linkedSubmissionId !== undefined
+        ? String(row.linkedSubmissionId)
+        : null,
     lastRunAt: row.lastRunAt ? row.lastRunAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -289,6 +293,34 @@ export async function approveSavedAnalysisRecord(input: {
       scope: 'organization',
       approvedByUserId: input.approvedByUserId,
       approvedAt: now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(savedAnalyses.id, input.analysisId),
+        eq(savedAnalyses.organizationId, input.organizationId),
+      ),
+    )
+    .returning();
+
+  if (!updated) {
+    throw new NotFoundError('Saved analysis was not found.');
+  }
+  return toSavedAnalysisRecord(updated);
+}
+
+export async function setSavedAnalysisLinkedSubmission(input: {
+  organizationId: number;
+  analysisId: number;
+  submissionId: number;
+  approvalStatus?: AnalysisApprovalStatus;
+}): Promise<SavedAnalysisRecord> {
+  const now = new Date();
+  const [updated] = await db
+    .update(savedAnalyses)
+    .set({
+      linkedSubmissionId: input.submissionId,
+      ...(input.approvalStatus ? { approvalStatus: input.approvalStatus } : {}),
       updatedAt: now,
     })
     .where(

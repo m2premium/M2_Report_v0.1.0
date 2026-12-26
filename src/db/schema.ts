@@ -37,6 +37,7 @@ import type {
   NameMatchConfig,
   PdfFormattingOptions,
   SubmissionFileRef,
+  SubmissionGpsMetadata,
   SubscriptionPlanFeatures,
   ValidationColumnMappingConfig,
 } from '../shared/types/tenant.ts';
@@ -769,6 +770,16 @@ export const submissions = pgTable(
     rejectionReason: text('rejection_reason'),
     idempotencyKey: text('idempotency_key'),
     submittedAt: timestamp('submitted_at'),
+    resubmittedAt: timestamp('resubmitted_at'),
+    clientCapturedAt: timestamp('client_captured_at'),
+    clientTimezone: text('client_timezone'),
+    gpsMetadata: jsonb('gps_metadata').$type<SubmissionGpsMetadata | null>(),
+    archivedAt: timestamp('archived_at'),
+    deletedAt: timestamp('deleted_at'),
+    deletedByUserId: integer('deleted_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    deletionReason: text('deletion_reason'),
     reviewStartedAt: timestamp('review_started_at'),
     decidedAt: timestamp('decided_at'),
     forwardedAt: timestamp('forwarded_at'),
@@ -788,6 +799,14 @@ export const submissions = pgTable(
     index('submissions_org_created_idx').on(
       table.organizationId,
       table.createdAt,
+    ),
+    index('submissions_org_archived_idx').on(
+      table.organizationId,
+      table.archivedAt,
+    ),
+    index('submissions_org_deleted_idx').on(
+      table.organizationId,
+      table.deletedAt,
     ),
     uniqueIndex('submissions_org_idemp_idx').on(
       table.organizationId,
@@ -2260,6 +2279,9 @@ export const collectRecords = pgTable(
     gpsLongitude: doublePrecision('gps_longitude'),
     gpsAccuracyMeters: doublePrecision('gps_accuracy_meters'),
     gpsStatus: text('gps_status').notNull().default('none'), // captured | denied | unavailable | manual | none
+    gpsCapturedAt: timestamp('gps_captured_at'),
+    clientTimezone: text('client_timezone'),
+    serverReceivedAt: timestamp('server_received_at').defaultNow().notNull(),
     rootAnswers: jsonb('root_answers')
       .$type<Record<string, unknown>>()
       .notNull()
@@ -2570,6 +2592,10 @@ export const savedAnalyses = pgTable(
       onDelete: 'set null',
     }),
     approvedAt: timestamp('approved_at'),
+    linkedSubmissionId: integer('linked_submission_id').references(
+      () => submissions.id,
+      { onDelete: 'set null' },
+    ),
     lastRunAt: timestamp('last_run_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),

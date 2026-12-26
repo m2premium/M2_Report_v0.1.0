@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Send,
   SlidersHorizontal,
   Table2,
   Trash2,
@@ -51,6 +52,7 @@ import {
   SuccessBanner,
 } from '../components/StateViews.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { useBackHandler } from '../lib/backNavigation.ts';
 
 type AnalysisTab = 'dashboard' | 'workspace' | 'saved' | 'history' | 'exports';
 
@@ -180,6 +182,7 @@ export default function AnalysisView() {
     isAdmin || permissions.includes('org:exports:create');
 
   const [activeTab, setActiveTab] = useState<AnalysisTab>('dashboard');
+  useBackHandler(activeTab !== 'dashboard', () => setActiveTab('dashboard'));
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -773,6 +776,28 @@ export default function AnalysisView() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to approve analysis.',
+      );
+    }
+  };
+
+  const handleSubmitSavedToAdmin = async (saved: SavedAnalysisRecord) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiClient.post<{
+        analysis: SavedAnalysisRecord;
+        submission: { submission: { id: string; currentVersion: number; status: string } };
+      }>(`/analysis/saved/${saved.id}/submit`, {});
+      const sub = res.data.submission.submission;
+      setNotice(
+        `Submitted "${saved.title}" to Team Admin Submission Center (Submission #${sub.id}, v${sub.currentVersion}, ${sub.status}).`,
+      );
+      await loadOverviewAndSources();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit analysis to Team Admin.',
       );
     }
   };
@@ -2806,14 +2831,26 @@ export default function AnalysisView() {
                                 Open
                               </button>
                               {canCreateAnalysis ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDuplicateSaved(item)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                  <span>Duplicate</span>
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSubmitSavedToAdmin(item)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 hover:bg-indigo-100 rounded-md"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    <span>
+                                      {item.linkedSubmissionId ? 'Resubmit' : 'Submit to Admin'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDuplicateSaved(item)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
+                                  >
+                                    <Copy className="w-3 h-3" />
+                                    <span>Duplicate</span>
+                                  </button>
+                                </>
                               ) : null}
                               {canApproveAnalysis &&
                               item.approvalStatus !== 'APPROVED' ? (

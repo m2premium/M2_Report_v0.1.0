@@ -98,6 +98,7 @@ export function OverviewView({
           : modules.filter(
               (m) =>
                 m.id !== 'm2-core' &&
+                m.id !== 'm2-reporting' &&
                 isModuleVisibleForRole(m.id, effectiveRole) &&
                 m.authorized !== false,
             ),
@@ -123,8 +124,7 @@ export function OverviewView({
           return false;
         if (item.viewId === 'analysis' && !authorizedModuleIds.has('m2-analysis'))
           return false;
-        if (item.viewId === 'reports' && !authorizedModuleIds.has('m2-reporting'))
-          return false;
+        if (item.viewId === 'reports') return false;
         if (
           item.viewId === 'attendance_gps' &&
           !authorizedModuleIds.has('m2-attendance-gps')
@@ -233,8 +233,7 @@ export function OverviewView({
     effectiveRole !== 'org_user' || authorizedModuleIds.has('m2-collect');
   const canAna =
     effectiveRole !== 'org_user' || authorizedModuleIds.has('m2-analysis');
-  const canRep =
-    effectiveRole !== 'org_user' || authorizedModuleIds.has('m2-reporting');
+  const canRep = effectiveRole !== 'org_user';
 
   const validationMetric = useMemo(() => {
     if (!dashboardData) return '—';

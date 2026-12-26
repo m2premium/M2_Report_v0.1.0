@@ -32,6 +32,7 @@ import {
   removeSavedAnalysis,
   runDynamicAnalysis,
   saveNewAnalysis,
+  submitSavedAnalysisForApproval,
   updateExistingSavedAnalysis,
   duplicateSavedAnalysis,
 } from '../../services/analysisService.ts';
@@ -594,6 +595,42 @@ export function createAnalysisRouter(): Router {
           requestId: req.requestId,
         });
         return sendSuccess(req, res, approved);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/analysis/saved/:analysisId/submit',
+    requireModuleAction('analysis', 'create'),
+    async (req, res, next) => {
+      try {
+        const analysisId = parsePositiveInt(
+          req.params.analysisId,
+          'analysisId',
+        );
+        const bodySchema = z.object({
+          title: z.string().trim().min(2).max(140).optional(),
+          summary: z.string().trim().max(1000).optional(),
+          changeNotes: z.string().trim().max(500).optional(),
+        });
+        const parsed = bodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid analysis submission details.');
+        }
+
+        const result = await submitSavedAnalysisForApproval({
+          organizationId: Number(req.tenantContext!.organizationId),
+          analysisId,
+          actorUserId: Number(req.principal!.userId),
+          actorRole: req.tenantContext!.effectiveRole,
+          title: parsed.data.title,
+          summary: parsed.data.summary,
+          changeNotes: parsed.data.changeNotes,
+          requestId: req.requestId,
+        });
+        return sendSuccess(req, res, result, 201);
       } catch (err) {
         next(err);
       }

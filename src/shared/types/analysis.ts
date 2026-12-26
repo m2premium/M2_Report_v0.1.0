@@ -268,6 +268,7 @@ export interface SavedAnalysisRecord {
   readonly approvalStatus: AnalysisApprovalStatus;
   readonly approvedByUserId: string | null;
   readonly approvedAt: string | null;
+  readonly linkedSubmissionId?: string | null;
   readonly lastRunAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;

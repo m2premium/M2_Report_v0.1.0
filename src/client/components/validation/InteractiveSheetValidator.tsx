@@ -21,6 +21,7 @@ import {
   type InteractiveValidationResult,
   type SheetMappingSelection,
 } from '../../../shared/validation/nubanAndSheet.ts';
+import { useBackHandler } from '../../lib/backNavigation.ts';
 import { ErrorState, SuccessBanner } from '../StateViews.tsx';
 
 const ISSUE_LABELS: Record<string, string> = {
@@ -72,6 +73,17 @@ export function InteractiveSheetValidator({
   const [loadingFile, setLoadingFile] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useBackHandler(Boolean(fileName), () => {
+    setSourceFile(null);
+    setFileName('');
+    setHeaders([]);
+    setRows([]);
+    setSheetNames([]);
+    setValidationEnabled(false);
+    setError(null);
+    setNotice(null);
+  });
 
   const loadFile = async (file: File, sheetIdx = 0) => {
     setError(null);

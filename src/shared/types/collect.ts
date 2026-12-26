@@ -19,7 +19,13 @@ export type CollectFieldType =
   | 'select_list'
   | 'image'
   | 'file'
-  | 'gps';
+  | 'gps'
+  | 'latitude'
+  | 'longitude'
+  | 'location_accuracy'
+  | 'submission_date'
+  | 'submission_time'
+  | 'server_timestamp';
 
 export type CollectCalculationOperation =
   | 'sum'
@@ -81,6 +87,9 @@ export interface CollectQuestionNode {
   readonly condition?: CollectConditionRule | null;
   readonly calculation?: CollectCalculationRule | null;
   readonly questionNumber?: number | null;
+  readonly captureMode?: 'auto' | 'manual';
+  readonly hidden?: boolean;
+  readonly consentReason?: string;
 }
 
 export interface CollectRepeatGroupNode {
@@ -207,6 +216,7 @@ export interface CollectGpsCoordinate {
   readonly accuracyMeters: number | null;
   readonly status: CollectGpsStatus;
   readonly capturedAt?: string | null;
+  readonly timezone?: string | null;
 }
 
 export interface CollectAttachmentRef {

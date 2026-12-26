@@ -1040,6 +1040,8 @@ export async function hydrateCollectRecords(
           row.gpsStatus === 'manual'
             ? row.gpsStatus
             : 'none',
+        capturedAt: row.gpsCapturedAt ? row.gpsCapturedAt.toISOString() : null,
+        timezone: row.clientTimezone ?? null,
       },
       rootAnswers: row.rootAnswers,
       attachmentRefs: row.attachmentRefs,
@@ -1288,10 +1290,28 @@ export async function persistSyncedCollectRecord(
     };
   }
 
-  // 4. Authoritative server-side calculation recomputation + schema validation
+  // 4. Authoritative server-side timestamp + calculation recomputation + schema validation
+  const serverIsoUtc = now.toISOString();
+  const rootWithServerTimestamps: Record<string, unknown> = {
+    ...input.rootAnswers,
+  };
+  const stampServerTimestampNodes = (nodes: readonly { kind: string; name?: string; type?: string; children?: readonly unknown[] }[]) => {
+    for (const node of nodes) {
+      if (node.kind === 'question' && node.type === 'server_timestamp' && node.name) {
+        rootWithServerTimestamps[node.name] = serverIsoUtc;
+      } else if (
+        (node.kind === 'section' || node.kind === 'repeat_group') &&
+        Array.isArray(node.children)
+      ) {
+        stampServerTimestampNodes(node.children as readonly { kind: string; name?: string; type?: string; children?: readonly unknown[] }[]);
+      }
+    }
+  };
+  stampServerTimestampNodes(versionRow.schemaJson.nodes);
+
   const recomputed = recomputeCollectSchemaAnswers({
     schema: versionRow.schemaJson,
-    rootAnswers: input.rootAnswers,
+    rootAnswers: rootWithServerTimestamps,
     repeatEntries: input.repeatEntries,
   });
 
@@ -1374,6 +1394,12 @@ export async function persistSyncedCollectRecord(
           gpsLongitude: input.gps.longitude,
           gpsAccuracyMeters: input.gps.accuracyMeters,
           gpsStatus: input.gps.status,
+          gpsCapturedAt:
+            input.gps.capturedAt && !Number.isNaN(new Date(input.gps.capturedAt).getTime())
+              ? new Date(input.gps.capturedAt)
+              : null,
+          clientTimezone: input.gps.timezone?.trim() || null,
+          serverReceivedAt: now,
           rootAnswers: recomputed.rootAnswers,
           attachmentRefs: [...input.attachments],
           repeatEntryCount: recomputed.repeatEntries.length,
@@ -1408,6 +1434,12 @@ export async function persistSyncedCollectRecord(
           gpsLongitude: input.gps.longitude,
           gpsAccuracyMeters: input.gps.accuracyMeters,
           gpsStatus: input.gps.status,
+          gpsCapturedAt:
+            input.gps.capturedAt && !Number.isNaN(new Date(input.gps.capturedAt).getTime())
+              ? new Date(input.gps.capturedAt)
+              : null,
+          clientTimezone: input.gps.timezone?.trim() || null,
+          serverReceivedAt: now,
           rootAnswers: recomputed.rootAnswers,
           attachmentRefs: [...input.attachments],
           repeatEntryCount: recomputed.repeatEntries.length,

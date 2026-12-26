@@ -1233,7 +1233,9 @@ export async function submitValidationJobForApproval(input: {
   };
 
   const submissionRecord =
-    job.linkedSubmissionId && job.linkedSubmissionStatus === 'REJECTED'
+    job.linkedSubmissionId &&
+    (job.linkedSubmissionStatus === 'REJECTED' ||
+      job.linkedSubmissionStatus === 'WITHDRAWN')
       ? await resubmitRejectedSubmission({
           organizationId: input.organizationId,
           submissionId: Number(job.linkedSubmissionId),
@@ -1241,6 +1243,9 @@ export async function submitValidationJobForApproval(input: {
           summary,
           payload: payloadSnapshot,
           fileReferences,
+          changeNotes:
+            input.summary?.trim() ||
+            `Resubmitted validation job ${job.jobCode} (${job.validCount} valid, ${job.failedCount} failed).`,
           actorUserId: input.userId,
           actorRole: input.actorRole as PlatformRole,
           requestId: input.requestId,
@@ -1254,6 +1259,7 @@ export async function submitValidationJobForApproval(input: {
           payload: payloadSnapshot,
           fileReferences,
           action: 'submit',
+          idempotencyKey: `val-job-${job.id}-v${job.totalRecords}-${job.validCount}-${job.failedCount}`,
           actorUserId: input.userId,
           actorRole: input.actorRole as PlatformRole,
           requestId: input.requestId,

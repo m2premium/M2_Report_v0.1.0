@@ -41,6 +41,16 @@ import {
   PlatformProvider,
   usePlatform,
 } from './client/context/PlatformContext.tsx';
+import {
+  commitViewHistory,
+  ensureRootExitGuardOnOverview,
+  installBackNavigationController,
+  navigateAuthHistory,
+  seedRootHistoryForDeepLink,
+  setExitHintListener,
+  setRootExitGuard,
+  useBackHandler,
+} from './client/lib/backNavigation.ts';
 import { recordRecentModuleAccess } from './client/lib/recentModules.ts';
 import { OverviewView } from './client/views/OverviewView.tsx';
 
@@ -104,9 +114,7 @@ const SecurityMonitoringView = lazy(
 const AttendanceGpsView = lazy(
   () => import('./client/views/AttendanceGpsView.tsx'),
 );
-const VerificationView = lazy(
-  () => import('./client/views/VerificationView.tsx'),
-);
+const PayrollView = lazy(() => import('./client/views/PayrollView.tsx'));
 const PersonnelCredentialsView = lazy(
   () => import('./client/views/PersonnelCredentialsView.tsx'),
 );
@@ -400,6 +408,7 @@ function AuthenticatedWorkspace({
 
   const [selectedModule, setSelectedModule] =
     useState<ModuleDefinition | null>(null);
+  useBackHandler(Boolean(selectedModule), () => setSelectedModule(null));
   const [recoveryGateState, setRecoveryGateState] = useState<{
     checkedOrgId: string | null;
     loading: boolean;
@@ -459,6 +468,10 @@ function AuthenticatedWorkspace({
   useEffect(() => {
     void checkRecoveryGate();
   }, [checkRecoveryGate]);
+
+  useEffect(() => {
+    setSelectedModule(null);
+  }, [requestedView]);
 
   const handleNavigate = (view: NavViewId) => {
     setSelectedModule(null);
@@ -558,6 +571,7 @@ function AuthenticatedWorkspace({
       : modules.filter(
           (m) =>
             m.id !== 'm2-core' &&
+            m.id !== 'm2-reporting' &&
             isModuleVisibleForRole(m.id, effectiveRole) &&
             m.authorized !== false,
         );
@@ -599,7 +613,7 @@ function AuthenticatedWorkspace({
                     ? () => handleNavigate('collect')
                     : selectedModule.id === 'm2-analysis'
                       ? () => handleNavigate('analysis')
-                      : selectedModule.id === 'm2-reporting'
+                      : selectedModule.id === 'm2-reporting' && effectiveRole !== 'org_user'
                         ? () => handleNavigate('reports')
                         : selectedModule.id === 'm2-sync-jobs' && isSuperAdmin
                           ? () => handleNavigate('sync_jobs')
@@ -621,7 +635,7 @@ function AuthenticatedWorkspace({
                 handleNavigate('collect');
               } else if (mod.id === 'm2-analysis') {
                 handleNavigate('analysis');
-              } else if (mod.id === 'm2-reporting') {
+              } else if (mod.id === 'm2-reporting' && effectiveRole !== 'org_user') {
                 handleNavigate('reports');
               } else if (mod.id === 'm2-sync-jobs' && isSuperAdmin) {
                 handleNavigate('sync_jobs');
@@ -665,7 +679,7 @@ function AuthenticatedWorkspace({
                       handleNavigate('collect');
                     } else if (m.id === 'm2-analysis') {
                       handleNavigate('analysis');
-                    } else if (m.id === 'm2-reporting') {
+                    } else if (m.id === 'm2-reporting' && effectiveRole !== 'org_user') {
                       handleNavigate('reports');
                     } else if (m.id === 'm2-sync-jobs' && isSuperAdmin) {
                       handleNavigate('sync_jobs');
@@ -725,12 +739,14 @@ function AuthenticatedWorkspace({
           <CollectView />
         ) : requestedView === 'analysis' ? (
           <AnalysisView />
-        ) : requestedView === 'reports' ? (
+        ) : requestedView === 'reports' && effectiveRole !== 'org_user' ? (
           <ReportingView />
         ) : requestedView === 'sync_jobs' && isSuperAdmin ? (
           <SyncJobsView onNavigate={handleNavigate} />
         ) : requestedView === 'attendance_gps' ? (
           <AttendanceGpsView />
+        ) : requestedView === 'payroll' && effectiveRole !== 'org_user' ? (
+          <PayrollView />
         ) : requestedView === 'skin' && isSuperAdmin ? (
           <M2SkinView />
         ) : requestedView === 'security' && isSuperAdmin ? (
@@ -745,8 +761,6 @@ function AuthenticatedWorkspace({
           <TeamLimitsView />
         ) : requestedView === 'audit' ? (
           <AuditTrailView />
-        ) : requestedView === 'verification' ? (
-          <VerificationView />
         ) : requestedView === 'personnel' ? (
           <PersonnelCredentialsView />
         ) : requestedView === 'activity' ? (
@@ -798,8 +812,15 @@ function PlatformRouter() {
     () => viewFromPathname(window.location.pathname) ?? 'overview',
   );
 
+  const [exitHintVisible, setExitHintVisible] = useState(false);
+
   useEffect(() => {
-    const onPopState = () => {
+    setExitHintListener(setExitHintVisible);
+    return () => setExitHintListener(null);
+  }, []);
+
+  useEffect(() => {
+    return installBackNavigationController((state) => {
       const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
       setIsRegisterRoute(pathname === '/register');
       if (pathname === '/register') {
@@ -807,6 +828,11 @@ function PlatformRouter() {
       }
       if (pathname === '/super-admin-login') {
         setAuthPortal('super_admin');
+        return;
+      }
+      if (state?.__m2Kind === 'root_guard' || state?.__m2Kind === 'root_base') {
+        setAuthPortal(null);
+        setRequestedView('overview');
         return;
       }
       const next = viewFromPathname(pathname);
@@ -822,10 +848,15 @@ function PlatformRouter() {
         setAuthPortal(null);
         setRequestedView('overview');
       }
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    });
   }, []);
+
+  useEffect(() => {
+    setRootExitGuard(
+      isAuthenticated && !isRegisterRoute && requestedView === 'overview',
+      pathnameForView('overview'),
+    );
+  }, [isAuthenticated, isRegisterRoute, requestedView]);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -857,17 +888,17 @@ function PlatformRouter() {
         p === '/reset-password'
       ) {
         setRequestedView('overview');
-        window.history.replaceState(null, '', pathnameForView('overview'));
+        ensureRootExitGuardOnOverview();
+      } else {
+        seedRootHistoryForDeepLink(requestedView, p);
       }
     }
-  }, [isAuthenticated, isRegisterRoute]);
+  }, [isAuthenticated, isRegisterRoute, requestedView]);
 
   const navigateToView = (view: NavViewId) => {
     setRequestedView(view);
     const nextPath = pathnameForView(view);
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState(null, '', nextPath);
-    }
+    commitViewHistory(view, nextPath);
   };
 
   if (authLoading) {
@@ -896,11 +927,13 @@ function PlatformRouter() {
             setIsRegisterRoute(false);
             if (isAuthenticated) {
               setRequestedView('overview');
-              window.history.pushState(null, '', pathnameForView('overview'));
+              commitViewHistory('overview', pathnameForView('overview'), {
+                replace: true,
+              });
             } else {
               setInitialOrgScope('user');
               setAuthPortal('organization');
-              window.history.pushState(null, '', '/login');
+              navigateAuthHistory('login', '/login', { replace: true });
             }
           }}
         />
@@ -916,12 +949,16 @@ function PlatformRouter() {
           initialAccessScope={initialOrgScope}
           onOpenUserRegistration={() => {
             setIsRegisterRoute(true);
-            window.history.pushState(null, '', '/register');
+            navigateAuthHistory('register', '/register');
           }}
           onCancel={() => {
             setAuthPortal(null);
             if (window.location.pathname !== '/') {
-              window.history.pushState(null, '', '/');
+              if (window.history.state?.__m2Kind === 'auth') {
+                window.history.back();
+              } else {
+                navigateAuthHistory('landing', '/', { replace: true });
+              }
             }
           }}
         />
@@ -932,21 +969,32 @@ function PlatformRouter() {
         onOpenLogin={(scope = 'user') => {
           setInitialOrgScope(scope);
           setAuthPortal('organization');
-          window.history.pushState(null, '', '/login');
+          navigateAuthHistory('login', '/login');
         }}
         onOpenSuperAdminLogin={() => {
           setAuthPortal('super_admin');
-          window.history.pushState(null, '', '/super-admin-login');
+          navigateAuthHistory('super_admin_login', '/super-admin-login');
         }}
       />
     );
   }
 
   return (
-    <AuthenticatedWorkspace
-      requestedView={requestedView}
-      onSyncRoute={navigateToView}
-    />
+    <>
+      <AuthenticatedWorkspace
+        requestedView={requestedView}
+        onSyncRoute={navigateToView}
+      />
+      {exitHintVisible ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-1/2 -translate-x-1/2 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-6 z-[70] px-4 py-2 rounded-full bg-slate-900/95 text-white text-xs font-medium shadow-lg border border-white/15 whitespace-nowrap pointer-events-none"
+        >
+          Press back again to exit · Danna Back kuma don fita
+        </div>
+      ) : null}
+    </>
   );
 }
 

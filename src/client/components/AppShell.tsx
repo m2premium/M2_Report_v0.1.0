@@ -1,5 +1,6 @@
 import {
   Activity,
+  Banknote,
   BarChart3,
   Bell,
   Building2,
@@ -20,7 +21,6 @@ import {
   LayoutDashboard,
   LogOut,
   MailPlus,
-  MapPin,
   Menu,
   MessageSquare,
   Palette,
@@ -66,6 +66,7 @@ import { resolvePermanentRoleHeader } from '../../shared/skin/M2ThemeTokens.ts';
 import { useM2GlobalTheme } from '../context/M2GlobalThemeProvider.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
 import { alphaRealtimeClient } from '../lib/alphaRealtimeClient.ts';
+import { useBackHandler } from '../lib/backNavigation.ts';
 import {
   loadWorkspaceUiPreferences,
   saveWorkspaceUiPreferences,
@@ -80,6 +81,7 @@ const NAV_ICONS: Record<NavViewId, typeof LayoutDashboard> = {
   reports: FileSpreadsheet,
   sync_jobs: RefreshCw,
   attendance_gps: Clock,
+  payroll: Banknote,
   skin: Palette,
   security: ShieldAlert,
   modules: Layers,
@@ -88,7 +90,6 @@ const NAV_ICONS: Record<NavViewId, typeof LayoutDashboard> = {
   submission_history: History,
   files: FolderOpen,
   exports: Download,
-  verification: MapPin,
   organizations: Building2,
   users: Users,
   invites: MailPlus,
@@ -377,6 +378,15 @@ export function AppShell({
       active = false;
     };
   }, [apiClient, principal?.userId, activeView]);
+
+  useBackHandler(
+    mobileMenuOpen || notifPopoverOpen || accountMenuOpen,
+    () => {
+      setMobileMenuOpen(false);
+      setNotifPopoverOpen(false);
+      setAccountMenuOpen(false);
+    },
+  );
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

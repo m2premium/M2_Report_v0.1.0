@@ -233,7 +233,7 @@ export function TermsAcceptanceGate() {
                 aria-hidden="true"
               />
               <p className="text-xs text-blue-950 leading-relaxed">
-                <strong>Separate Location Consent:</strong> Accepting these Terms &amp; Conditions does <strong>NOT</strong> grant device GPS permission. M2 Report will never request location access on login and requests GPS permission separately only when you actively use Attendance &amp; GPS or Geo-Biometric Verification.
+                <strong>Separate Location Consent:</strong> Accepting these Terms &amp; Conditions does <strong>NOT</strong> grant device GPS permission. M2 Report will never request location access on login and requests GPS permission separately only when you actively use Attendance &amp; GPS.
               </p>
             </div>
 

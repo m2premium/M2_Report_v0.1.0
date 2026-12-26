@@ -204,6 +204,8 @@ export type AuditAction =
   | 'membership.assigned'
   | 'authorization.denied'
   | 'module.accessed'
+  | 'payroll.module_updated'
+  | 'payroll.exported'
   | 'subscription.state_checked'
   | 'plan.created'
   | 'plan.updated'

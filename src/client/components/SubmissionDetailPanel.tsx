@@ -198,6 +198,104 @@ export function SubmissionDetailPanel({
         </div>
       </div>
 
+      {/* Timestamps, GPS & Archival Metadata */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+          <p className="font-semibold text-slate-900">Timestamps &amp; Version</p>
+          <p className="text-slate-600 font-mono">
+            Version: v{detail.submission.currentVersion}
+            {detail.submission.parentSubmissionId
+              ? ` (revision of #${detail.submission.parentSubmissionId})`
+              : ''}
+          </p>
+          <p className="text-slate-600">
+            Submitted (UTC):{' '}
+            <span className="font-mono">
+              {detail.submission.submittedAt ?? 'Draft / not yet submitted'}
+            </span>
+          </p>
+          {detail.submission.submittedAt ? (
+            <p className="text-slate-600">
+              Local Display:{' '}
+              <span className="font-mono">
+                {new Date(detail.submission.submittedAt).toLocaleString()}
+              </span>
+              {detail.submission.clientTimezone
+                ? ` (${detail.submission.clientTimezone})`
+                : ''}
+            </p>
+          ) : null}
+          {detail.submission.clientCapturedAt ? (
+            <p className="text-slate-600">
+              Device Captured:{' '}
+              <span className="font-mono">
+                {new Date(detail.submission.clientCapturedAt).toLocaleString()}
+              </span>
+            </p>
+          ) : null}
+          {detail.submission.resubmittedAt ? (
+            <p className="text-blue-800">
+              Last Resubmitted (UTC):{' '}
+              <span className="font-mono">{detail.submission.resubmittedAt}</span>
+            </p>
+          ) : null}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
+          <p className="font-semibold text-slate-900">Location Metadata (GPS)</p>
+          {detail.submission.gpsMetadata?.latitude !== null &&
+          detail.submission.gpsMetadata?.latitude !== undefined &&
+          detail.submission.gpsMetadata?.longitude !== null &&
+          detail.submission.gpsMetadata?.longitude !== undefined ? (
+            <>
+              <p className="text-emerald-800 font-medium">
+                Captured ({detail.submission.gpsMetadata.status})
+                {detail.submission.gpsMetadata.consentGranted
+                  ? ' · Consent granted'
+                  : ''}
+              </p>
+              <p className="font-mono text-slate-700">
+                Lat: {detail.submission.gpsMetadata.latitude} · Lng:{' '}
+                {detail.submission.gpsMetadata.longitude}
+              </p>
+              <p className="text-slate-600 font-mono">
+                Accuracy:{' '}
+                {detail.submission.gpsMetadata.accuracyMeters !== null &&
+                detail.submission.gpsMetadata.accuracyMeters !== undefined
+                  ? `±${detail.submission.gpsMetadata.accuracyMeters}m`
+                  : '—'}
+              </p>
+            </>
+          ) : (
+            <p className="text-slate-500">
+              {detail.submission.gpsMetadata?.status === 'denied'
+                ? 'Location permission was declined by the user; no coordinates recorded.'
+                : 'No GPS coordinates attached to this submission.'}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {detail.submission.deletedAt || detail.submission.archivedAt ? (
+        <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-xs text-amber-950 space-y-1">
+          <p className="font-semibold">
+            {detail.submission.deletedAt ? 'Soft-Deleted / Archived Record' : 'Archived Record'}
+          </p>
+          <p>
+            {detail.submission.deletedAt
+              ? `Soft-deleted on ${new Date(detail.submission.deletedAt).toLocaleString()}`
+              : `Archived on ${new Date(detail.submission.archivedAt!).toLocaleString()}`}
+            {detail.submission.deletedByUserId
+              ? ` by User #${detail.submission.deletedByUserId}`
+              : ''}
+            . Audit history is preserved.
+          </p>
+          {detail.submission.deletionReason ? (
+            <p>Reason: {detail.submission.deletionReason}</p>
+          ) : null}
+        </div>
+      ) : null}
+
       {latestVersion ? (
         <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -246,6 +344,35 @@ export function SubmissionDetailPanel({
               </ul>
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {detail.versions.length > 1 ? (
+        <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+          <p className="text-xs font-semibold text-slate-900">
+            Version History ({detail.versions.length} versions)
+          </p>
+          <ul className="divide-y divide-slate-100 text-xs">
+            {detail.versions.map((ver) => (
+              <li
+                key={ver.id}
+                className="py-1.5 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span className="font-mono font-semibold text-slate-800">
+                  v{ver.versionNumber}
+                </span>
+                <span className="text-slate-600 flex-1 min-w-0 truncate">
+                  {String(
+                    (ver.validationSummary as Record<string, unknown> | undefined)
+                      ?.changeNotes ?? ver.summary ?? ver.title,
+                  )}
+                </span>
+                <span className="font-mono text-slate-400">
+                  {new Date(ver.createdAt).toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
 

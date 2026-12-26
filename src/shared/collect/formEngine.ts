@@ -306,6 +306,11 @@ function validateSingleQuestion(input: {
     return null;
   }
 
+  if (question.type === 'server_timestamp') {
+    // Authoritative UTC timestamp is always stamped server-side on receipt.
+    return null;
+  }
+
   if (question.type === 'gps') {
     const coord = (rawValue && typeof rawValue === 'object'
       ? rawValue
@@ -313,9 +318,13 @@ function validateSingleQuestion(input: {
     const hasCoords =
       coord &&
       typeof coord.latitude === 'number' &&
-      typeof coord.longitude === 'number';
+      Number.isFinite(coord.latitude) &&
+      typeof coord.longitude === 'number' &&
+      Number.isFinite(coord.longitude);
     if (rules.required && !hasCoords) {
-      return pushError(`${question.label} requires valid GPS coordinates.`);
+      return pushError(
+        `${question.label} requires valid GPS coordinates (allow location permission and retry).`,
+      );
     }
     if (hasCoords) {
       if (
@@ -325,6 +334,48 @@ function validateSingleQuestion(input: {
         coord.longitude! > 180
       ) {
         return pushError(`${question.label} coordinates are out of valid range.`);
+      }
+    }
+    return null;
+  }
+
+  if (question.type === 'latitude') {
+    const effectiveVal = isValueEmpty(rawValue) ? gps?.latitude : rawValue;
+    if (rules.required && isValueEmpty(effectiveVal)) {
+      return pushError(`${question.label} is required.`);
+    }
+    if (!isValueEmpty(effectiveVal)) {
+      const lat = Number(effectiveVal);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+        return pushError(`${question.label} must be between -90 and 90.`);
+      }
+    }
+    return null;
+  }
+
+  if (question.type === 'longitude') {
+    const effectiveVal = isValueEmpty(rawValue) ? gps?.longitude : rawValue;
+    if (rules.required && isValueEmpty(effectiveVal)) {
+      return pushError(`${question.label} is required.`);
+    }
+    if (!isValueEmpty(effectiveVal)) {
+      const lng = Number(effectiveVal);
+      if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+        return pushError(`${question.label} must be between -180 and 180.`);
+      }
+    }
+    return null;
+  }
+
+  if (question.type === 'location_accuracy') {
+    const effectiveVal = isValueEmpty(rawValue) ? gps?.accuracyMeters : rawValue;
+    if (rules.required && isValueEmpty(effectiveVal)) {
+      return pushError(`${question.label} is required.`);
+    }
+    if (!isValueEmpty(effectiveVal)) {
+      const acc = Number(effectiveVal);
+      if (!Number.isFinite(acc) || acc < 0) {
+        return pushError(`${question.label} must be a non-negative number in meters.`);
       }
     }
     return null;
@@ -366,10 +417,22 @@ function validateSingleQuestion(input: {
     return null;
   }
 
-  if (question.type === 'date' || question.type === 'datetime') {
+  if (
+    question.type === 'date' ||
+    question.type === 'datetime' ||
+    question.type === 'submission_date'
+  ) {
     const parsed = new Date(String(rawValue));
     if (Number.isNaN(parsed.getTime())) {
       return pushError(`${question.label} must be a valid date.`);
+    }
+    return null;
+  }
+
+  if (question.type === 'submission_time') {
+    const timeText = String(rawValue).trim();
+    if (!/^\d{1,2}:\d{2}(:\d{2})?$/.test(timeText) && Number.isNaN(new Date(timeText).getTime())) {
+      return pushError(`${question.label} must be a valid time (HH:MM).`);
     }
     return null;
   }

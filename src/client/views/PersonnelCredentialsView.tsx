@@ -37,6 +37,7 @@ import {
   SuccessBanner,
 } from '../components/StateViews.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { useBackHandler } from '../lib/backNavigation.ts';
 
 type PersonnelTab = 'registry' | 'modification' | 'financial' | 'security';
 
@@ -82,6 +83,7 @@ export default function PersonnelCredentialsView() {
 
   const [profile, setProfile] = useState<PersonnelProfileBundle | null>(null);
   const [activeTab, setActiveTab] = useState<PersonnelTab>('registry');
+  useBackHandler(activeTab !== 'registry', () => setActiveTab('registry'));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
@@ -900,7 +902,7 @@ export default function PersonnelCredentialsView() {
 
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
                   <dt className="text-xs font-medium text-slate-500">
-                    Primary Phone
+                    Phone / WhatsApp Number
                   </dt>
                   <dd className="mt-1 font-mono text-slate-900">
                     {profile.primaryPhone || '—'}
@@ -1106,7 +1108,7 @@ export default function PersonnelCredentialsView() {
                         htmlFor="mod-phone"
                         className="block text-xs font-medium text-slate-700 mb-1"
                       >
-                        Primary Phone
+                        Phone / WhatsApp Number
                       </label>
                       <input
                         id="mod-phone"

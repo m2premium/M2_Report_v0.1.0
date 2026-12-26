@@ -38,6 +38,7 @@ import {
   type QueuedAlphaChatMessage,
 } from '../lib/alphaOfflineQueue.ts';
 import { alphaRealtimeClient } from '../lib/alphaRealtimeClient.ts';
+import { useBackHandler } from '../lib/backNavigation.ts';
 import type {
   AlphaAttachmentMeta,
   AlphaContactOption,
@@ -291,6 +292,20 @@ export default function ChatView() {
   const [conversations, setConversations] = useState<AlphaConversationRecord[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(
     null,
+  );
+  const [isCompactChatViewport, setIsCompactChatViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const onChange = () => setIsCompactChatViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  useBackHandler(
+    isCompactChatViewport && Boolean(selectedConversationId),
+    () => setSelectedConversationId(null),
   );
   const [messages, setMessages] = useState<AlphaMessageRecord[]>([]);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);

@@ -93,6 +93,7 @@ import { createAttendanceGpsRouter } from './attendanceGpsRoutes.ts';
 import { createBillingRouter } from './billingRoutes.ts';
 import { createCollectRouter } from './collectRoutes.ts';
 import { createM2SkinRouter } from './m2SkinRoutes.ts';
+import { createPayrollRouter } from './payrollRoutes.ts';
 import { createPersonnelRouter } from './personnelRoutes.ts';
 import { createReportingRouter } from './reportingRoutes.ts';
 import { createSecurityRouter } from './securityRoutes.ts';
@@ -2187,6 +2188,9 @@ export function createV1Router(options: V1RouterOptions = {}): Router {
 
   // --- Personnel Credentials & Protected Bank Details ---
   router.use(createPersonnelRouter());
+
+  // --- Payroll Module (Team Admin roster & export; Super Admin module updates only) ---
+  router.use(createPayrollRouter());
 
   // --- Independent Attendance & GPS Module ---
   router.use(createAttendanceGpsRouter());

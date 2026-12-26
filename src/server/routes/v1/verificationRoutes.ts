@@ -67,11 +67,26 @@ export function createVerificationRouter(): Router {
         const parsed = SaveVerificationSchema.safeParse(req.body);
         if (!parsed.success) {
           throw new ValidationError(
-            'Please verify consent, face capture, or GPS fields before submitting.',
+            'Please verify consent and GPS coordinate fields before submitting.',
             parsed.error.issues.map((issue) => ({
               field: issue.path.join('.'),
               message: issue.message,
             })),
+          );
+        }
+
+        if (
+          parsed.data.faceCaptureDataUrl &&
+          parsed.data.faceCaptureDataUrl.trim().length > 0
+        ) {
+          throw new ValidationError(
+            'Face biometric capture has been removed from M2 Report. Use Attendance & GPS for morning Clock In and evening Clock Out (8 hours apart).',
+            [
+              {
+                field: 'faceCaptureDataUrl',
+                message: 'Face biometric capture is disabled.',
+              },
+            ],
           );
         }
 
@@ -84,7 +99,7 @@ export function createVerificationRouter(): Router {
           actorRole: tenant.effectiveRole,
           consentGranted: parsed.data.consentGranted,
           consentTimestamp: parsed.data.consentTimestamp ?? null,
-          faceCaptureDataUrl: parsed.data.faceCaptureDataUrl ?? null,
+          faceCaptureDataUrl: null,
           gpsLatitude: parsed.data.gpsLatitude ?? null,
           gpsLongitude: parsed.data.gpsLongitude ?? null,
           gpsAccuracyMeters: parsed.data.gpsAccuracyMeters ?? null,

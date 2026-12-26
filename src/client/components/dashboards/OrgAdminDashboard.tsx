@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowRight, CreditCard, KeyRound, Lock } from 'lucide-re
 import type { OrgAdminDashboardData } from '../../../shared/types/reporting.ts';
 import type { NavViewId } from '../../config/navigation.ts';
 import { AnalysisChartCanvas } from '../AnalysisChartCanvas.tsx';
+import { OrgSubmissionCenterPanel } from './OrgSubmissionCenterPanel.tsx';
 
 export function OrgAdminDashboard({
   data,
@@ -515,6 +516,12 @@ export function OrgAdminDashboard({
           </div>
         ))}
       </section>
+
+      {/* Unified Organization Activity & Submission Center */}
+      <OrgSubmissionCenterPanel
+        recentActivities={data.recentActivities}
+        readOnly={isSubRestricted}
+      />
 
       {/* Organization Charts */}
       <section aria-label="Organization analytics charts" className="grid grid-cols-1 lg:grid-cols-2 gap-5">

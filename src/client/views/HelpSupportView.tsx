@@ -51,7 +51,7 @@ const GUIDE_TOPICS: readonly GuideTopic[] = [
     steps: [
       'Open M2 Collect and select an active form assigned to your account.',
       'Complete root fields and nested repeatable sections; drafts save automatically in local storage when offline.',
-      'Use Geo-Biometric or GPS capture where required by form policy.',
+      'Use GPS capture where required by form policy.',
       'Synchronize queued entries automatically upon reconnection or manually from Synchronization.',
     ],
   },
@@ -160,7 +160,8 @@ export default function HelpSupportView({
         .filter(
           (m) =>
             isModuleVisibleForRole(m.id, effectiveRole) &&
-            (effectiveRole !== 'org_user' || m.authorized !== false),
+            (effectiveRole !== 'org_user' ||
+              (m.id !== 'm2-reporting' && m.authorized !== false)),
         )
         .map((m) => m.id),
     );
@@ -179,8 +180,7 @@ export default function HelpSupportView({
           return false;
         if (topic.id === 'analysis' && !authorizedModuleIds.has('m2-analysis'))
           return false;
-        if (topic.id === 'reports' && !authorizedModuleIds.has('m2-reporting'))
-          return false;
+        if (topic.id === 'reports') return false;
       }
       if (!q) return true;
       return (

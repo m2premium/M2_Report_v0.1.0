@@ -1022,6 +1022,16 @@ export interface ForwardingJobRecord {
   readonly updatedAt: string;
 }
 
+export interface SubmissionGpsMetadata {
+  readonly latitude: number | null;
+  readonly longitude: number | null;
+  readonly accuracyMeters: number | null;
+  readonly status: 'captured' | 'denied' | 'unavailable' | 'manual' | 'none';
+  readonly capturedAt?: string | null;
+  readonly timezone?: string | null;
+  readonly consentGranted?: boolean;
+}
+
 export interface SubmissionRecord {
   readonly id: string;
   readonly organizationId: string;
@@ -1046,6 +1056,14 @@ export interface SubmissionRecord {
   readonly forwardingError: string | null;
   readonly centralReceiptId: string | null;
   readonly submittedAt: string | null;
+  readonly resubmittedAt?: string | null;
+  readonly clientCapturedAt?: string | null;
+  readonly clientTimezone?: string | null;
+  readonly gpsMetadata?: SubmissionGpsMetadata | null;
+  readonly archivedAt?: string | null;
+  readonly deletedAt?: string | null;
+  readonly deletedByUserId?: string | null;
+  readonly deletionReason?: string | null;
   readonly reviewStartedAt: string | null;
   readonly decidedAt: string | null;
   readonly forwardedAt: string | null;
@@ -1080,6 +1098,13 @@ export interface WorkflowNotificationRecord {
   readonly createdAt: string;
 }
 
+export interface SubmissionUserSummaryItem {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly email: string | null;
+  readonly count: number;
+}
+
 export interface SubmissionQueueSummary {
   readonly pendingCount: number;
   readonly underReviewCount: number;
@@ -1088,6 +1113,13 @@ export interface SubmissionQueueSummary {
   readonly forwardedCount: number;
   readonly failedForwardCount: number;
   readonly rejectedCount: number;
+  readonly totalCount?: number;
+  readonly validationCount?: number;
+  readonly collectCount?: number;
+  readonly analysisCount?: number;
+  readonly resubmittedCount?: number;
+  readonly archivedCount?: number;
+  readonly byUser?: readonly SubmissionUserSummaryItem[];
 }
 
 // Module 006: File Storage & Export Engine contracts

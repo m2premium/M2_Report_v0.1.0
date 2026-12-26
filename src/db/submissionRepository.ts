@@ -6,6 +6,8 @@ import {
   gte,
   ilike,
   inArray,
+  isNotNull,
+  isNull,
   lte,
   or,
   sql,
@@ -44,10 +46,12 @@ import type {
   SubmissionDecisionRecord,
   SubmissionDetailBundle,
   SubmissionFileRef,
+  SubmissionGpsMetadata,
   SubmissionQueueSummary,
   SubmissionRecord,
   SubmissionStatus,
   SubmissionType,
+  SubmissionUserSummaryItem,
   SubmissionVersionRecord,
   WorkflowNotificationRecord,
 } from '../shared/types/tenant.ts';
@@ -310,6 +314,16 @@ async function hydrateSubmissionRecords(
       forwardingError: queue?.lastError ?? null,
       centralReceiptId: ack?.centralReceiptId ?? null,
       submittedAt: row.submittedAt ? row.submittedAt.toISOString() : null,
+      resubmittedAt: row.resubmittedAt ? row.resubmittedAt.toISOString() : null,
+      clientCapturedAt: row.clientCapturedAt
+        ? row.clientCapturedAt.toISOString()
+        : null,
+      clientTimezone: row.clientTimezone ?? null,
+      gpsMetadata: row.gpsMetadata ?? null,
+      archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
+      deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+      deletedByUserId: row.deletedByUserId ? String(row.deletedByUserId) : null,
+      deletionReason: row.deletionReason ?? null,
       reviewStartedAt: row.reviewStartedAt
         ? row.reviewStartedAt.toISOString()
         : null,
@@ -332,6 +346,9 @@ export async function createOrSaveSubmission(input: {
   action: 'draft' | 'submit';
   parentSubmissionId?: number | null;
   idempotencyKey?: string;
+  clientCapturedAt?: Date | null;
+  clientTimezone?: string | null;
+  gpsMetadata?: SubmissionGpsMetadata | null;
   actorUserId: number;
   actorRole: PlatformRole;
   requestId?: string;
@@ -430,6 +447,9 @@ export async function createOrSaveSubmission(input: {
         lockedAfterApproval: false,
         idempotencyKey: input.idempotencyKey ?? null,
         submittedAt: input.action === 'submit' ? now : null,
+        clientCapturedAt: input.clientCapturedAt ?? null,
+        clientTimezone: input.clientTimezone?.trim() || null,
+        gpsMetadata: input.gpsMetadata ?? null,
         createdAt: now,
         updatedAt: now,
       })
@@ -790,6 +810,10 @@ export async function resubmitRejectedSubmission(input: {
   summary?: string | null;
   payload: Record<string, unknown>;
   fileReferences?: readonly SubmissionFileRef[];
+  changeNotes?: string | null;
+  clientCapturedAt?: Date | null;
+  clientTimezone?: string | null;
+  gpsMetadata?: SubmissionGpsMetadata | null;
   actorUserId: number;
   actorRole: PlatformRole;
   requestId?: string;
@@ -832,10 +856,10 @@ export async function resubmitRejectedSubmission(input: {
       );
     }
 
-    if (existing.status !== 'REJECTED') {
+    if (existing.status !== 'REJECTED' && existing.status !== 'WITHDRAWN') {
       throw new SubmissionDomainError(
         'INVALID_STATE_TRANSITION',
-        `Only REJECTED submissions can be resubmitted (current status: ${existing.status}).`,
+        `Only REJECTED or WITHDRAWN submissions can be resubmitted (current status: ${existing.status}).`,
       );
     }
 
@@ -899,6 +923,19 @@ export async function resubmitRejectedSubmission(input: {
         currentVersion: nextVersionNumber,
         rejectionReason: null,
         submittedAt: now,
+        resubmittedAt: now,
+        clientCapturedAt:
+          input.clientCapturedAt !== undefined
+            ? input.clientCapturedAt
+            : existing.clientCapturedAt,
+        clientTimezone:
+          input.clientTimezone !== undefined
+            ? input.clientTimezone?.trim() || null
+            : existing.clientTimezone,
+        gpsMetadata:
+          input.gpsMetadata !== undefined
+            ? input.gpsMetadata
+            : existing.gpsMetadata,
         reviewStartedAt: null,
         decidedAt: null,
         updatedAt: now,
@@ -906,7 +943,7 @@ export async function resubmitRejectedSubmission(input: {
       .where(
         and(
           eq(submissions.id, existing.id),
-          eq(submissions.status, 'REJECTED'),
+          inArray(submissions.status, ['REJECTED', 'WITHDRAWN']),
         ),
       )
       .returning();
@@ -927,7 +964,12 @@ export async function resubmitRejectedSubmission(input: {
       payloadSnapshot: input.payload,
       snapshotSha256,
       fileReferences: nextFiles,
-      validationSummary: validation.summary,
+      validationSummary: {
+        ...validation.summary,
+        resubmittedAt: now.toISOString(),
+        previousVersion: existing.currentVersion,
+        changeNotes: input.changeNotes?.trim() || null,
+      },
       createdByUserId: input.actorUserId,
       isImmutable: true,
       createdAt: now,
@@ -1989,8 +2031,9 @@ export async function listSubmissionsFilteredPaginated(input: {
   organizationId: number;
   submittedByUserId?: number;
   submissionType?: SubmissionType;
+  sourceModuleId?: 'm2-validation' | 'm2-collect' | 'm2-analysis';
   statusFilter?: SubmissionStatus;
-  viewMode?: 'pending' | 'ready' | 'history' | 'all';
+  viewMode?: 'pending' | 'ready' | 'history' | 'resubmissions' | 'archived' | 'all';
   search?: string;
   fromDate?: Date;
   toDate?: Date;
@@ -2003,11 +2046,23 @@ export async function listSubmissionsFilteredPaginated(input: {
     eq(submissions.organizationId, input.organizationId),
   ];
 
+  if (input.viewMode === 'archived') {
+    conditions.push(
+      or(isNotNull(submissions.archivedAt), isNotNull(submissions.deletedAt))!,
+    );
+  } else {
+    conditions.push(isNull(submissions.deletedAt));
+    conditions.push(isNull(submissions.archivedAt));
+  }
+
   if (input.submittedByUserId !== undefined) {
     conditions.push(eq(submissions.submittedByUserId, input.submittedByUserId));
   }
   if (input.submissionType) {
     conditions.push(eq(submissions.submissionType, input.submissionType));
+  }
+  if (input.sourceModuleId) {
+    conditions.push(eq(submissions.sourceModuleId, input.sourceModuleId));
   }
   if (input.statusFilter) {
     conditions.push(eq(submissions.status, input.statusFilter));
@@ -2018,6 +2073,14 @@ export async function listSubmissionsFilteredPaginated(input: {
   } else if (input.viewMode === 'ready') {
     conditions.push(
       inArray(submissions.status, ['APPROVED', 'FORWARD_FAILED']),
+    );
+  } else if (input.viewMode === 'resubmissions') {
+    conditions.push(
+      or(
+        isNotNull(submissions.resubmittedAt),
+        isNotNull(submissions.parentSubmissionId),
+        sql`${submissions.currentVersion} > 1`,
+      )!,
     );
   } else if (input.viewMode === 'history') {
     conditions.push(
@@ -2038,45 +2101,128 @@ export async function listSubmissionsFilteredPaginated(input: {
     conditions.push(lte(submissions.createdAt, input.toDate));
   }
   if (input.search && input.search.trim().length > 0) {
-    const pattern = `%${input.search.trim()}%`;
-    conditions.push(
-      or(
-        ilike(submissions.title, pattern),
-        ilike(submissions.summary, pattern),
-        ilike(submissions.sourceRecordRef, pattern),
-      )!,
-    );
+    const rawQ = input.search.trim();
+    const pattern = `%${rawQ}%`;
+    const numericId = Number(rawQ);
+    const matchingUserRows = await db
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(
+        organizationMemberships,
+        and(
+          eq(organizationMemberships.userId, users.id),
+          eq(organizationMemberships.organizationId, input.organizationId),
+        ),
+      )
+      .where(or(ilike(users.email, pattern), ilike(users.displayName, pattern)));
+    const matchingUserIds = matchingUserRows.map((u) => u.id);
+
+    const searchClauses: SQL[] = [
+      ilike(submissions.title, pattern),
+      ilike(submissions.summary, pattern),
+      ilike(submissions.sourceRecordRef, pattern),
+    ];
+    if (Number.isInteger(numericId) && numericId > 0) {
+      searchClauses.push(eq(submissions.id, numericId));
+    }
+    if (matchingUserIds.length > 0) {
+      searchClauses.push(inArray(submissions.submittedByUserId, matchingUserIds));
+    }
+    conditions.push(or(...searchClauses)!);
   }
 
   const whereClause = and(...conditions);
+  const summaryBaseWhere =
+    input.submittedByUserId !== undefined
+      ? and(
+          eq(submissions.organizationId, input.organizationId),
+          eq(submissions.submittedByUserId, input.submittedByUserId),
+          isNull(submissions.deletedAt),
+          isNull(submissions.archivedAt),
+        )
+      : and(
+          eq(submissions.organizationId, input.organizationId),
+          isNull(submissions.deletedAt),
+          isNull(submissions.archivedAt),
+        );
 
-  const [totalRow, rows, summaryRows] = await Promise.all([
-    db.select({ total: count() }).from(submissions).where(whereClause),
-    db
-      .select()
-      .from(submissions)
-      .where(whereClause)
-      .orderBy(desc(submissions.updatedAt), desc(submissions.id))
-      .limit(input.limit)
-      .offset(offset),
-    db
-      .select({
-        status: submissions.status,
-        total: count(),
-      })
-      .from(submissions)
-      .where(
-        input.submittedByUserId !== undefined
-          ? and(
-              eq(submissions.organizationId, input.organizationId),
-              eq(submissions.submittedByUserId, input.submittedByUserId),
-            )
-          : eq(submissions.organizationId, input.organizationId),
-      )
-      .groupBy(submissions.status),
-  ]);
+  const [totalRow, rows, summaryRows, moduleRows, resubCountRow, archCountRow, byUserRows] =
+    await Promise.all([
+      db.select({ total: count() }).from(submissions).where(whereClause),
+      db
+        .select()
+        .from(submissions)
+        .where(whereClause)
+        .orderBy(desc(submissions.updatedAt), desc(submissions.id))
+        .limit(input.limit)
+        .offset(offset),
+      db
+        .select({
+          status: submissions.status,
+          total: count(),
+        })
+        .from(submissions)
+        .where(summaryBaseWhere)
+        .groupBy(submissions.status),
+      db
+        .select({
+          sourceModuleId: submissions.sourceModuleId,
+          total: count(),
+        })
+        .from(submissions)
+        .where(summaryBaseWhere)
+        .groupBy(submissions.sourceModuleId),
+      db
+        .select({ total: count() })
+        .from(submissions)
+        .where(
+          and(
+            summaryBaseWhere,
+            or(
+              isNotNull(submissions.resubmittedAt),
+              isNotNull(submissions.parentSubmissionId),
+              sql`${submissions.currentVersion} > 1`,
+            ),
+          ),
+        ),
+      db
+        .select({ total: count() })
+        .from(submissions)
+        .where(
+          and(
+            eq(submissions.organizationId, input.organizationId),
+            or(isNotNull(submissions.archivedAt), isNotNull(submissions.deletedAt)),
+            ...(input.submittedByUserId !== undefined
+              ? [eq(submissions.submittedByUserId, input.submittedByUserId)]
+              : []),
+          ),
+        ),
+      db
+        .select({
+          userId: submissions.submittedByUserId,
+          displayName: users.displayName,
+          email: users.email,
+          total: count(),
+        })
+        .from(submissions)
+        .leftJoin(users, eq(users.id, submissions.submittedByUserId))
+        .where(summaryBaseWhere)
+        .groupBy(submissions.submittedByUserId, users.displayName, users.email)
+        .orderBy(desc(count()))
+        .limit(12),
+    ]);
 
   const countMap = new Map(summaryRows.map((s) => [s.status, Number(s.total)]));
+  const modMap = new Map(moduleRows.map((m) => [m.sourceModuleId, Number(m.total)]));
+  const totalActiveCount = Array.from(countMap.values()).reduce((a, b) => a + b, 0);
+
+  const byUser: SubmissionUserSummaryItem[] = byUserRows.map((u) => ({
+    userId: String(u.userId),
+    displayName: u.displayName || u.email || `User #${u.userId}`,
+    email: u.email ?? null,
+    count: Number(u.total),
+  }));
+
   const summary: SubmissionQueueSummary = {
     pendingCount: countMap.get('SUBMITTED') ?? 0,
     underReviewCount: countMap.get('UNDER_REVIEW') ?? 0,
@@ -2086,6 +2232,13 @@ export async function listSubmissionsFilteredPaginated(input: {
     forwardedCount: countMap.get('FORWARDED') ?? 0,
     failedForwardCount: countMap.get('FORWARD_FAILED') ?? 0,
     rejectedCount: countMap.get('REJECTED') ?? 0,
+    totalCount: totalActiveCount,
+    validationCount: modMap.get('m2-validation') ?? 0,
+    collectCount: modMap.get('m2-collect') ?? 0,
+    analysisCount: modMap.get('m2-analysis') ?? 0,
+    resubmittedCount: Number(resubCountRow[0]?.total ?? 0),
+    archivedCount: Number(archCountRow[0]?.total ?? 0),
+    byUser,
   };
 
   const total = Number(totalRow[0]?.total ?? 0);
@@ -2102,6 +2255,198 @@ export async function listSubmissionsFilteredPaginated(input: {
     hasPreviousPage: input.page > 1,
     summary,
   };
+}
+
+export async function archiveSubmissionRecord(input: {
+  organizationId: number;
+  submissionId: number;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  requestId?: string;
+}): Promise<SubmissionRecord> {
+  const now = new Date();
+  const [updated] = await db
+    .update(submissions)
+    .set({ archivedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(submissions.id, input.submissionId),
+        eq(submissions.organizationId, input.organizationId),
+        isNull(submissions.deletedAt),
+      ),
+    )
+    .returning();
+
+  if (!updated) {
+    throw new SubmissionDomainError(
+      'SUBMISSION_NOT_FOUND',
+      'Submission was not found in this organization.',
+    );
+  }
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    action: 'submission.archived',
+    result: 'success',
+    targetType: 'submission',
+    targetId: String(updated.id),
+    details: { title: updated.title, version: updated.currentVersion },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  const hydrated = await hydrateSubmissionRecords([updated]);
+  return hydrated[0];
+}
+
+export async function softDeleteSubmissionRecord(input: {
+  organizationId: number;
+  submissionId: number;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  reason: string;
+  canDeleteAny: boolean;
+  requestId?: string;
+}): Promise<SubmissionRecord> {
+  const now = new Date();
+  const [existing] = await db
+    .select()
+    .from(submissions)
+    .where(
+      and(
+        eq(submissions.id, input.submissionId),
+        eq(submissions.organizationId, input.organizationId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    throw new SubmissionDomainError(
+      'SUBMISSION_NOT_FOUND',
+      'Submission was not found in this organization.',
+    );
+  }
+
+  if (!input.canDeleteAny) {
+    if (existing.submittedByUserId !== input.actorUserId || existing.status !== 'DRAFT') {
+      throw new SubmissionDomainError(
+        'NOT_SUBMISSION_OWNER',
+        'Only administrators can archive or soft-delete submitted records. Users can only delete their own drafts.',
+      );
+    }
+  }
+
+  const [updated] = await db
+    .update(submissions)
+    .set({
+      deletedAt: now,
+      deletedByUserId: input.actorUserId,
+      deletionReason: input.reason.trim(),
+      archivedAt: existing.archivedAt ?? now,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(submissions.id, input.submissionId),
+        eq(submissions.organizationId, input.organizationId),
+      ),
+    )
+    .returning();
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    action: 'submission.soft_deleted',
+    result: 'success',
+    targetType: 'submission',
+    targetId: String(updated.id),
+    details: {
+      title: updated.title,
+      previousStatus: existing.status,
+      reason: input.reason.trim(),
+      deletedByUserId: input.actorUserId,
+      deletedAt: now.toISOString(),
+    },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  const hydrated = await hydrateSubmissionRecords([updated]);
+  return hydrated[0];
+}
+
+export async function restoreSubmissionRecord(input: {
+  organizationId: number;
+  submissionId: number;
+  actorUserId: number;
+  actorRole: PlatformRole;
+  requestId?: string;
+}): Promise<SubmissionRecord> {
+  const now = new Date();
+  const [updated] = await db
+    .update(submissions)
+    .set({
+      archivedAt: null,
+      deletedAt: null,
+      deletedByUserId: null,
+      deletionReason: null,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(submissions.id, input.submissionId),
+        eq(submissions.organizationId, input.organizationId),
+      ),
+    )
+    .returning();
+
+  if (!updated) {
+    throw new SubmissionDomainError(
+      'SUBMISSION_NOT_FOUND',
+      'Submission was not found in this organization.',
+    );
+  }
+
+  await recordOrganizationAuditEvent({
+    organizationId: input.organizationId,
+    actorUserId: input.actorUserId,
+    actorRole: input.actorRole,
+    action: 'submission.restored',
+    result: 'success',
+    targetType: 'submission',
+    targetId: String(updated.id),
+    details: { title: updated.title },
+    requestId: input.requestId,
+  }).catch(() => undefined);
+
+  const hydrated = await hydrateSubmissionRecords([updated]);
+  return hydrated[0];
+}
+
+export async function listSubmissionContributorsForOrg(
+  organizationId: number,
+): Promise<SubmissionUserSummaryItem[]> {
+  const rows = await db
+    .select({
+      userId: submissions.submittedByUserId,
+      displayName: users.displayName,
+      email: users.email,
+      total: count(),
+    })
+    .from(submissions)
+    .leftJoin(users, eq(users.id, submissions.submittedByUserId))
+    .where(eq(submissions.organizationId, organizationId))
+    .groupBy(submissions.submittedByUserId, users.displayName, users.email)
+    .orderBy(desc(count()))
+    .limit(100);
+
+  return rows.map((r) => ({
+    userId: String(r.userId),
+    displayName: r.displayName || r.email || `User #${r.userId}`,
+    email: r.email ?? null,
+    count: Number(r.total),
+  }));
 }
 
 export async function getSubmissionDetailBundle(input: {

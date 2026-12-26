@@ -49,6 +49,7 @@ import {
   SuccessBanner,
 } from '../components/StateViews.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { useBackHandler } from '../lib/backNavigation.ts';
 
 type WorkspaceTab = 'workspace' | 'history' | 'org_admin' | 'super_admin';
 
@@ -207,6 +208,7 @@ export default function AttendanceGpsView() {
   const isSuperAdmin = effectiveRole === 'super_admin';
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('workspace');
+  useBackHandler(activeTab !== 'workspace', () => setActiveTab('workspace'));
   const [overview, setOverview] =
     useState<AttendanceGpsOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1001,8 +1003,7 @@ export default function AttendanceGpsView() {
             ) : null}
           </div>
           <p className="mt-1 text-xs sm:text-sm">
-            Polygon LGA verification, 8-hour work session timer, and auditable
-            attendance records
+            GPS-only attendance: morning Clock In &amp; evening Clock Out with 8 hours in between
             {principal?.assignedUid ? (
               <>
                 {' '}

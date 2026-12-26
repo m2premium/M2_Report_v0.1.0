@@ -17,10 +17,9 @@ import { getServerEnv } from '../config/env.ts';
 import { AuthorizationError, ValidationError } from '../errors/AppError.ts';
 
 const EPHEMERAL_VERIFICATION_KEY = crypto.randomBytes(32).toString('hex');
-const MAX_FACE_CAPTURE_BYTES = 2 * 1024 * 1024; // 2 MiB max capture payload
 
 const VERIFICATION_HONEST_NOTE =
-  'FACE CAPTURE ONLY — live biometric identity matching and liveness detection are not enabled.';
+  'GPS coordinates only — face biometric attendance has been removed. Attendance uses GPS morning Clock In and evening Clock Out with 8 hours in between.';
 
 function getDerivedEncryptionKey(): Buffer {
   const env = getServerEnv();
@@ -84,45 +83,6 @@ function parseNumericCoordinate(ciphertext: string | null): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-function validateFaceCaptureDataUrl(dataUrl: string): {
-  mimeType: string;
-  byteLength: number;
-  reference: string;
-} {
-  const trimmed = dataUrl.trim();
-  const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(
-    trimmed,
-  );
-  if (!match) {
-    throw new ValidationError(
-      'Face capture must be a valid JPEG, PNG, or WebP base64 image.',
-      [
-        {
-          field: 'faceCaptureDataUrl',
-          message: 'Unsupported or malformed face capture image format.',
-        },
-      ],
-    );
-  }
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.byteLength < 64 || buffer.byteLength > MAX_FACE_CAPTURE_BYTES) {
-    throw new ValidationError(
-      'Face capture image size must be between 64 bytes and 2 MiB.',
-    );
-  }
-  const digest = crypto
-    .createHash('sha256')
-    .update(buffer)
-    .digest('hex')
-    .slice(0, 12)
-    .toUpperCase();
-  return {
-    mimeType: match[1],
-    byteLength: buffer.byteLength,
-    reference: `FC-${digest}`,
-  };
-}
-
 function mapVerificationRow(
   row: typeof userVerificationRecords.$inferSelect,
   userInfo?: {
@@ -131,12 +91,7 @@ function mapVerificationRow(
     assignedUid: string | null;
   },
 ): UserVerificationRecordSummary {
-  const faceStatus: FaceCaptureStatus =
-    row.faceCaptureStatus === 'FACE_CAPTURE_ONLY' &&
-    Boolean(row.faceCaptureReference) &&
-    !row.deletedAt
-      ? 'FACE_CAPTURE_ONLY'
-      : 'NOT_CAPTURED';
+  const faceStatus: FaceCaptureStatus = 'NOT_CAPTURED';
 
   const verificationStatus: VerificationOverallStatus = 'NOT_VERIFIED';
 
@@ -154,9 +109,9 @@ function mapVerificationRow(
     userDisplayName: userInfo?.displayName ?? null,
     userAssignedUid: userInfo?.assignedUid ?? null,
     organizationId: String(row.organizationId),
-    faceCaptureReference: !row.deletedAt ? (row.faceCaptureReference ?? null) : null,
+    faceCaptureReference: null,
     faceCaptureStatus: faceStatus,
-    hasFaceCapture: faceStatus === 'FACE_CAPTURE_ONLY' && Boolean(row.faceCaptureEncryptedPayload),
+    hasFaceCapture: false,
     gpsLatitude,
     gpsLongitude,
     gpsAccuracyMeters: !row.deletedAt ? (row.gpsAccuracyMeters ?? null) : null,
@@ -195,7 +150,7 @@ export async function saveUserVerificationCapture(input: {
 }): Promise<UserVerificationRecordSummary> {
   if (!input.consentGranted) {
     throw new ValidationError(
-      'Explicit user consent is required before capturing face images or GPS location data.',
+      'Explicit user consent is required before capturing GPS location data.',
       [
         {
           field: 'consentGranted',
@@ -208,22 +163,24 @@ export async function saveUserVerificationCapture(input: {
   const hasFace = Boolean(
     input.faceCaptureDataUrl && input.faceCaptureDataUrl.trim().length > 0,
   );
+  if (hasFace) {
+    throw new ValidationError(
+      'Face biometric capture has been removed from M2 Report. Use Attendance & GPS for morning Clock In and evening Clock Out (8 hours apart).',
+      [
+        {
+          field: 'faceCaptureDataUrl',
+          message: 'Face biometric capture is disabled.',
+        },
+      ],
+    );
+  }
+
   const hasGps =
     typeof input.gpsLatitude === 'number' &&
     typeof input.gpsLongitude === 'number';
 
-  if (!hasFace && !hasGps) {
-    throw new ValidationError(
-      'Provide a captured face image and/or authorized GPS coordinates.',
-    );
-  }
-
-  let faceReference: string | null = null;
-  let faceEncrypted: string | null = null;
-  if (hasFace && input.faceCaptureDataUrl) {
-    const parsedFace = validateFaceCaptureDataUrl(input.faceCaptureDataUrl);
-    faceReference = parsedFace.reference;
-    faceEncrypted = encryptSensitivePayload(input.faceCaptureDataUrl.trim());
+  if (!hasGps) {
+    throw new ValidationError('Provide authorized GPS coordinates.');
   }
 
   let gpsLatEncrypted: string | null = null;
@@ -287,9 +244,9 @@ export async function saveUserVerificationCapture(input: {
     .values({
       userId: input.userId,
       organizationId: input.organizationId,
-      faceCaptureReference: faceReference,
-      faceCaptureEncryptedPayload: faceEncrypted,
-      faceCaptureStatus: hasFace ? 'FACE_CAPTURE_ONLY' : 'NOT_CAPTURED',
+      faceCaptureReference: null,
+      faceCaptureEncryptedPayload: null,
+      faceCaptureStatus: 'NOT_CAPTURED',
       gpsLatitudeEncrypted: gpsLatEncrypted,
       gpsLongitudeEncrypted: gpsLngEncrypted,
       gpsAccuracyMeters: gpsAccuracy,
@@ -308,19 +265,9 @@ export async function saveUserVerificationCapture(input: {
         userVerificationRecords.userId,
       ],
       set: {
-        ...(hasFace
-          ? {
-              faceCaptureReference: faceReference,
-              faceCaptureEncryptedPayload: faceEncrypted,
-              faceCaptureStatus: 'FACE_CAPTURE_ONLY',
-            }
-          : existing?.deletedAt
-            ? {
-                faceCaptureReference: null,
-                faceCaptureEncryptedPayload: null,
-                faceCaptureStatus: 'NOT_CAPTURED',
-              }
-            : {}),
+        faceCaptureReference: null,
+        faceCaptureEncryptedPayload: null,
+        faceCaptureStatus: 'NOT_CAPTURED',
         ...(hasGps
           ? {
               gpsLatitudeEncrypted: gpsLatEncrypted,

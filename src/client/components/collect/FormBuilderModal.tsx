@@ -4,13 +4,16 @@ import {
   ArrowUpDown,
   Building2,
   Calculator,
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   FolderPlus,
   Hash,
   Layers,
   ListOrdered,
+  MapPin,
   Plus,
   Search,
   Send,
@@ -40,6 +43,7 @@ import type {
   SuperAdminCollectTargetOrg,
 } from '../../../shared/types/collect.ts';
 import { usePlatform } from '../../context/PlatformContext.tsx';
+import { useBackHandler } from '../../lib/backNavigation.ts';
 import { ErrorState } from '../StateViews.tsx';
 
 const PRIMARY_TYPES: Array<{
@@ -53,6 +57,21 @@ const PRIMARY_TYPES: Array<{
     value: 'calculation',
     label: 'Calculation',
     sub: 'Auto-add or calculate columns',
+  },
+  {
+    value: 'gps',
+    label: 'GPS Capture',
+    sub: 'Coordinates, accuracy & consent',
+  },
+  {
+    value: 'submission_date',
+    label: 'Date Capture',
+    sub: 'Auto-record submission date',
+  },
+  {
+    value: 'submission_time',
+    label: 'Time Capture',
+    sub: 'Auto-record submission time',
   },
 ];
 
@@ -69,7 +88,13 @@ const ALL_FIELD_TYPES: Array<{ value: CollectFieldType; label: string }> = [
   { value: 'select_list', label: 'Dropdown List' },
   { value: 'image', label: 'Photo / Image' },
   { value: 'file', label: 'File Upload' },
-  { value: 'gps', label: 'GPS Location' },
+  { value: 'gps', label: 'GPS Location (Consent-Based)' },
+  { value: 'latitude', label: 'Latitude' },
+  { value: 'longitude', label: 'Longitude' },
+  { value: 'location_accuracy', label: 'Location Accuracy (meters)' },
+  { value: 'submission_date', label: 'Submission Date' },
+  { value: 'submission_time', label: 'Submission Time' },
+  { value: 'server_timestamp', label: 'Server Submission Timestamp (UTC)' },
 ];
 
 const CALCULATION_OPERATIONS: Array<{
@@ -556,12 +581,30 @@ function InlineAddColumnPanel({
                   ? Type
                   : pt.value === 'number'
                     ? Hash
-                    : Calculator;
+                    : pt.value === 'calculation'
+                      ? Calculator
+                      : pt.value === 'gps'
+                        ? MapPin
+                        : pt.value === 'submission_date'
+                          ? Calendar
+                          : Clock;
               return (
                 <button
                   key={pt.value}
                   type="button"
-                  onClick={() => onChange({ ...draft, type: pt.value })}
+                  onClick={() => {
+                    const defaultLabel =
+                      draft.label.trim().length > 0
+                        ? draft.label
+                        : pt.value === 'gps'
+                          ? 'GPS Location'
+                          : pt.value === 'submission_date'
+                            ? 'Submission Date'
+                            : pt.value === 'submission_time'
+                              ? 'Submission Time'
+                              : '';
+                    onChange({ ...draft, type: pt.value, label: defaultLabel });
+                  }}
                   className={`p-3 rounded-lg border text-left transition-colors flex items-start gap-2.5 ${
                     active
                       ? 'border-blue-700 bg-blue-700 text-white'
@@ -1015,6 +1058,77 @@ function NodeEditor({
                   }}
                   className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-xs text-slate-900"
                 />
+              </div>
+            ) : null}
+
+            {[
+              'gps',
+              'latitude',
+              'longitude',
+              'location_accuracy',
+              'submission_date',
+              'submission_time',
+              'server_timestamp',
+            ].includes(node.type) ? (
+              <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3 space-y-2.5 text-xs">
+                <p className="font-semibold text-sky-950">
+                  Location &amp; Timestamp Controls
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Capture Mode
+                    </label>
+                    {node.type === 'server_timestamp' ? (
+                      <p className="px-2.5 py-2 rounded-lg border border-sky-200 bg-white text-sky-900">
+                        Automatic (authoritative UTC on server receipt)
+                      </p>
+                    ) : (
+                      <select
+                        value={node.captureMode ?? 'auto'}
+                        onChange={(e) =>
+                          onChange({
+                            ...node,
+                            captureMode: e.target.value as 'auto' | 'manual',
+                          })
+                        }
+                        className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                      >
+                        <option value="auto">Auto-capture on form/permission</option>
+                        <option value="manual">Allow manual entry</option>
+                      </select>
+                    )}
+                  </div>
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer pt-5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(node.hidden)}
+                      onChange={(e) =>
+                        onChange({ ...node, hidden: e.target.checked })
+                      }
+                      className="w-4 h-4 rounded border-slate-300"
+                    />
+                    <span>Hide field from form view (capture metadata)</span>
+                  </label>
+                </div>
+                {['gps', 'latitude', 'longitude', 'location_accuracy'].includes(
+                  node.type,
+                ) ? (
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Why location is needed (shown before requesting GPS permission)
+                    </label>
+                    <input
+                      type="text"
+                      value={node.consentReason ?? ''}
+                      onChange={(e) =>
+                        onChange({ ...node, consentReason: e.target.value })
+                      }
+                      placeholder="e.g. Verifies the field visit site where this form was collected."
+                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                    />
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -1478,6 +1592,8 @@ export function FormBuilderModal({
 
   // Guided step-by-step Add Column / Add Section flow
   const [step, setStep] = useState<'design' | 'publish'>('design');
+  useBackHandler(true, onClose);
+  useBackHandler(step === 'publish', () => setStep('design'));
   const [addDraft, setAddDraft] = useState<AddColumnDraftState | null>(() =>
     mode === 'create' && (!initialSchema?.nodes || initialSchema.nodes.length === 0)
       ? {
@@ -1622,6 +1738,22 @@ export function FormBuilderModal({
           })
       : undefined;
 
+    const isGeoOrTimestamp = [
+      'gps',
+      'latitude',
+      'longitude',
+      'location_accuracy',
+      'submission_date',
+      'submission_time',
+      'server_timestamp',
+    ].includes(addDraft.type);
+    const isGeoType = [
+      'gps',
+      'latitude',
+      'longitude',
+      'location_accuracy',
+    ].includes(addDraft.type);
+
     const parsedQNum = parseQuestionNumberInput(addDraft.questionNumber);
     const newQuestion: CollectQuestionNode = {
       kind: 'question',
@@ -1633,6 +1765,10 @@ export function FormBuilderModal({
       validation: { required: addDraft.required },
       options: parsedOptions,
       condition: null,
+      captureMode: isGeoOrTimestamp ? 'auto' : undefined,
+      consentReason: isGeoType
+        ? 'Captures location coordinates with your permission to verify where this form was submitted.'
+        : undefined,
       calculation:
         addDraft.type === 'calculation'
           ? {
@@ -2050,7 +2186,7 @@ export function FormBuilderModal({
                       Start building your questionnaire
                     </p>
                     <p className="text-xs text-slate-600">
-                      Click Add Column to add questions 1, 2, 3 up to 10 (or more), set custom Q# numbers for any question, then click Publish to select organizations.
+                      Click Add Column to add questions, GPS capture, date/time capture, calculations, and custom Q# numbers, then click Publish.
                     </p>
                     <div className="flex flex-wrap justify-center gap-2">
                       <button

@@ -25,12 +25,12 @@ export type NavViewId =
   | 'reports'
   | 'sync_jobs'
   | 'attendance_gps'
+  | 'payroll'
   | 'skin'
   | 'security'
   | 'organizations'
   | 'roles'
   | 'team'
-  | 'verification'
   | 'personnel'
   | 'settings'
   | 'help'
@@ -112,9 +112,16 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
     id: 'attendance_gps',
     path: '/attendance-gps',
     label: 'Attendance & GPS',
-    description: 'Independent GPS coordinate capture, daily 8-hour attendance clock-in, and LGA-locked clock-out',
+    description: 'GPS-only attendance: morning clock-in and evening clock-out with 8 hours in between',
     section: 'core',
     moduleId: 'm2-attendance-gps',
+  },
+  payroll: {
+    id: 'payroll',
+    path: '/payroll',
+    label: 'Payroll',
+    description: 'Organization payroll list, bank details & selective export for Finance or Bank',
+    section: 'core',
   },
   skin: {
     id: 'skin',
@@ -172,13 +179,6 @@ const ALL_NAV_ITEMS: Record<NavViewId, NavItem> = {
     path: '/org/exports',
     label: 'Exports',
     description: 'Generate Excel, CSV, and formatted PDF exports',
-    section: 'workspace',
-  },
-  verification: {
-    id: 'verification',
-    path: '/org/verification',
-    label: 'Geo-Biometric',
-    description: 'Consent-backed face capture and GPS authorization',
     section: 'workspace',
   },
   organizations: {
@@ -332,12 +332,12 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'reports',
     'sync_jobs',
     'attendance_gps',
+    'payroll',
     'skin',
     'security',
     'modules',
     'files',
     'exports',
-    'verification',
     'organizations',
     'users',
     'roles',
@@ -361,11 +361,11 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'analysis',
     'reports',
     'attendance_gps',
+    'payroll',
     'queue',
     'submission_history',
     'files',
     'exports',
-    'verification',
     'modules',
     'users',
     'invites',
@@ -389,13 +389,11 @@ const ROLE_VIEW_ALLOWLIST: Record<PlatformRole, readonly NavViewId[]> = {
     'validation',
     'collect',
     'analysis',
-    'reports',
     'attendance_gps',
     'my_submissions',
     'submission_history',
     'files',
     'exports',
-    'verification',
     'activity',
     'notifications',
     'personnel',
@@ -412,6 +410,7 @@ const ROLE_CUSTOM_LABELS: Partial<
   super_admin: {
     audit: 'Audit Trail',
     security: 'Security & Monitoring',
+    payroll: 'Payroll Module',
   },
   org_admin: {
     audit: 'Activity Log',
@@ -483,6 +482,9 @@ export function viewFromPathname(pathname: string): NavViewId | null {
     normalized === '/register'
   ) {
     return null;
+  }
+  if (normalized === '/org/verification') {
+    return 'attendance_gps';
   }
   const match = Object.values(ALL_NAV_ITEMS).find(
     (item) => item.path === normalized,

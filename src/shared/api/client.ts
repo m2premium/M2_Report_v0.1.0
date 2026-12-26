@@ -235,7 +235,13 @@ export class M2ApiClient {
     return data;
   }
 
-  public async downloadBlob(endpoint: string): Promise<{
+  public async downloadBlob(
+    endpoint: string,
+    options?: {
+      method?: 'GET' | 'POST';
+      body?: unknown;
+    },
+  ): Promise<{
     blob: Blob;
     fileName: string;
     contentType: string;
@@ -257,9 +263,17 @@ export class M2ApiClient {
       }
     }
 
+    const method = options?.method ?? 'GET';
+    let bodyPayload: string | undefined;
+    if (options?.body !== undefined && method === 'POST') {
+      headers.set('Content-Type', 'application/json');
+      bodyPayload = JSON.stringify(options.body);
+    }
+
     const response = await this.fetchFn(this.buildPath(endpoint), {
-      method: 'GET',
+      method,
       headers,
+      body: bodyPayload,
     });
 
     if (!response.ok) {

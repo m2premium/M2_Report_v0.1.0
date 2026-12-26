@@ -1783,21 +1783,60 @@ export async function submitCollectRecordsForApproval(input: {
     })),
   };
 
-  const singleRejectedSubId =
+  const singleResubmittableSubId =
     records.length === 1 &&
     records[0].linkedSubmissionId &&
-    records[0].approvalStatus === 'REJECTED'
+    (records[0].approvalStatus === 'REJECTED' ||
+      records[0].approvalStatus === 'WITHDRAWN')
       ? Number(records[0].linkedSubmissionId)
       : null;
 
-  const submissionRecord = singleRejectedSubId
+  const firstWithGps = records.find(
+    (r) => r.gps.latitude !== null && r.gps.longitude !== null,
+  );
+  const clientCapturedAt = records[0].gps.capturedAt
+    ? new Date(records[0].gps.capturedAt)
+    : records[0].clientCreatedAt
+      ? new Date(records[0].clientCreatedAt)
+      : null;
+  const clientTimezone = records[0].gps.timezone ?? null;
+  const gpsMetadata = firstWithGps
+    ? {
+        latitude: firstWithGps.gps.latitude,
+        longitude: firstWithGps.gps.longitude,
+        accuracyMeters: firstWithGps.gps.accuracyMeters,
+        status: firstWithGps.gps.status,
+        capturedAt: firstWithGps.gps.capturedAt ?? null,
+        timezone: firstWithGps.gps.timezone ?? null,
+        consentGranted: firstWithGps.gps.status === 'captured',
+      }
+    : records[0].gps.status !== 'none'
+      ? {
+          latitude: null,
+          longitude: null,
+          accuracyMeters: null,
+          status: records[0].gps.status,
+          capturedAt: records[0].gps.capturedAt ?? null,
+          timezone: records[0].gps.timezone ?? null,
+          consentGranted: false,
+        }
+      : null;
+
+  const submissionRecord = singleResubmittableSubId
     ? await resubmitRejectedSubmission({
         organizationId: input.organizationId,
-        submissionId: singleRejectedSubId,
+        submissionId: singleResubmittableSubId,
         title: submissionTitle,
         summary: submissionSummary,
         payload: payloadSnapshot,
         fileReferences,
+        changeNotes: `Resubmitted ${records.length} record(s) from "${primaryFormTitle}".`,
+        clientCapturedAt:
+          clientCapturedAt && !Number.isNaN(clientCapturedAt.getTime())
+            ? clientCapturedAt
+            : null,
+        clientTimezone,
+        gpsMetadata,
         actorUserId: input.actorUserId,
         actorRole: input.actorRole,
         requestId: input.requestId,
@@ -1812,6 +1851,16 @@ export async function submitCollectRecordsForApproval(input: {
         payload: payloadSnapshot,
         fileReferences,
         action: 'submit',
+        idempotencyKey:
+          records.length === 1
+            ? `collect-rec-${records[0].id}-u${records[0].clientUpdatedAt}`
+            : undefined,
+        clientCapturedAt:
+          clientCapturedAt && !Number.isNaN(clientCapturedAt.getTime())
+            ? clientCapturedAt
+            : null,
+        clientTimezone,
+        gpsMetadata,
         actorUserId: input.actorUserId,
         actorRole: input.actorRole,
         requestId: input.requestId,

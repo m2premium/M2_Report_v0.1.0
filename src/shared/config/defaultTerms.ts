@@ -68,7 +68,7 @@ export const DEFAULT_TERMS_SECTIONS: readonly TermsSection[] = [
     id: 'gps-location-purposes',
     order: 9,
     heading: '9. GPS and Location Tracking Purposes',
-    body: 'Location data may be collected only when a user actively uses features that genuinely require geographic verification, specifically the Attendance & GPS module (to confirm clock-in/clock-out presence within an assigned Local Government Area) and the Geo-Biometric Verification module. Location data consists of geographic coordinates, accuracy metadata, and capture timestamps.',
+    body: 'Location data may be collected only when a user actively uses features that genuinely require geographic verification, specifically the Attendance & GPS module (to confirm clock-in and clock-out presence within an assigned Local Government Area with an 8-hour shift interval). Location data consists of geographic coordinates, accuracy metadata, and capture timestamps.',
   },
   {
     id: 'attendance-verification',

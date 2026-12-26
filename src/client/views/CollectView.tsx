@@ -32,6 +32,7 @@ import {
   SuccessBanner,
 } from '../components/StateViews.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { useBackHandler } from '../lib/backNavigation.ts';
 import { getDefaultCollectOfflineStore } from '../lib/collectOfflineStore.ts';
 import {
   checkAndDownloadFormUpdates,
@@ -90,6 +91,15 @@ export default function CollectView() {
     cachedForm: CollectCachedFormVersion;
     draft: CollectLocalDraft;
   } | null>(null);
+
+  const defaultCollectTab: CollectTab =
+    !activeOrganizationId && effectiveRole === 'super_admin'
+      ? 'manage'
+      : 'capture';
+  useBackHandler(activeTab !== defaultCollectTab, () =>
+    setActiveTab(defaultCollectTab),
+  );
+  useBackHandler(Boolean(activeCapture), () => setActiveCapture(null));
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -180,8 +190,10 @@ export default function CollectView() {
   useEffect(() => {
     if (!activeOrganizationId && effectiveRole === 'super_admin') {
       setActiveTab('manage');
+    } else if (!isAdmin && activeTab === 'manage') {
+      setActiveTab('capture');
     }
-  }, [activeOrganizationId, effectiveRole]);
+  }, [activeOrganizationId, effectiveRole, isAdmin, activeTab]);
 
   useEffect(() => {
     void loadWorkspaceData();
@@ -374,14 +386,16 @@ export default function CollectView() {
       <section className="bg-blue-700 text-white rounded-2xl border-2 border-blue-900/40 shadow-[0_14px_34px_-10px_rgba(29,78,216,0.45)] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-            Field Data Collection
+            {isAdmin ? 'Field Data Collection' : 'Assigned Forms'}
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-blue-100">
-            Capture offline-resilient records with live calculations, GPS, and attachments — automatically routed to Organization Admin and organization storage.
+            {isAdmin
+              ? 'Build forms with GPS, date/time capture, and calculations, or capture field records — automatically routed to Organization Admin and organization storage.'
+              : 'Select an assigned form below, fill in your responses, and submit.'}
           </p>
         </div>
 
-        {activeOrganizationId ? (
+        {activeOrganizationId && isAdmin ? (
           <button
             type="button"
             disabled={!isOnline || checkingUpdates}
@@ -401,58 +415,58 @@ export default function CollectView() {
         <SuccessBanner message={notice} onDismiss={() => setNotice(null)} />
       ) : null}
 
-      {/* Navigation Tabs */}
-      <nav
-        aria-label="M2 Collect sections"
-        className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-blue-200"
-      >
-        {activeOrganizationId ? (
-          <>
-            <button
-              type="button"
-              aria-selected={activeTab === 'capture'}
-              onClick={() => setActiveTab('capture')}
-              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-            >
-              <ClipboardList className="w-4 h-4" />
-              <span>Capture & Forms</span>
-            </button>
+      {/* Navigation Tabs: Full suite for Super Admin / Team Admin; minimal offline recovery only if needed for User */}
+      {isAdmin ? (
+        <nav
+          aria-label="M2 Collect sections"
+          className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-blue-200"
+        >
+          {activeOrganizationId ? (
+            <>
+              <button
+                type="button"
+                aria-selected={activeTab === 'capture'}
+                onClick={() => setActiveTab('capture')}
+                className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                <ClipboardList className="w-4 h-4" />
+                <span>Capture & Forms</span>
+              </button>
 
-            <button
-              type="button"
-              aria-selected={activeTab === 'offline'}
-              onClick={() => setActiveTab('offline')}
-              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-            >
-              <CloudDownload className="w-4 h-4" />
-              <span>
-                Offline & Drafts ({drafts.filter((d) => d.syncState === 'DRAFT').length})
-              </span>
-            </button>
+              <button
+                type="button"
+                aria-selected={activeTab === 'offline'}
+                onClick={() => setActiveTab('offline')}
+                className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                <CloudDownload className="w-4 h-4" />
+                <span>
+                  Offline & Drafts ({drafts.filter((d) => d.syncState === 'DRAFT').length})
+                </span>
+              </button>
 
-            <button
-              type="button"
-              aria-selected={activeTab === 'queue'}
-              onClick={() => setActiveTab('queue')}
-              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-            >
-              <UploadCloud className="w-4 h-4" />
-              <span>Sync Queue ({waitingCount})</span>
-            </button>
+              <button
+                type="button"
+                aria-selected={activeTab === 'queue'}
+                onClick={() => setActiveTab('queue')}
+                className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                <UploadCloud className="w-4 h-4" />
+                <span>Sync Queue ({waitingCount})</span>
+              </button>
 
-            <button
-              type="button"
-              aria-selected={activeTab === 'records'}
-              onClick={() => setActiveTab('records')}
-              className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Database className="w-4 h-4" />
-              <span>Records & Exports</span>
-            </button>
-          </>
-        ) : null}
+              <button
+                type="button"
+                aria-selected={activeTab === 'records'}
+                onClick={() => setActiveTab('records')}
+                className="min-h-[42px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Database className="w-4 h-4" />
+                <span>Records & Exports</span>
+              </button>
+            </>
+          ) : null}
 
-        {isAdmin ? (
           <button
             type="button"
             aria-selected={activeTab === 'manage'}
@@ -466,8 +480,45 @@ export default function CollectView() {
                 : 'Form Builder & Multi-Org Release'}
             </span>
           </button>
-        ) : null}
-      </nav>
+        </nav>
+      ) : activeTab !== 'capture' ||
+        drafts.filter((d) => d.syncState === 'DRAFT').length > 0 ||
+        waitingCount > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {activeTab !== 'capture' ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('capture')}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>Back to Assigned Forms</span>
+            </button>
+          ) : null}
+          {drafts.filter((d) => d.syncState === 'DRAFT').length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('offline')}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer"
+            >
+              <CloudDownload className="w-3.5 h-3.5" />
+              <span>
+                Resume Saved Draft ({drafts.filter((d) => d.syncState === 'DRAFT').length})
+              </span>
+            </button>
+          ) : null}
+          {waitingCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('queue')}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              <span>Pending Submissions ({waitingCount})</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Tab Content */}
       {activeTab === 'capture' && activeOrganizationId ? (
@@ -550,14 +601,12 @@ export default function CollectView() {
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900">
-                    {effectiveRole === 'super_admin'
-                      ? 'Field Collection Forms & Builder'
-                      : 'Active Collection Forms'}
+                    Field Collection Forms &amp; Builder
                   </p>
                   <p className="text-xs text-slate-600">
                     {effectiveRole === 'super_admin'
                       ? 'Create a form here to connect it directly to Team Admin & User Collect dashboards, or fill any active form below.'
-                      : 'Select any assigned form below to capture field records online or offline.'}
+                      : 'Create a form in your Form Builder and publish it to your organization users, or fill any active form below.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -629,10 +678,10 @@ export default function CollectView() {
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
                         <span className="text-xs font-medium text-slate-600">
-                          {isCached ? 'Cached Offline' : 'Online Only'}
+                          {isCached ? 'Ready Offline' : isOnline ? 'Online Ready' : 'Offline Unavailable'}
                         </span>
                         <div className="flex items-center gap-2">
-                          {isOnline ? (
+                          {isAdmin && isOnline ? (
                             <button
                               type="button"
                               onClick={() =>
@@ -646,9 +695,9 @@ export default function CollectView() {
                           <button
                             type="button"
                             onClick={() => void handleOpenFormToFill(item.id)}
-                            className="min-h-[38px] px-4 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white"
+                            className="min-h-[38px] px-4 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white cursor-pointer"
                           >
-                            Start Entry
+                            {isAdmin ? 'Start Entry' : 'Fill & Submit Form'}
                           </button>
                         </div>
                       </div>
@@ -725,7 +774,7 @@ export default function CollectView() {
             await refreshLocalOfflineData();
           }}
         />
-      ) : activeTab === 'records' ? (
+      ) : activeTab === 'records' && isAdmin ? (
         <CollectRecordsPanel
           recordsPage={recordsPage}
           forms={forms}

@@ -1,18 +1,24 @@
+import ExcelJS from 'exceljs';
 import { Router } from 'express';
 import { z } from 'zod';
+import { recordOrganizationAuditEvent } from '../../../db/organizationRepository.ts';
 import {
   adminEditSubmissionTransaction,
   approveSubmissionTransaction,
+  archiveSubmissionRecord,
   createOrSaveSubmission,
   getOrganizationServerIdentity,
   getSubmissionDetailBundle,
+  listSubmissionContributorsForOrg,
   listSubmissionsFilteredPaginated,
   listWorkflowNotificationsForUser,
   markWorkflowNotificationRead,
   prepareRetryForFailedForwarding,
   queueApprovedSubmissionForUpload,
   rejectSubmissionTransaction,
+  restoreSubmissionRecord,
   resubmitRejectedSubmission,
+  softDeleteSubmissionRecord,
   startSubmissionReview,
   submitDraftSubmission,
   updateDraftSubmission,
@@ -22,9 +28,14 @@ import {
 import { getActiveSubscriptionForEnforcement } from '../../../db/subscriptionRepository.ts';
 import { evaluateMemberModulePermission } from '../../../db/userManagementRepository.ts';
 import { APP_CONFIG } from '../../../shared/config/appConfig.ts';
-import type { SubmissionStatus } from '../../../shared/types/tenant.ts';
+import type {
+  SubmissionDetailBundle,
+  SubmissionGpsMetadata,
+  SubmissionStatus,
+} from '../../../shared/types/tenant.ts';
 import {
   AuthorizationError,
+  ConflictError,
   ValidationError,
   sendSuccess,
 } from '../../errors/AppError.ts';
@@ -35,6 +46,11 @@ import {
   resolveTenantContext,
 } from '../../middleware/auth.ts';
 import { getActiveCentralServerTransport } from '../../services/centralServerClient.ts';
+import { generateConfigurablePdfBuffer } from '../../services/pdfGenerator.ts';
+import {
+  createExpiringShareLink,
+  uploadDirectFile,
+} from '../../services/storageService.ts';
 import {
   getSubmissionSourceAdapter,
   listSubmissionSourceCapabilities,
@@ -72,6 +88,16 @@ const FileReferenceSchema = z.object({
   storageRef: z.string().trim().max(300).optional(),
 });
 
+const GpsMetadataSchema = z.object({
+  latitude: z.number().finite().min(-90).max(90).nullable().optional(),
+  longitude: z.number().finite().min(-180).max(180).nullable().optional(),
+  accuracyMeters: z.number().finite().min(0).max(100_000).nullable().optional(),
+  status: z.enum(['captured', 'denied', 'unavailable', 'manual', 'none']),
+  capturedAt: z.string().trim().max(64).nullable().optional(),
+  timezone: z.string().trim().max(80).nullable().optional(),
+  consentGranted: z.boolean().optional(),
+});
+
 const CreateSubmissionSchema = z.object({
   submissionType: SubmissionTypeEnum,
   title: z
@@ -86,6 +112,9 @@ const CreateSubmissionSchema = z.object({
   action: z.enum(['draft', 'submit']).default('submit'),
   parentSubmissionId: z.coerce.number().int().positive().optional().nullable(),
   idempotencyKey: z.string().trim().min(4).max(128).optional(),
+  clientCapturedAt: z.string().trim().max(64).optional().nullable(),
+  clientTimezone: z.string().trim().max(80).optional().nullable(),
+  gpsMetadata: GpsMetadataSchema.optional().nullable(),
 });
 
 const UpdateDraftSubmissionSchema = z
@@ -103,6 +132,37 @@ const ResubmitSchema = z.object({
   summary: z.string().trim().max(1000).optional().nullable(),
   payload: z.record(z.string(), z.unknown()),
   fileReferences: z.array(FileReferenceSchema).max(20).optional(),
+  changeNotes: z.string().trim().max(500).optional(),
+  clientCapturedAt: z.string().trim().max(64).optional().nullable(),
+  clientTimezone: z.string().trim().max(80).optional().nullable(),
+  gpsMetadata: GpsMetadataSchema.optional().nullable(),
+});
+
+const ReviseSubmissionSchema = z.object({
+  title: z.string().trim().min(3).max(160).optional(),
+  summary: z.string().trim().max(1000).optional().nullable(),
+  payload: z.record(z.string(), z.unknown()).optional(),
+  fileReferences: z.array(FileReferenceSchema).max(20).optional(),
+  reason: z.string().trim().min(3).max(500).optional(),
+});
+
+const SoftDeleteSubmissionSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Please enter a reason (minimum 3 characters) for archiving/deleting.')
+    .max(500),
+});
+
+const SaveCopySchema = z.object({
+  format: z.enum(['xlsx', 'csv', 'pdf', 'json']).default('xlsx'),
+});
+
+const ShareSubmissionSchema = z.object({
+  format: z.enum(['xlsx', 'csv', 'pdf', 'json']).default('pdf'),
+  expiresInHours: z.coerce.number().int().min(1).max(720).optional(),
+  maxDownloads: z.coerce.number().int().min(1).max(1000).nullable().optional(),
+  permissionScope: z.enum(['download', 'preview']).default('download'),
 });
 
 const WithdrawSchema = z.object({
@@ -172,8 +232,13 @@ const ListSubmissionsQuerySchema = z.object({
     .default(APP_CONFIG.pagination.defaultLimit),
   status: SubmissionStatusEnum.optional(),
   submissionType: SubmissionTypeEnum.optional(),
+  sourceModuleId: z
+    .enum(['m2-validation', 'm2-collect', 'm2-analysis'])
+    .optional(),
   submittedByUserId: z.coerce.number().int().positive().optional(),
-  view: z.enum(['pending', 'ready', 'history', 'all']).optional(),
+  view: z
+    .enum(['pending', 'ready', 'history', 'resubmissions', 'archived', 'all'])
+    .optional(),
   q: z.string().trim().max(120).optional(),
   from: z.string().trim().optional(),
   to: z.string().trim().optional(),
@@ -246,6 +311,261 @@ function buildSubmissionCsv(input: {
   return lines.join('\r\n');
 }
 
+type SubmissionExportFormat = 'xlsx' | 'csv' | 'pdf' | 'json';
+
+function parseOptionalTimestamp(
+  raw: string | null | undefined,
+): Date | null {
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function normalizeGpsMetadataInput(
+  raw: z.infer<typeof GpsMetadataSchema> | null | undefined,
+): SubmissionGpsMetadata | null {
+  if (!raw) return null;
+  return {
+    latitude: raw.latitude ?? null,
+    longitude: raw.longitude ?? null,
+    accuracyMeters: raw.accuracyMeters ?? null,
+    status: raw.status,
+    capturedAt: raw.capturedAt ?? null,
+    timezone: raw.timezone ?? null,
+    consentGranted: raw.consentGranted ?? raw.status === 'captured',
+  };
+}
+
+function safeDownloadFilename(
+  submissionId: string,
+  version: number,
+  moduleId: string,
+  ext: string,
+): string {
+  const safeMod = moduleId.replace(/[^a-z0-9-]/gi, '_');
+  return `m2_${safeMod}_sub_${submissionId}_v${version}.${ext}`;
+}
+
+async function buildSubmissionExportBuffer(input: {
+  format: SubmissionExportFormat;
+  organizationId: string;
+  organizationName: string;
+  organizationCode: string;
+  generatedByEmail?: string | null;
+  detail: SubmissionDetailBundle;
+}): Promise<{ buffer: Buffer; mimeType: string; fileName: string; ext: string }> {
+  const { detail } = input;
+  const sub = detail.submission;
+  const latestVer = detail.versions[0];
+  const payload = latestVer?.payloadSnapshot ?? {};
+  const submitter =
+    sub.submittedByName || sub.submittedByEmail || `User #${sub.submittedByUserId}`;
+  const fileName = safeDownloadFilename(
+    sub.id,
+    sub.currentVersion,
+    sub.sourceModuleId,
+    input.format,
+  );
+
+  if (input.format === 'csv') {
+    const csvBody = buildSubmissionCsv({
+      submissionId: sub.id,
+      title: sub.title,
+      submissionType: sub.submissionType,
+      status: sub.status,
+      version: sub.currentVersion,
+      submittedBy: submitter,
+      summary: sub.summary,
+      payload: {
+        sourceModuleId: sub.sourceModuleId,
+        sourceRecordRef: sub.sourceRecordRef,
+        submittedAtUtc: sub.submittedAt,
+        clientCapturedAt: sub.clientCapturedAt ?? null,
+        clientTimezone: sub.clientTimezone ?? null,
+        gpsMetadata: sub.gpsMetadata ?? null,
+        ...payload,
+      },
+    });
+    return {
+      buffer: Buffer.from(csvBody, 'utf8'),
+      mimeType: 'text/csv; charset=utf-8',
+      fileName,
+      ext: 'csv',
+    };
+  }
+
+  if (input.format === 'xlsx') {
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'M2 Report';
+    wb.created = new Date();
+
+    const summarySheet = wb.addWorksheet('Summary');
+    summarySheet.columns = [
+      { header: 'Field', key: 'field', width: 28 },
+      { header: 'Value', key: 'value', width: 64 },
+    ];
+    summarySheet.addRows([
+      { field: 'Submission ID', value: sub.id },
+      { field: 'Reference', value: sub.sourceRecordRef ?? '—' },
+      { field: 'Organization', value: input.organizationName },
+      { field: 'Title', value: sub.title },
+      { field: 'Module', value: sub.sourceModuleId },
+      { field: 'Type', value: sub.submissionType },
+      { field: 'Status', value: sub.status },
+      { field: 'Version', value: sub.currentVersion },
+      { field: 'Submitted By', value: submitter },
+      { field: 'Submitted At (UTC)', value: sub.submittedAt ?? '—' },
+      { field: 'Resubmitted At (UTC)', value: sub.resubmittedAt ?? '—' },
+      { field: 'Device Captured At', value: sub.clientCapturedAt ?? '—' },
+      { field: 'Timezone', value: sub.clientTimezone ?? '—' },
+      {
+        field: 'GPS Coordinates',
+        value:
+          sub.gpsMetadata?.latitude !== null &&
+          sub.gpsMetadata?.latitude !== undefined &&
+          sub.gpsMetadata?.longitude !== null &&
+          sub.gpsMetadata?.longitude !== undefined
+            ? `${sub.gpsMetadata.latitude}, ${sub.gpsMetadata.longitude} (±${sub.gpsMetadata.accuracyMeters ?? '?'}m)`
+            : 'Not captured',
+      },
+      { field: 'Summary', value: sub.summary ?? '' },
+    ]);
+
+    const payloadSheet = wb.addWorksheet('Payload');
+    payloadSheet.columns = [
+      { header: 'Key', key: 'key', width: 32 },
+      { header: 'Value', key: 'value', width: 78 },
+    ];
+    for (const [k, v] of Object.entries(payload)) {
+      payloadSheet.addRow({
+        key: k,
+        value:
+          v === null || v === undefined
+            ? ''
+            : typeof v === 'object'
+              ? JSON.stringify(v)
+              : String(v),
+      });
+    }
+
+    const historySheet = wb.addWorksheet('History');
+    historySheet.columns = [
+      { header: 'Kind', key: 'kind', width: 16 },
+      { header: 'Version / Action', key: 'label', width: 22 },
+      { header: 'Actor', key: 'actor', width: 26 },
+      { header: 'Timestamp (UTC)', key: 'ts', width: 26 },
+      { header: 'Notes', key: 'notes', width: 48 },
+    ];
+    for (const ver of detail.versions) {
+      historySheet.addRow({
+        kind: 'Version',
+        label: `v${ver.versionNumber}`,
+        actor: ver.createdByUserId,
+        ts: ver.createdAt,
+        notes: ver.summary ?? '',
+      });
+    }
+    for (const dec of detail.decisions) {
+      historySheet.addRow({
+        kind: 'Decision',
+        label: dec.decision,
+        actor: dec.reviewerDisplayName || dec.reviewerEmail || dec.reviewerUserId,
+        ts: dec.createdAt,
+        notes: [dec.reason, dec.notes].filter(Boolean).join(' — '),
+      });
+    }
+
+    const arrayBuf = await wb.xlsx.writeBuffer();
+    return {
+      buffer: Buffer.from(arrayBuf),
+      mimeType:
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      fileName,
+      ext: 'xlsx',
+    };
+  }
+
+  if (input.format === 'pdf') {
+    const rows: Record<string, unknown>[] = Object.entries(payload).map(
+      ([key, value]) => ({
+        field: key,
+        value:
+          value === null || value === undefined
+            ? '—'
+            : typeof value === 'object'
+              ? JSON.stringify(value).slice(0, 600)
+              : String(value),
+      }),
+    );
+
+    const pdf = await generateConfigurablePdfBuffer({
+      organizationName: input.organizationName,
+      organizationCode: input.organizationCode,
+      title: `${sub.title}`,
+      subtitle: `${sub.sourceModuleId.toUpperCase()} • Submission #${sub.id} (v${sub.currentVersion})`,
+      generatedAt: new Date(),
+      generatedByEmail: input.generatedByEmail ?? null,
+      columns: [
+        { key: 'field', header: 'Field', widthWeight: 1.2 },
+        { key: 'value', header: 'Value', widthWeight: 2.8 },
+      ],
+      rows,
+      summaryItems: [
+        { label: 'Status', value: sub.status },
+        { label: 'Version', value: `v${sub.currentVersion}` },
+        { label: 'Submitted By', value: submitter },
+        {
+          label: 'Submitted (UTC)',
+          value: sub.submittedAt
+            ? sub.submittedAt.replace('T', ' ').slice(0, 19)
+            : '—',
+        },
+        {
+          label: 'GPS',
+          value:
+            sub.gpsMetadata?.latitude != null && sub.gpsMetadata?.longitude != null
+              ? `${sub.gpsMetadata.latitude.toFixed(5)}, ${sub.gpsMetadata.longitude.toFixed(5)}`
+              : 'Not captured',
+        },
+      ],
+      formatting: {
+        orientation: 'portrait',
+        includeSummary: true,
+        includePageNumbers: true,
+      },
+    });
+    const pdfBuf = await pdf.done;
+    return {
+      buffer: pdfBuf,
+      mimeType: 'application/pdf',
+      fileName,
+      ext: 'pdf',
+    };
+  }
+
+  const jsonBody = JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      organizationId: input.organizationId,
+      organizationName: input.organizationName,
+      submission: sub,
+      payload,
+      fileReferences: latestVer?.fileReferences ?? [],
+      versions: detail.versions,
+      decisions: detail.decisions,
+      acknowledgement: detail.acknowledgement,
+    },
+    null,
+    2,
+  );
+  return {
+    buffer: Buffer.from(jsonBody, 'utf8'),
+    mimeType: 'application/json; charset=utf-8',
+    fileName,
+    ext: 'json',
+  };
+}
+
 export function createSubmissionWorkflowRouter(): Router {
   const router = Router();
 
@@ -287,6 +607,7 @@ export function createSubmissionWorkflowRouter(): Router {
           organizationId: Number(tenant.organizationId),
           submittedByUserId: Number(principal.userId),
           submissionType: parsedQuery.data.submissionType,
+          sourceModuleId: parsedQuery.data.sourceModuleId,
           statusFilter: parsedQuery.data.status as SubmissionStatus | undefined,
           viewMode: parsedQuery.data.view ?? 'all',
           search: parsedQuery.data.q,
@@ -333,6 +654,7 @@ export function createSubmissionWorkflowRouter(): Router {
             organizationId: Number(tenant.organizationId),
             submittedByUserId: parsedQuery.data.submittedByUserId,
             submissionType: parsedQuery.data.submissionType,
+            sourceModuleId: parsedQuery.data.sourceModuleId,
             statusFilter: parsedQuery.data.status as SubmissionStatus | undefined,
             viewMode: parsedQuery.data.view ?? 'pending',
             search: parsedQuery.data.q,
@@ -372,6 +694,24 @@ export function createSubmissionWorkflowRouter(): Router {
           },
           ...result,
         });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/org/submissions/contributors',
+    requireAuth,
+    resolveTenantContext({ required: true }),
+    requirePermission('org:submissions:review'),
+    async (req, res, next) => {
+      try {
+        const tenant = req.tenantContext!;
+        const contributors = await listSubmissionContributorsForOrg(
+          Number(tenant.organizationId),
+        );
+        return sendSuccess(req, res, { items: contributors });
       } catch (err) {
         next(err);
       }
@@ -485,6 +825,11 @@ export function createSubmissionWorkflowRouter(): Router {
             action: parsed.data.action,
             parentSubmissionId: parsed.data.parentSubmissionId,
             idempotencyKey: parsed.data.idempotencyKey,
+            clientCapturedAt: parseOptionalTimestamp(
+              parsed.data.clientCapturedAt,
+            ),
+            clientTimezone: parsed.data.clientTimezone ?? null,
+            gpsMetadata: normalizeGpsMetadataInput(parsed.data.gpsMetadata),
             actorUserId: Number(principal.userId),
             actorRole: tenant.effectiveRole,
             requestId: req.requestId,
@@ -643,6 +988,12 @@ export function createSubmissionWorkflowRouter(): Router {
             summary: parsed.data.summary,
             payload: parsed.data.payload,
             fileReferences: parsed.data.fileReferences,
+            changeNotes: parsed.data.changeNotes,
+            clientCapturedAt: parseOptionalTimestamp(
+              parsed.data.clientCapturedAt,
+            ),
+            clientTimezone: parsed.data.clientTimezone ?? null,
+            gpsMetadata: normalizeGpsMetadataInput(parsed.data.gpsMetadata),
             actorUserId: Number(principal.userId),
             actorRole: tenant.effectiveRole,
             requestId: req.requestId,
@@ -857,21 +1208,83 @@ export function createSubmissionWorkflowRouter(): Router {
     },
   );
 
-  // Team Admin: download a user submission/report package (JSON or CSV)
+  // Download a submission package (XLSX, CSV, PDF, or JSON) — Team Admin or owning User
   router.get(
     '/org/submissions/:submissionId/download',
     requireAuth,
     resolveTenantContext({ required: true }),
-    requirePermission('org:submissions:review'),
+    requirePermission('org:read'),
     async (req, res, next) => {
       try {
         const submissionId = parseSubmissionIdParam(req.params.submissionId);
         const formatRaw = String(req.query.format ?? 'json').toLowerCase();
-        const format = formatRaw === 'csv' ? 'csv' : 'json';
+        const format: SubmissionExportFormat =
+          formatRaw === 'csv'
+            ? 'csv'
+            : formatRaw === 'xlsx'
+              ? 'xlsx'
+              : formatRaw === 'pdf'
+                ? 'pdf'
+                : 'json';
 
         const tenant = req.tenantContext!;
         const principal = req.principal!;
+        const canReviewAllOrg =
+          tenant.effectiveRole === 'super_admin' ||
+          tenant.effectiveRole === 'org_admin';
 
+        let detail;
+        try {
+          detail = await getSubmissionDetailBundle({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            canReviewAllOrg,
+            centralServerConfigured:
+              getActiveCentralServerTransport().isConfigured(),
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        const artifact = await buildSubmissionExportBuffer({
+          format,
+          organizationId: tenant.organizationId,
+          organizationName: tenant.organizationName,
+          organizationCode: tenant.organizationCode ?? tenant.organizationId,
+          generatedByEmail: principal.email,
+          detail,
+        });
+
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Type', artifact.mimeType);
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${artifact.fileName}"`,
+        );
+        return res.status(200).send(artifact.buffer);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Save a formatted copy of a submission into Organization File Storage
+  router.post(
+    '/org/submissions/:submissionId/save-copy',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const parsed = SaveCopySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid copy format requested.');
+        }
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
         let detail;
         try {
           detail = await getSubmissionDetailBundle({
@@ -886,51 +1299,297 @@ export function createSubmissionWorkflowRouter(): Router {
           mapSubmissionDomainError(domainErr);
         }
 
-        const latestVer = detail.versions[0];
-        const safeBase = `m2_submission_${detail.submission.id}_v${detail.submission.currentVersion}`;
-        res.setHeader('X-Content-Type-Options', 'nosniff');
+        const artifact = await buildSubmissionExportBuffer({
+          format: parsed.data.format,
+          organizationId: tenant.organizationId,
+          organizationName: tenant.organizationName,
+          organizationCode: tenant.organizationCode ?? tenant.organizationId,
+          generatedByEmail: principal.email,
+          detail,
+        });
 
-        if (format === 'csv') {
-          const csvBody = buildSubmissionCsv({
-            submissionId: detail.submission.id,
-            title: detail.submission.title,
-            submissionType: detail.submission.submissionType,
-            status: detail.submission.status,
-            version: detail.submission.currentVersion,
-            submittedBy:
-              detail.submission.submittedByName ||
-              detail.submission.submittedByEmail ||
-              detail.submission.submittedByUserId,
-            summary: detail.submission.summary,
-            payload: latestVer?.payloadSnapshot ?? {},
-          });
-          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-          res.setHeader(
-            'Content-Disposition',
-            `attachment; filename="${safeBase}.csv"`,
-          );
-          return res.status(200).send(csvBody);
+        const stored = await uploadDirectFile({
+          organizationId: Number(tenant.organizationId),
+          userId: Number(principal.userId),
+          actorRole: tenant.effectiveRole,
+          fileName: artifact.fileName,
+          mimeType: artifact.mimeType.split(';')[0].trim(),
+          payload: artifact.buffer,
+          sourceModuleId: detail.submission.sourceModuleId,
+          linkedSubmissionId: submissionId,
+          retentionProtected: true,
+          ipAddress: req.ip ?? null,
+          userAgent: req.get('user-agent') ?? null,
+          requestId: req.requestId,
+        });
+
+        await recordOrganizationAuditEvent({
+          organizationId: Number(tenant.organizationId),
+          actorUserId: Number(principal.userId),
+          actorRole: tenant.effectiveRole,
+          action: 'submission.copy_saved',
+          result: 'success',
+          targetType: 'submission',
+          targetId: String(submissionId),
+          details: { fileId: stored.id, fileName: stored.safeName, format: parsed.data.format },
+          requestId: req.requestId,
+        }).catch(() => undefined);
+
+        return sendSuccess(req, res, { file: stored }, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Create a secure expiring share link for a submission snapshot using the existing storage engine
+  router.post(
+    '/org/submissions/:submissionId/share',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const parsed = ShareSubmissionSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid share link options.');
         }
 
-        const jsonBody = JSON.stringify(
-          {
-            exportedAt: new Date().toISOString(),
-            organizationId: tenant.organizationId,
-            submission: detail.submission,
-            payload: latestVer?.payloadSnapshot ?? {},
-            fileReferences: latestVer?.fileReferences ?? [],
-            decisions: detail.decisions,
-            acknowledgement: detail.acknowledgement,
-          },
-          null,
-          2,
-        );
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader(
-          'Content-Disposition',
-          `attachment; filename="${safeBase}.json"`,
-        );
-        return res.status(200).send(jsonBody);
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        let detail;
+        try {
+          detail = await getSubmissionDetailBundle({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            canReviewAllOrg: true,
+            centralServerConfigured:
+              getActiveCentralServerTransport().isConfigured(),
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        const artifact = await buildSubmissionExportBuffer({
+          format: parsed.data.format,
+          organizationId: tenant.organizationId,
+          organizationName: tenant.organizationName,
+          organizationCode: tenant.organizationCode ?? tenant.organizationId,
+          generatedByEmail: principal.email,
+          detail,
+        });
+
+        const stored = await uploadDirectFile({
+          organizationId: Number(tenant.organizationId),
+          userId: Number(principal.userId),
+          actorRole: tenant.effectiveRole,
+          fileName: artifact.fileName,
+          mimeType: artifact.mimeType.split(';')[0].trim(),
+          payload: artifact.buffer,
+          sourceModuleId: detail.submission.sourceModuleId,
+          linkedSubmissionId: submissionId,
+          retentionProtected: true,
+          ipAddress: req.ip ?? null,
+          userAgent: req.get('user-agent') ?? null,
+          requestId: req.requestId,
+        });
+
+        const shareLink = await createExpiringShareLink({
+          organizationId: Number(tenant.organizationId),
+          fileId: Number(stored.id),
+          actorUserId: Number(principal.userId),
+          actorRole: tenant.effectiveRole,
+          permissionScope: parsed.data.permissionScope,
+          expiresInHours: parsed.data.expiresInHours,
+          maxDownloads: parsed.data.maxDownloads,
+          requestId: req.requestId,
+        });
+
+        return sendSuccess(req, res, { file: stored, shareLink }, 201);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Archive a submission (preserves all version & audit history)
+  router.post(
+    '/org/submissions/:submissionId/archive',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        let archived;
+        try {
+          archived = await archiveSubmissionRecord({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+        return sendSuccess(req, res, { submission: archived });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Soft-delete / archive a submission with required audit reason (never destroys audit history)
+  router.delete(
+    '/org/submissions/:submissionId',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:read'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const rawReason =
+          (req.body && typeof req.body === 'object' && 'reason' in req.body
+            ? (req.body as { reason?: unknown }).reason
+            : undefined) ?? req.query.reason;
+        const parsed = SoftDeleteSubmissionSchema.safeParse({
+          reason: typeof rawReason === 'string' ? rawReason : undefined,
+        });
+        if (!parsed.success) {
+          throw new ValidationError(
+            'A deletion reason (minimum 3 characters) is required.',
+          );
+        }
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        const canDeleteAny =
+          tenant.effectiveRole === 'super_admin' ||
+          tenant.effectiveRole === 'org_admin';
+
+        let deleted;
+        try {
+          deleted = await softDeleteSubmissionRecord({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            reason: parsed.data.reason,
+            canDeleteAny,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+        return sendSuccess(req, res, { submission: deleted });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Restore an archived or soft-deleted submission
+  router.post(
+    '/org/submissions/:submissionId/restore',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:review'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        let restored;
+        try {
+          restored = await restoreSubmissionRecord({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+        return sendSuccess(req, res, { submission: restored });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Controlled revision for APPROVED submissions (keeps approved version immutable in history)
+  router.post(
+    '/org/submissions/:submissionId/revise',
+    requireAuth,
+    resolveTenantContext({ required: true, requireActive: true }),
+    requirePermission('org:submissions:submit'),
+    async (req, res, next) => {
+      try {
+        const submissionId = parseSubmissionIdParam(req.params.submissionId);
+        const parsed = ReviseSubmissionSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          throw new ValidationError('Invalid revision payload.');
+        }
+
+        const tenant = req.tenantContext!;
+        const principal = req.principal!;
+        const canReviewAllOrg =
+          tenant.effectiveRole === 'super_admin' ||
+          tenant.effectiveRole === 'org_admin';
+
+        let detail;
+        try {
+          detail = await getSubmissionDetailBundle({
+            organizationId: Number(tenant.organizationId),
+            submissionId,
+            actorUserId: Number(principal.userId),
+            canReviewAllOrg,
+            centralServerConfigured:
+              getActiveCentralServerTransport().isConfigured(),
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        if (detail.submission.status !== 'APPROVED') {
+          throw new ConflictError(
+            'Only APPROVED submissions require a controlled revision. Use resubmit for rejected or withdrawn records.',
+          );
+        }
+
+        const latestVer = detail.versions[0];
+        let revised;
+        try {
+          revised = await createOrSaveSubmission({
+            organizationId: Number(tenant.organizationId),
+            submissionType: detail.submission.submissionType,
+            title: parsed.data.title ?? `${detail.submission.title} (Rev)`,
+            summary:
+              parsed.data.summary ??
+              parsed.data.reason ??
+              `Controlled revision of approved submission #${detail.submission.id}.`,
+            sourceRecordRef: detail.submission.sourceRecordRef,
+            payload: parsed.data.payload ?? latestVer?.payloadSnapshot ?? {},
+            fileReferences:
+              parsed.data.fileReferences ??
+              (latestVer?.fileReferences ? [...latestVer.fileReferences] : []),
+            action: 'submit',
+            parentSubmissionId: submissionId,
+            actorUserId: Number(principal.userId),
+            actorRole: tenant.effectiveRole,
+            requestId: req.requestId,
+          });
+        } catch (domainErr) {
+          mapSubmissionDomainError(domainErr);
+        }
+
+        return sendSuccess(req, res, revised, 201);
       } catch (err) {
         next(err);
       }
