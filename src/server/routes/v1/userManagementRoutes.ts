@@ -193,6 +193,18 @@ const UpdateOrgMemberSchema = z
       )
       .optional()
       .nullable(),
+    email: z.string().trim().email('Please enter a valid email address.').optional(),
+    assignedUid: z
+      .string()
+      .trim()
+      .min(3, 'Assigned UID must be at least 3 characters.')
+      .max(64)
+      .regex(
+        /^[a-zA-Z0-9._-]+$/,
+        'Assigned UID may contain letters, numbers, dots, underscores, or hyphens.',
+      )
+      .optional()
+      .nullable(),
     displayName: z.string().trim().min(2).max(80).optional().nullable(),
     memberRole: MemberRoleEnum.optional(),
     membershipStatus: MutableMemberStatusEnum.optional(),
@@ -921,6 +933,8 @@ export function createUserManagementRouter(options: {
             organizationId: Number(tenant.organizationId),
             targetUserId,
             loginId: parsed.data.loginId,
+            email: parsed.data.email,
+            assignedUid: parsed.data.assignedUid,
             displayName: parsed.data.displayName,
             memberRole: parsed.data.memberRole,
             membershipStatus: parsed.data.membershipStatus,

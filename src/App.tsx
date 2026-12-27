@@ -815,13 +815,7 @@ function PlatformRouter() {
     clearSessionAlerts,
   } = usePlatform();
 
-  const [splashEntered, setSplashEntered] = useState<boolean>(() => {
-    try {
-      return window.sessionStorage.getItem(SPLASH_ENTERED_STORAGE_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [splashEntered, setSplashEntered] = useState<boolean>(false);
 
   const handleEnterPortal = useCallback(() => {
     try {
@@ -1002,6 +996,22 @@ function PlatformRouter() {
   }
 
   if (!isAuthenticated) {
+    const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    const currentParams = new URLSearchParams(window.location.search);
+    const isDirectTokenLink =
+      currentPath === '/activate' ||
+      currentPath === '/reset-password' ||
+      currentParams.has('inviteToken');
+
+    if (!splashEntered && !isDirectTokenLink) {
+      return (
+        <M2SplashScreen
+          config={M2_REPORT_SPLASH_CONFIG}
+          onEnterPortal={handleEnterPortal}
+        />
+      );
+    }
+
     if (authPortal || sessionExpiredMessage) {
       return (
         <LoginView
@@ -1022,14 +1032,6 @@ function PlatformRouter() {
             }
           }}
           onRefreshToSplash={handleRefreshToSplash}
-        />
-      );
-    }
-    if (!splashEntered) {
-      return (
-        <M2SplashScreen
-          config={M2_REPORT_SPLASH_CONFIG}
-          onEnterPortal={handleEnterPortal}
         />
       );
     }

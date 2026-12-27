@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, Download, Eye, EyeOff, KeyRound, Plus, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
+import { Check, Copy, Download, Eye, EyeOff, KeyRound, Plus, RefreshCw, Search, Share2, ShieldAlert, X } from 'lucide-react';
 import type { PaginatedResult } from '../../shared/types/common.ts';
 import type { AttendanceSessionRecord } from '../../shared/types/attendanceGps.ts';
 import type {
@@ -54,13 +54,14 @@ export default function UsersView() {
   const [newPassword, setNewPassword] = useState('');
   const [newCredentialMode, setNewCredentialMode] = useState<
     'activation_invite' | 'emergency_direct' | 'temp_password' | 'manual_password'
-  >('activation_invite');
+  >('emergency_direct');
   const [generatingUid, setGeneratingUid] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [newRole, setNewRole] = useState<OrganizationMemberRole>('org_user');
   const [issuedCredentialBanner, setIssuedCredentialBanner] = useState<{
     label: string;
     assignedUid: string | null;
+    loginId?: string | null;
     temporaryPassword: string | null;
     emergencyPassword?: string | null;
     rawInviteToken: string | null;
@@ -70,8 +71,18 @@ export default function UsersView() {
 
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [editLoginId, setEditLoginId] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editAssignedUid, setEditAssignedUid] = useState('');
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editRole, setEditRole] = useState<OrganizationMemberRole>('org_user');
+  const [editNewPassword, setEditNewPassword] = useState('');
+  const [editShowPassword, setEditShowPassword] = useState(false);
+  const [editUseTempPassword, setEditUseTempPassword] = useState(false);
+  const [editModalMember, setEditModalMember] =
+    useState<OrganizationMemberRecord | null>(null);
+  const [editModalNotice, setEditModalNotice] = useState<string | null>(null);
+  const [editModalError, setEditModalError] = useState<string | null>(null);
+  const [editSavedPassword, setEditSavedPassword] = useState<string | null>(null);
 
   const [orgResetUserId, setOrgResetUserId] = useState<string | null>(null);
   const [orgResetPassword, setOrgResetPassword] = useState('');
@@ -220,18 +231,18 @@ export default function UsersView() {
         '';
       const safeUid = payload.uid.replace(/[^a-zA-Z0-9._-]/g, '_');
       const lines = [
-        'M2 REPORT — PERMANENT EMERGENCY LOGIN CREDENTIALS',
-        '====================================================',
+        'M2 REPORT — USER LOGIN DETAILS',
+        '==============================',
         `Organization: ${orgName}${orgIdLabel ? ` (${orgIdLabel})` : ''}`,
-        `User / Label: ${payload.displayName}`,
-        `Login UID:    ${payload.uid}`,
+        `Name:         ${payload.displayName}`,
+        `Username:     ${payload.uid}`,
         `Password:     ${payload.password}`,
-        `Login URL:    ${typeof window !== 'undefined' ? window.location.origin : ''}`,
+        `Login URL:    ${typeof window !== 'undefined' ? `${window.location.origin}/login` : ''}`,
         `Issued At:    ${new Date().toISOString()}`,
         '',
         'IMPORTANT:',
         '- This account is active immediately (no activation link or email required).',
-        '- These are authentic permanent credentials; no forced password change on first login.',
+        '- Sign in using the Username and Password above.',
         '- Store this slip securely and do not share it publicly.',
       ];
       const blob = new Blob([lines.join('\n')], {
@@ -240,12 +251,12 @@ export default function UsersView() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `M2-Emergency-Login-${safeUid}.txt`;
+      link.download = `M2-Login-${safeUid}.txt`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setBanner('Emergency credential slip downloaded.');
+      setBanner('Login slip downloaded.');
     },
     [activeMembership, activeOrganizationId],
   );
@@ -274,6 +285,62 @@ export default function UsersView() {
     },
     [activeOrganizationId, apiClient],
   );
+
+  const buildGeneratedLoginText = useCallback(
+    (payload: { name: string; username: string; password: string }) => {
+      const loginUrl =
+        typeof window !== 'undefined' ? `${window.location.origin}/login` : '';
+      return [
+        'M2 Report Login Details',
+        `Name: ${payload.name}`,
+        `Username: ${payload.username}`,
+        `Password: ${payload.password}`,
+        ...(loginUrl ? [`Login URL: ${loginUrl}`] : []),
+      ].join('\n');
+    },
+    [],
+  );
+
+  const handleShareText = useCallback(
+    async (title: string, text: string, successLabel: string) => {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        try {
+          await navigator.share({ title, text });
+          setBanner(successLabel);
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        setBanner('Sharing is not supported on this device — login details copied to clipboard instead.');
+      } catch {
+        setError('Unable to share or copy automatically. Please copy the details manually.');
+      }
+    },
+    [],
+  );
+
+  const handleOpenCreateUser = useCallback(() => {
+    setShowAddForm((prev) => {
+      const next = !prev;
+      if (next) {
+        setNewCredentialMode('emergency_direct');
+        setNewRole('org_user');
+        setNewDisplayName('');
+        setNewEmail('');
+        setNewPassword('');
+        setShowNewPassword(true);
+        setError(null);
+        setIssuedCredentialBanner(null);
+        void handleGenerateUniqueId('emergency');
+      }
+      return next;
+    });
+  }, [handleGenerateUniqueId]);
 
   const handleOpenEmergencyGenerator = useCallback(() => {
     setShowAddForm(true);
@@ -306,12 +373,21 @@ export default function UsersView() {
 
     const isEmergencyMode = newCredentialMode === 'emergency_direct';
     if (isEmergencyMode) {
-      if (!newLoginId.trim() || newLoginId.trim().length < 3) {
-        setError('Please generate or enter an Emergency Unique ID.');
+      if (!newDisplayName.trim() || newDisplayName.trim().length < 2) {
+        setError('Please enter the user name (at least 2 characters).');
         return;
       }
-      if (!newPassword || newPassword.length < 10) {
-        setError('Emergency password must be at least 10 characters.');
+      if (!newLoginId.trim() || newLoginId.trim().length < 3) {
+        setError('Username is still generating. Please wait or click Regenerate.');
+        return;
+      }
+      const pwdErrors: string[] = [];
+      if (newPassword.length < 10) pwdErrors.push('at least 10 characters');
+      if (!/[A-Z]/.test(newPassword)) pwdErrors.push('an uppercase letter');
+      if (!/[a-z]/.test(newPassword)) pwdErrors.push('a lowercase letter');
+      if (!/[0-9]/.test(newPassword)) pwdErrors.push('a number');
+      if (pwdErrors.length > 0) {
+        setError(`Password must include ${pwdErrors.join(', ')}.`);
         return;
       }
     } else if (newCredentialMode === 'activation_invite') {
@@ -320,11 +396,14 @@ export default function UsersView() {
         return;
       }
     } else if (!newLoginId.trim() && !newEmail.trim()) {
-      setError('Please enter a Login ID or email address.');
+      setError('Please enter a Username or email address.');
       return;
     }
 
-    const submittedEmergencyPassword = isEmergencyMode ? newPassword : null;
+    const submittedPassword =
+      isEmergencyMode || newCredentialMode === 'manual_password'
+        ? newPassword
+        : null;
 
     setSubmitting(true);
     try {
@@ -340,7 +419,7 @@ export default function UsersView() {
         }
       >('/org/users', {
         loginId: newLoginId.trim() || null,
-        email: newEmail.trim() || null,
+        email: isEmergencyMode ? null : (newEmail.trim() || null),
         displayName: newDisplayName.trim() || null,
         password:
           newCredentialMode === 'manual_password' || isEmergencyMode
@@ -354,7 +433,7 @@ export default function UsersView() {
       if (
         created.data.temporaryPassword ||
         created.data.rawInviteToken ||
-        submittedEmergencyPassword
+        submittedPassword
       ) {
         setIssuedCredentialBanner({
           label:
@@ -363,8 +442,9 @@ export default function UsersView() {
             created.data.loginId ||
             created.data.email,
           assignedUid: created.data.assignedUid ?? null,
+          loginId: created.data.loginId ?? null,
           temporaryPassword: created.data.temporaryPassword ?? null,
-          emergencyPassword: submittedEmergencyPassword,
+          emergencyPassword: submittedPassword,
           rawInviteToken: created.data.rawInviteToken ?? null,
           requiresEmailConfig:
             !isEmergencyMode &&
@@ -379,7 +459,7 @@ export default function UsersView() {
       }
       setBanner(
         isEmergencyMode
-          ? `Registered active user ${created.data.assignedUid ?? created.data.loginId} with direct emergency credentials. No registration link needed.`
+          ? `User created! Copy or share the Name, Username, and Password below.`
           : newCredentialMode === 'activation_invite'
             ? `Created pending account ${created.data.assignedUid ?? created.data.email} with activation link.`
             : `Added ${created.data.assignedUid ?? created.data.loginId ?? created.data.email} to organization.`,
@@ -494,6 +574,220 @@ export default function UsersView() {
       setError(
         err instanceof Error ? err.message : 'Unable to update user status.',
       );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const buildLoginDetailsCopyText = (payload: {
+    displayName: string;
+    assignedUid: string | null;
+    loginId: string | null;
+    email: string;
+    memberRole?: OrganizationMemberRole;
+    password?: string | null;
+  }) => {
+    const orgName = activeMembership?.organizationName ?? 'M2 Report Organization';
+    const loginUrl =
+      typeof window !== 'undefined' ? `${window.location.origin}/login` : '';
+    const isStandardUser = (payload.memberRole ?? 'org_user') === 'org_user';
+    return [
+      'M2 REPORT — USER LOGIN DETAILS',
+      `Organization: ${orgName}`,
+      `Name:         ${payload.displayName}`,
+      ...(payload.assignedUid ? [`Login UID:    ${payload.assignedUid}`] : []),
+      ...(payload.loginId ? [`Login ID:     ${payload.loginId}`] : []),
+      `Email:        ${payload.email}`,
+      ...(isStandardUser
+        ? ['Sign in with: Login UID or Login ID (email sign-in is disabled for User accounts)']
+        : []),
+      ...(payload.password
+        ? [`Password:     ${payload.password}`]
+        : ['Password:     (Existing password unchanged — reset anytime in Users)']),
+      ...(loginUrl ? [`Login URL:    ${loginUrl}`] : []),
+    ].join('\n');
+  };
+
+  const handleCopyMemberLoginDetails = async (
+    member: OrganizationMemberRecord,
+    overridePassword?: string | null,
+  ) => {
+    const text = buildLoginDetailsCopyText({
+      displayName: member.displayName || member.loginId || member.email,
+      assignedUid: member.assignedUid ?? null,
+      loginId: member.loginId ?? null,
+      email: member.email,
+      memberRole: member.memberRole,
+      password: overridePassword ?? null,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setBanner(
+        `Copied login details for ${member.displayName || member.assignedUid || member.loginId || member.email}.`,
+      );
+      if (editModalMember?.userId === member.userId) {
+        setEditModalError(null);
+        setEditModalNotice(
+          overridePassword
+            ? 'Login details and saved password copied to clipboard.'
+            : 'Login details copied to clipboard (existing password unchanged).',
+        );
+      }
+    } catch {
+      const msg = 'Unable to access clipboard. Please copy the details manually.';
+      setError(msg);
+      if (editModalMember?.userId === member.userId) {
+        setEditModalError(msg);
+      }
+    }
+  };
+
+  const openEditLoginModal = (member: OrganizationMemberRecord) => {
+    setError(null);
+    setEditModalError(null);
+    setEditModalNotice(null);
+    setEditSavedPassword(null);
+    setEditModalMember(member);
+    setEditDisplayName(member.displayName ?? '');
+    setEditLoginId(member.loginId ?? '');
+    setEditEmail(member.email ?? '');
+    setEditAssignedUid(member.assignedUid ?? '');
+    setEditRole(member.memberRole);
+    setEditNewPassword('');
+    setEditShowPassword(false);
+    setEditUseTempPassword(false);
+  };
+
+  const generateEditModalPassword = () => {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnpqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '@#$%&*!';
+    const all = upper + lower + digits + symbols;
+    const pick = (charset: string, byte: number) =>
+      charset[byte % charset.length];
+    const bytes = new Uint8Array(24);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    const chars = [
+      pick(upper, bytes[0]),
+      pick(lower, bytes[1]),
+      pick(digits, bytes[2]),
+      pick(symbols, bytes[3]),
+    ];
+    for (let i = 4; i < 12; i += 1) {
+      chars.push(pick(all, bytes[i]));
+    }
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const j = bytes[12 + (i % 12)] % (i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    setEditNewPassword(chars.join(''));
+    setEditSavedPassword(null);
+    setEditUseTempPassword(false);
+    setEditShowPassword(true);
+    setEditModalError(null);
+    setEditModalNotice('Generated strong password. Click Save Login Details to apply before copying.');
+  };
+
+  const handleSaveEditModal = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editModalMember) return;
+    setError(null);
+    setBanner(null);
+    setEditModalError(null);
+    setEditModalNotice(null);
+
+    const trimmedEmail = editEmail.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      const msg = 'Please enter a valid login email address.';
+      setEditModalError(msg);
+      return;
+    }
+    const wantsCustomPassword = !editUseTempPassword && editNewPassword.length > 0;
+    if (wantsCustomPassword) {
+      const strengthErrors: string[] = [];
+      if (editNewPassword.length < 10) {
+        strengthErrors.push('at least 10 characters');
+      }
+      if (!/[A-Z]/.test(editNewPassword)) {
+        strengthErrors.push('an uppercase letter');
+      }
+      if (!/[a-z]/.test(editNewPassword)) {
+        strengthErrors.push('a lowercase letter');
+      }
+      if (!/[0-9]/.test(editNewPassword)) {
+        strengthErrors.push('a number');
+      }
+      if (strengthErrors.length > 0) {
+        setEditModalError(
+          `New password must include ${strengthErrors.join(', ')}.`,
+        );
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    try {
+      const updated = await apiClient.patch<OrganizationMemberRecord>(
+        `/org/users/${editModalMember.userId}`,
+        {
+          displayName: editDisplayName.trim() || null,
+          loginId: editLoginId.trim() || null,
+          email: trimmedEmail,
+          assignedUid: editAssignedUid.trim().toUpperCase() || null,
+          memberRole: isSuperAdmin ? editRole : undefined,
+        },
+      );
+
+      let appliedPassword: string | null = null;
+
+      if (editUseTempPassword || wantsCustomPassword) {
+        const resetRes = await apiClient.post<{ temporaryPassword?: string }>(
+          `/org/users/${editModalMember.userId}/password-reset`,
+          {
+            newPassword: editUseTempPassword ? null : editNewPassword,
+            issueTemporaryPassword: editUseTempPassword,
+          },
+        );
+        appliedPassword = resetRes.data.temporaryPassword ?? (editUseTempPassword ? null : editNewPassword);
+        setEditSavedPassword(appliedPassword);
+        setIssuedCredentialBanner({
+          label:
+            updated.data.displayName ||
+            updated.data.loginId ||
+            updated.data.email,
+          assignedUid: updated.data.assignedUid ?? null,
+          temporaryPassword: editUseTempPassword ? appliedPassword : null,
+          emergencyPassword: editUseTempPassword ? null : appliedPassword,
+          rawInviteToken: null,
+          requiresEmailConfig: false,
+          notificationError: null,
+        });
+      }
+
+      setEditModalMember(updated.data);
+      setBanner(
+        appliedPassword
+          ? `Updated login details and password for ${updated.data.displayName || updated.data.email}.`
+          : `Saved login details for ${updated.data.displayName || updated.data.email}.`,
+      );
+      setEditModalNotice(
+        appliedPassword
+          ? 'Saved! Click Copy Login Details below to copy the updated credentials.'
+          : 'Saved! Updated login details are ready to copy.',
+      );
+      await loadData();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to update login details.';
+      setEditModalError(msg);
+      setError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -683,15 +977,15 @@ export default function UsersView() {
                 className="min-h-[42px] px-4 py-2 text-sm font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer border border-current/25"
               >
                 <KeyRound className="w-4 h-4" aria-hidden="true" />
-                <span>Emergency UID &amp; Password</span>
+                <span>Auto-Generate All</span>
               </button>
               <button
                 type="button"
-                onClick={() => setShowAddForm((prev) => !prev)}
+                onClick={handleOpenCreateUser}
                 className="min-h-[42px] px-4 py-2 text-sm font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>{showAddForm ? 'Close Form' : 'Add Staff Member'}</span>
+                <span>{showAddForm ? 'Close Form' : 'Create User'}</span>
               </button>
             </>
           ) : null}
@@ -702,112 +996,132 @@ export default function UsersView() {
         <SuccessBanner message={banner} onDismiss={() => setBanner(null)} />
       ) : null}
       {issuedCredentialBanner ? (
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-2 text-xs">
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-2.5 text-xs">
           <div className="flex items-center justify-between gap-3">
-            <p className="font-semibold text-blue-950">
+            <p className="font-semibold text-blue-950 text-sm">
               {issuedCredentialBanner.rawInviteToken
                 ? `Account Activation Link for ${issuedCredentialBanner.label}`
                 : issuedCredentialBanner.emergencyPassword
-                  ? `Emergency Direct Login Credentials for ${issuedCredentialBanner.label}`
+                  ? `User Login Details — ${issuedCredentialBanner.label}`
                   : `One-Time Temporary Password for ${issuedCredentialBanner.label}`}
-              {issuedCredentialBanner.assignedUid
-                ? ` (${issuedCredentialBanner.assignedUid})`
-                : ''}
             </p>
             <button
               type="button"
               onClick={() => setIssuedCredentialBanner(null)}
-              className="px-2.5 py-1 text-xs font-medium text-blue-900 bg-white border border-blue-200 rounded-md"
+              className="px-2.5 py-1 text-xs font-medium text-blue-900 bg-white border border-blue-200 rounded-md cursor-pointer"
             >
               Dismiss
             </button>
           </div>
-          {issuedCredentialBanner.emergencyPassword ? (
-            <div className="bg-white border border-blue-100 rounded-lg p-3 space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
-                  <span className="text-[11px] font-medium text-slate-500 block">
-                    Emergency Unique ID (UID)
-                  </span>
-                  <p className="font-mono font-bold text-slate-900 select-all">
-                    {issuedCredentialBanner.assignedUid ?? issuedCredentialBanner.label}
-                  </p>
+          {issuedCredentialBanner.emergencyPassword ? (() => {
+            const issuedName = issuedCredentialBanner.label;
+            const issuedUsername =
+              issuedCredentialBanner.assignedUid ??
+              issuedCredentialBanner.loginId ??
+              issuedCredentialBanner.label;
+            const issuedPassword = issuedCredentialBanner.emergencyPassword!;
+            const shareText = buildGeneratedLoginText({
+              name: issuedName,
+              username: issuedUsername,
+              password: issuedPassword,
+            });
+            return (
+              <div className="bg-white border border-blue-100 rounded-lg p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <span className="text-[11px] font-medium text-slate-500 block">
+                      Name
+                    </span>
+                    <p className="font-semibold text-slate-900 select-all">
+                      {issuedName}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[11px] font-medium text-slate-500 block">
+                      Username
+                    </span>
+                    <p className="font-mono font-bold text-slate-900 select-all break-all">
+                      {issuedUsername}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[11px] font-medium text-slate-500 block">
+                      Password
+                    </span>
+                    <p className="font-mono font-bold text-slate-900 select-all break-all">
+                      {issuedPassword}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-500 block">
-                    Emergency Password
-                  </span>
-                  <p className="font-mono font-bold text-slate-900 select-all">
-                    {issuedCredentialBanner.emergencyPassword}
-                  </p>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(shareText).catch(() => undefined);
+                      setBanner('Login details (Name, Username, Password) copied to clipboard.');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy Details</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleShareText(
+                        `M2 Report Login — ${issuedName}`,
+                        shareText,
+                        'Login details shared.',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Share</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(issuedUsername).catch(() => undefined);
+                      setBanner('Username copied to clipboard.');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy Username</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(issuedPassword).catch(() => undefined);
+                      setBanner('Password copied to clipboard.');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Copy Password</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadEmergencySlip({
+                        displayName: issuedName,
+                        uid: issuedUsername,
+                        password: issuedPassword,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Download (.txt)</span>
+                  </button>
                 </div>
+                <p className="text-slate-600">
+                  Account is active right away. Copy or share the Name, Username, and Password now — passwords are stored encrypted and cannot be read back later.
+                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const uid =
-                      issuedCredentialBanner.assignedUid ??
-                      issuedCredentialBanner.label;
-                    void navigator.clipboard?.writeText(uid).catch(() => undefined);
-                    setBanner('Emergency UID copied to clipboard.');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
-                >
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Copy UID</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard
-                      ?.writeText(issuedCredentialBanner.emergencyPassword!)
-                      .catch(() => undefined);
-                    setBanner('Emergency password copied to clipboard.');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100"
-                >
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Copy Password</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const uid =
-                      issuedCredentialBanner.assignedUid ??
-                      issuedCredentialBanner.label;
-                    const text = `UID: ${uid}\nPassword: ${issuedCredentialBanner.emergencyPassword}`;
-                    void navigator.clipboard?.writeText(text).catch(() => undefined);
-                    setBanner('Emergency UID and password copied to clipboard.');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Copy Both</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const uid =
-                      issuedCredentialBanner.assignedUid ??
-                      issuedCredentialBanner.label;
-                    downloadEmergencySlip({
-                      displayName: issuedCredentialBanner.label,
-                      uid,
-                      password: issuedCredentialBanner.emergencyPassword!,
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Download Slip (.txt)</span>
-                </button>
-              </div>
-              <p className="text-blue-900">
-                Active immediately with no registration link and no forced password change. The user can keep signing in permanently with this exact Emergency UID and password. Save or download this slip now — the password is not stored in plaintext.
-              </p>
-            </div>
-          ) : null}
+            );
+          })() : null}
           {issuedCredentialBanner.temporaryPassword ? (
             <>
               <p className="font-mono font-bold bg-white border border-blue-100 rounded-lg p-2 text-slate-900 select-all">
@@ -1106,7 +1420,7 @@ export default function UsersView() {
         </form>
       ) : null}
 
-      {/* Direct Add User Form */}
+      {/* Create User Form */}
       {showAddForm && activeOrganizationId ? (
         <form
           onSubmit={(e) => void handleCreateUser(e)}
@@ -1115,182 +1429,17 @@ export default function UsersView() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                {newCredentialMode === 'emergency_direct'
-                  ? 'Emergency UID & Password Generator'
-                  : 'Add User'}
+                Create User
               </h2>
-              {newCredentialMode === 'emergency_direct' ? (
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Instantly generate an authentic, permanent Emergency UID and strong password. The user signs in immediately with no registration link, no email, and no forced password reset.
-                </p>
-              ) : null}
-            </div>
-            {newCredentialMode === 'emergency_direct' ? (
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
-                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Permanent Login · No Reset Needed</span>
-                </span>
-                <button
-                  type="button"
-                  disabled={generatingUid}
-                  onClick={() => {
-                    generateStrongEmergencyPassword();
-                    void handleGenerateUniqueId('emergency');
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 px-3 py-1.5 rounded-lg cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${generatingUid ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
-                  <span>Generate Both</span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-          {newCredentialMode === 'emergency_direct' ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 text-xs text-slate-700">
-              <div className="flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
-                <span>
-                  Authentic org-prefixed UID checked against live records. Copy or download the slip after registration so the user keeps it permanently.
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={!newLoginId.trim()}
-                  onClick={() => {
-                    void navigator.clipboard
-                      ?.writeText(newLoginId.trim())
-                      .catch(() => undefined);
-                    setBanner('Emergency UID copied to clipboard.');
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                >
-                  <Copy className="w-3 h-3" aria-hidden="true" />
-                  <span>Copy UID</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!newPassword}
-                  onClick={() => {
-                    void navigator.clipboard
-                      ?.writeText(newPassword)
-                      .catch(() => undefined);
-                    setBanner('Emergency password copied to clipboard.');
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                >
-                  <Copy className="w-3 h-3" aria-hidden="true" />
-                  <span>Copy Password</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!newLoginId.trim() || !newPassword}
-                  onClick={() => {
-                    const text = `UID: ${newLoginId.trim()}\nPassword: ${newPassword}`;
-                    void navigator.clipboard?.writeText(text).catch(() => undefined);
-                    setBanner('Emergency UID and password copied to clipboard.');
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
-                >
-                  <Copy className="w-3 h-3" aria-hidden="true" />
-                  <span>Copy Both</span>
-                </button>
-              </div>
-            </div>
-          ) : null}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div>
-              <div className="flex items-center justify-between mb-1 gap-2">
-                <label
-                  htmlFor="add-user-login-id"
-                  className="block text-xs font-medium text-slate-700"
-                >
-                  {newCredentialMode === 'emergency_direct'
-                    ? 'Emergency Unique ID (UID)'
-                    : 'Login ID'}
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={generatingUid}
-                    onClick={() => void handleGenerateUniqueId('emergency')}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-900 disabled:opacity-60 cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`w-3 h-3 ${generatingUid ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>Generate UID</span>
-                  </button>
-                  <span className="text-slate-300">|</span>
-                  <button
-                    type="button"
-                    disabled={generatingUid}
-                    onClick={() => void handleGenerateUniqueId('sequential')}
-                    className="text-[11px] font-medium text-slate-600 hover:text-slate-900 disabled:opacity-60 cursor-pointer"
-                  >
-                    Sequential
-                  </button>
-                </div>
-              </div>
-              <input
-                id="add-user-login-id"
-                type="text"
-                required={newCredentialMode === 'emergency_direct'}
-                value={newLoginId}
-                onChange={(e) => setNewLoginId(e.target.value)}
-                placeholder={
-                  newCredentialMode === 'emergency_direct'
-                    ? 'Click Generate UID'
-                    : 'e.g. field.user.01'
-                }
-                className="w-full min-h-[40px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="add-user-email"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
+              <p className="text-xs text-slate-600 mt-0.5">
                 {newCredentialMode === 'emergency_direct'
-                  ? 'Email (optional — not required)'
-                  : 'Email (optional if Login ID set)'}
-              </label>
-              <input
-                id="add-user-email"
-                type="email"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                placeholder="user@organization.com"
-                className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
+                  ? 'Enter the user Name and Password. Username is auto-generated automatically — save to copy or share the login details.'
+                  : 'Create an account with an activation link or temporary password.'}
+              </p>
             </div>
-            <div>
-              <label
-                htmlFor="add-user-name"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Display name
-              </label>
-              <input
-                id="add-user-name"
-                type="text"
-                value={newDisplayName}
-                onChange={(e) => setNewDisplayName(e.target.value)}
-                placeholder="Full name"
-                className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="add-user-credential-mode"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Activation &amp; credentials
+            <div className="shrink-0">
+              <label htmlFor="add-user-credential-mode" className="sr-only">
+                Creation method
               </label>
               <select
                 id="add-user-credential-mode"
@@ -1303,49 +1452,97 @@ export default function UsersView() {
                     | 'manual_password';
                   setNewCredentialMode(nextMode);
                   if (nextMode === 'emergency_direct') {
+                    setShowNewPassword(true);
                     if (!newLoginId.trim()) {
                       void handleGenerateUniqueId('emergency');
                     }
-                    if (!newPassword) {
-                      generateStrongEmergencyPassword();
-                    }
                   }
                 }}
-                className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                className="min-h-[38px] px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
               >
                 <option value="emergency_direct">
-                  Emergency Direct (Unique ID + Password, No Link)
+                  Generated Login (Name, Username &amp; Password)
                 </option>
                 <option value="activation_invite">
-                  Send Activation Link (Pending Activation)
+                  Send Activation Link (Email)
                 </option>
                 <option value="temp_password">
                   Issue Temporary Password
                 </option>
                 <option value="manual_password">
-                  Set Initial Password
+                  Set Initial Password (with Email)
                 </option>
               </select>
             </div>
-            {newCredentialMode === 'manual_password' ||
-            newCredentialMode === 'emergency_direct' ? (
+          </div>
+
+          {newCredentialMode === 'emergency_direct' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label
+                  htmlFor="add-user-name"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Name
+                </label>
+                <input
+                  id="add-user-name"
+                  type="text"
+                  required
+                  value={newDisplayName}
+                  onChange={(e) => setNewDisplayName(e.target.value)}
+                  placeholder="Enter full name"
+                  className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1 gap-2">
+                  <label
+                    htmlFor="add-user-login-id"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Username (auto-generated)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={generatingUid}
+                    onClick={() => void handleGenerateUniqueId('emergency')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${generatingUid ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{generatingUid ? 'Generating...' : 'Regenerate'}</span>
+                  </button>
+                </div>
+                <input
+                  id="add-user-login-id"
+                  type="text"
+                  required
+                  value={newLoginId}
+                  onChange={(e) => setNewLoginId(e.target.value)}
+                  placeholder={generatingUid ? 'Generating username...' : 'Auto-generated username'}
+                  className="w-full min-h-[42px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
+
               <div>
                 <div className="flex items-center justify-between mb-1 gap-2">
                   <label
                     htmlFor="add-user-password"
-                    className="block text-xs font-medium text-slate-700"
+                    className="block text-xs font-semibold text-slate-700"
                   >
-                    {newCredentialMode === 'emergency_direct'
-                      ? 'Emergency password'
-                      : 'Initial password'}
+                    Password
                   </label>
                   <button
                     type="button"
                     onClick={generateStrongEmergencyPassword}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-900 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md cursor-pointer"
                   >
                     <KeyRound className="w-3 h-3" aria-hidden="true" />
-                    <span>Generate Password</span>
+                    <span>Generate</span>
                   </button>
                 </div>
                 <div className="relative">
@@ -1355,11 +1552,12 @@ export default function UsersView() {
                     required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Min 10 chars, upper, lower, digit"
-                    className="w-full min-h-[40px] pl-3 pr-10 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    placeholder="Enter password (min 10 chars)"
+                    className="w-full min-h-[42px] pl-3 pr-10 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
                   />
                   <button
                     type="button"
+                    data-role-plain="true"
                     aria-label={showNewPassword ? 'Hide password' : 'Show password'}
                     onClick={() => setShowNewPassword((prev) => !prev)}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
@@ -1372,48 +1570,162 @@ export default function UsersView() {
                   </button>
                 </div>
               </div>
-            ) : null}
-            <div>
-              <label
-                htmlFor="add-user-role"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Role
-              </label>
-              <select
-                id="add-user-role"
-                value={isSuperAdmin ? newRole : 'org_user'}
-                disabled={!isSuperAdmin}
-                onChange={(e) =>
-                  setNewRole(e.target.value as OrganizationMemberRole)
-                }
-                className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:bg-slate-50"
-              >
-                <option value="org_user">User</option>
-                {isSuperAdmin ? (
-                  <option value="org_admin">Team Admin</option>
-                ) : null}
-              </select>
             </div>
-          </div>
-          <div className="flex justify-end gap-3">
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <div className="flex items-center justify-between mb-1 gap-2">
+                  <label
+                    htmlFor="add-user-login-id"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Username / Login ID
+                  </label>
+                  <button
+                    type="button"
+                    disabled={generatingUid}
+                    onClick={() => void handleGenerateUniqueId('sequential')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${generatingUid ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>Generate</span>
+                  </button>
+                </div>
+                <input
+                  id="add-user-login-id"
+                  type="text"
+                  value={newLoginId}
+                  onChange={(e) => setNewLoginId(e.target.value)}
+                  placeholder="e.g. field.user.01"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="add-user-email"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Email
+                </label>
+                <input
+                  id="add-user-email"
+                  type="email"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder="user@organization.com"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="add-user-name"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Name
+                </label>
+                <input
+                  id="add-user-name"
+                  type="text"
+                  value={newDisplayName}
+                  onChange={(e) => setNewDisplayName(e.target.value)}
+                  placeholder="Full name"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                />
+              </div>
+              {newCredentialMode === 'manual_password' ? (
+                <div>
+                  <div className="flex items-center justify-between mb-1 gap-2">
+                    <label
+                      htmlFor="add-user-password"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Password
+                    </label>
+                    <button
+                      type="button"
+                      onClick={generateStrongEmergencyPassword}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3" aria-hidden="true" />
+                      <span>Generate</span>
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="add-user-password"
+                      type={showNewPassword ? 'text' : 'password'}
+                      required
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Min 10 chars, upper, lower, digit"
+                      className="w-full min-h-[40px] pl-3 pr-10 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                    />
+                    <button
+                      type="button"
+                      data-role-plain="true"
+                      aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                      onClick={() => setShowNewPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showNewPassword ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {isSuperAdmin ? (
+                <div>
+                  <label
+                    htmlFor="add-user-role"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Role
+                  </label>
+                  <select
+                    id="add-user-role"
+                    value={newRole}
+                    onChange={(e) =>
+                      setNewRole(e.target.value as OrganizationMemberRole)
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
+                  >
+                    <option value="org_user">User</option>
+                    <option value="org_admin">Team Admin</option>
+                  </select>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {newCredentialMode === 'emergency_direct' ? (
+            <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                Password must be at least 10 characters with an uppercase letter, lowercase letter, and number. After saving, you can copy or share Name, Username, and Password.
+              </span>
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap justify-end gap-2.5">
             <button
               type="button"
               onClick={() => setShowAddForm(false)}
-              className="min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50"
+              className="min-h-[40px] px-4 py-2 text-sm font-semibold rounded-lg cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={submitting}
-              className="min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-lg"
+              disabled={submitting || (newCredentialMode === 'emergency_direct' && generatingUid)}
+              className="min-h-[40px] px-4 py-2 text-sm font-bold rounded-lg cursor-pointer disabled:opacity-60"
             >
-              {submitting
-                ? 'Creating...'
-                : newCredentialMode === 'emergency_direct'
-                  ? 'Register Emergency User'
-                  : 'Create User'}
+              {submitting ? 'Saving...' : 'Save & Create User'}
             </button>
           </div>
         </form>
@@ -1696,15 +2008,18 @@ export default function UsersView() {
                             <>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setEditingMemberId(member.userId);
-                                  setEditDisplayName(member.displayName ?? '');
-                                  setEditLoginId(member.loginId ?? '');
-                                  setEditRole(member.memberRole);
-                                }}
-                                className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-100"
+                                onClick={() => void handleCopyMemberLoginDetails(member)}
+                                className="min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-md inline-flex items-center gap-1 cursor-pointer"
                               >
-                                Edit
+                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Copy Login</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditLoginModal(member)}
+                                className="min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer"
+                              >
+                                Edit Login
                               </button>
 
                               {!member.isPrimaryAdmin && !isSelf ? (
@@ -2071,6 +2386,281 @@ export default function UsersView() {
           </div>
 
         </section>
+      ) : null}
+
+      {/* Edit & Copy Login Details Modal (accessible anytime for Team Admin & Super Admin) */}
+      {editModalMember ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit and Copy User Login Details"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">
+            <div className="m2-gradient-section-header px-5 py-4 flex items-center justify-between gap-3 sticky top-0 z-10">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold truncate">
+                  Edit &amp; Copy Login Details
+                </h2>
+                <p className="text-xs opacity-90 truncate">
+                  {editModalMember.displayName || editModalMember.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close edit login details modal"
+                onClick={() => setEditModalMember(null)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveEditModal(e)}
+              className="p-5 space-y-4"
+            >
+              {editModalError ? (
+                <div
+                  role="alert"
+                  className="bg-red-50 border border-red-200 text-red-900 rounded-lg px-3.5 py-2.5 text-xs font-medium"
+                >
+                  {editModalError}
+                </div>
+              ) : null}
+              {editModalNotice ? (
+                <div
+                  role="status"
+                  className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg px-3.5 py-2.5 text-xs font-medium"
+                >
+                  {editModalNotice}
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Display Name
+                  </span>
+                  <input
+                    type="text"
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                    placeholder="Full name"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Login UID
+                  </span>
+                  <input
+                    type="text"
+                    value={editAssignedUid}
+                    onChange={(e) => setEditAssignedUid(e.target.value)}
+                    placeholder="e.g. M2-USR-001"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Login ID
+                  </span>
+                  <input
+                    type="text"
+                    value={editLoginId}
+                    onChange={(e) => setEditLoginId(e.target.value)}
+                    placeholder="Optional username / ID"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Login Email
+                  </span>
+                  <input
+                    type="email"
+                    required
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    placeholder="user@company.com"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </label>
+              </div>
+
+              {isSuperAdmin ? (
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Role
+                  </span>
+                  <select
+                    value={editRole}
+                    disabled={
+                      editModalMember.isPrimaryAdmin ||
+                      principal?.userId === editModalMember.userId
+                    }
+                    onChange={(e) =>
+                      setEditRole(e.target.value as OrganizationMemberRole)
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  >
+                    <option value="org_user">User</option>
+                    <option value="org_admin">Team Admin</option>
+                  </select>
+                </label>
+              ) : null}
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    Update Password (Optional)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={generateEditModalPassword}
+                    className="min-h-[30px] px-2.5 py-1 text-[11px] font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>Generate</span>
+                  </button>
+                </div>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editUseTempPassword}
+                    onChange={(e) => {
+                      setEditUseTempPassword(e.target.checked);
+                      setEditSavedPassword(null);
+                    }}
+                  />
+                  <span>Issue temporary password (user changes on next login)</span>
+                </label>
+
+                {!editUseTempPassword ? (
+                  <div className="relative">
+                    <input
+                      type={editShowPassword ? 'text' : 'password'}
+                      value={editNewPassword}
+                      onChange={(e) => {
+                        setEditNewPassword(e.target.value);
+                        setEditSavedPassword(null);
+                      }}
+                      placeholder="Leave blank to keep current password (min 10 chars)"
+                      className="w-full min-h-[40px] pl-3 pr-10 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      data-role-plain="true"
+                      aria-label={editShowPassword ? 'Hide password' : 'Show password'}
+                      onClick={() => setEditShowPassword((v) => !v)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center rounded-md text-slate-600 cursor-pointer"
+                    >
+                      {editShowPassword ? (
+                        <EyeOff className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                ) : null}
+
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Existing passwords are encrypted for security and cannot be read back. Leave blank to keep the current password, or set/generate a new one to copy and share.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        (editUseTempPassword || editNewPassword.length > 0) &&
+                        !editSavedPassword
+                      ) {
+                        setEditModalError(
+                          'Click "Save Login Details" first so the new password is active before copying.',
+                        );
+                        return;
+                      }
+                      void handleCopyMemberLoginDetails(
+                        {
+                          ...editModalMember,
+                          displayName: editDisplayName.trim() || editModalMember.displayName,
+                          assignedUid: editAssignedUid.trim().toUpperCase() || null,
+                          loginId: editLoginId.trim() || null,
+                          email: editEmail.trim().toLowerCase() || editModalMember.email,
+                        },
+                        editSavedPassword,
+                      );
+                    }}
+                    className="min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                    <span>Copy Login Details</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        (editUseTempPassword || editNewPassword.length > 0) &&
+                        !editSavedPassword
+                      ) {
+                        setEditModalError(
+                          'Click "Save Login Details" first so the new password is active before sharing.',
+                        );
+                        return;
+                      }
+                      const shareText = buildLoginDetailsCopyText({
+                        displayName:
+                          editDisplayName.trim() ||
+                          editModalMember.displayName ||
+                          editModalMember.loginId ||
+                          editModalMember.email,
+                        assignedUid: editAssignedUid.trim().toUpperCase() || null,
+                        loginId: editLoginId.trim() || null,
+                        email: editEmail.trim().toLowerCase() || editModalMember.email,
+                        memberRole: editModalMember.memberRole,
+                        password: editSavedPassword,
+                      });
+                      void handleShareText(
+                        `M2 Report Login — ${editDisplayName.trim() || editModalMember.email}`,
+                        shareText,
+                        'Login details shared.',
+                      );
+                    }}
+                    className="min-h-[40px] px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4" aria-hidden="true" />
+                    <span>Share</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditModalMember(null)}
+                    className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl cursor-pointer"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-bold rounded-xl cursor-pointer disabled:opacity-60"
+                  >
+                    {submitting ? 'Saving...' : 'Save Login Details'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
       ) : null}
     </div>
   );

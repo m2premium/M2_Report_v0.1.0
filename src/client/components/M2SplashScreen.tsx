@@ -5,7 +5,7 @@ import {
   ShieldCheck,
   type LucideIcon,
 } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import splashHeroBg from '../../assets/images/m2_splash_hero_bg_1798399112477.jpg';
 
 export interface M2SplashCapability {
   icon: LucideIcon;
@@ -39,13 +39,13 @@ export const M2_REPORT_SPLASH_CONFIG: M2SplashAppConfig = {
   ecosystemLabel: 'M2 Ecosystem',
   tagline: 'Unified Data Intelligence',
   description:
-    'Validate records accurately, collect structured field data with GPS and timestamps, and turn submissions into clear executive reports.',
-  canvasFrom: '#050C18',
-  canvasTo: '#0B1D36',
-  accentPrimary: '#2563EB',
-  accentHover: '#1D4ED8',
+    'A unified platform for data validation, field collection, GPS tracking, and executive reporting.',
+  canvasFrom: '#040B1A',
+  canvasTo: '#0A1E3D',
+  accentPrimary: '#1D63FF',
+  accentHover: '#1552DB',
   accentInk: '#FFFFFF',
-  surfaceGlow: 'rgba(37, 99, 235, 0.42)',
+  surfaceGlow: 'rgba(29, 99, 255, 0.55)',
   icon: BarChart3,
   capabilities: [
     {
@@ -64,7 +64,7 @@ export const M2_REPORT_SPLASH_CONFIG: M2SplashAppConfig = {
       summary: 'Transform organization submissions into pivots, charts, and ready exports.',
     },
   ],
-  portalLabel: 'ENTER PORTAL',
+  portalLabel: 'Enter Portal',
   footerNote: 'M2 Report · Organization Reporting Platform',
 };
 
@@ -74,143 +74,135 @@ interface M2SplashScreenProps {
 }
 
 /**
- * Universal Splash Screen Engine for the M2 Ecosystem.
- * Each M2 app passes its own identity, colors, icon, description, and capabilities
- * without sharing or merging authentication portals.
+ * M2 Report Splash / Loading Screen.
+ * Mirrors the editorial hero style while keeping interactive controls crisp,
+ * tinted by the active global M2 app skin, and strictly gating login behind
+ * the Enter Portal button.
  */
 export function M2SplashScreen({ config, onEnterPortal }: M2SplashScreenProps) {
-  const BrandIcon = config.icon;
-  const portalLabel = config.portalLabel ?? 'ENTER PORTAL';
-
-  const cssVars = {
-    '--m2-splash-accent': config.accentPrimary,
-    '--m2-splash-accent-hover': config.accentHover,
-    '--m2-splash-accent-ink': config.accentInk,
-    '--m2-splash-glow': config.surfaceGlow,
-    backgroundImage: `linear-gradient(155deg, ${config.canvasFrom} 0%, ${config.canvasTo} 100%)`,
-  } as CSSProperties;
+  const portalLabel = config.portalLabel ?? 'Enter Portal';
 
   return (
     <div
       data-m2-splash={config.appId}
-      style={cssVars}
-      className="relative min-h-dvh w-full overflow-x-clip text-white flex flex-col justify-between px-5 sm:px-8 lg:px-12 py-6 sm:py-9 font-sans antialiased"
+      className="relative min-h-dvh w-full overflow-hidden flex flex-col justify-end items-center bg-[#061124] font-sans antialiased select-none"
     >
-      {/* Subtle atmospheric glow & crisp geometric horizon arcs */}
+      {/* Full-bleed editorial portrait & analytics monitor background */}
+      <img
+        src={splashHeroBg}
+        alt=""
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 w-full h-full object-cover object-top"
+      />
+
+      {/* Smooth dark navy vignette blending the portrait seamlessly into the foreground UI */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 overflow-hidden"
-      >
-        <div
-          className="absolute -top-32 left-1/2 -translate-x-1/2 w-[min(92vw,760px)] h-[420px] rounded-full blur-3xl opacity-45"
-          style={{
-            background: `radial-gradient(circle, ${config.surfaceGlow} 0%, transparent 72%)`,
-          }}
-        />
-        <svg
-          className="absolute inset-x-0 top-0 w-full h-full opacity-[0.07]"
-          viewBox="0 0 1440 900"
-          preserveAspectRatio="xMidYMid slice"
-          fill="none"
-        >
-          <circle cx="720" cy="180" r="300" stroke="#E2E8F0" strokeWidth="1" />
-          <circle cx="720" cy="180" r="460" stroke="#E2E8F0" strokeWidth="1" />
-          <circle cx="720" cy="180" r="640" stroke="#E2E8F0" strokeWidth="1" />
-          <line x1="0" y1="680" x2="1440" y2="680" stroke="#E2E8F0" strokeWidth="1" />
-        </svg>
-      </div>
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(5, 14, 34, 0.12) 0%, rgba(5, 14, 34, 0.18) 32%, rgba(7, 20, 48, 0.72) 56%, rgba(6, 17, 38, 0.94) 76%, rgba(4, 11, 26, 0.99) 100%)',
+        }}
+      />
 
-      {/* Top minimal wordmark row */}
-      <header className="relative z-10 max-w-6xl w-full mx-auto flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div
-            className="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-sm tracking-tight text-white border border-white/20"
-            style={{ backgroundColor: config.accentPrimary }}
+      {/* Subtle skin-matched radial glow behind the center icon badge */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-[22%] left-1/2 -translate-x-1/2 w-[min(92vw,480px)] h-[300px] rounded-full blur-3xl opacity-55"
+        style={{
+          background:
+            'radial-gradient(circle, var(--m2-accent-glow, rgba(34, 197, 255, 0.45)) 0%, transparent 72%)',
+        }}
+      />
+
+      {/* Centered lower foreground lockup matching the reference design */}
+      <main className="relative z-10 w-full max-w-md mx-auto px-6 pb-[max(2.75rem,calc(env(safe-area-inset-bottom)+2rem))] pt-28 flex flex-col items-center text-center m2-splash-enter">
+        {/* Rounded-square M2 Report emblem with analytics chart glyph */}
+        <div
+          className="mb-5 w-[96px] h-[96px] sm:w-[106px] sm:h-[106px] rounded-[1.7rem] flex flex-col items-center justify-center gap-1 border-[1.5px] border-sky-300/60"
+          style={{
+            backgroundImage:
+              'var(--m2-grad-primary, linear-gradient(160deg, #1E6BFF 0%, #06319A 100%))',
+            backgroundColor: 'var(--m2-accent, #1D63FF)',
+            boxShadow:
+              '0 18px 46px -8px var(--m2-accent-glow, rgba(29, 99, 255, 0.72)), inset 0 1px 0 rgba(255,255,255,0.45)',
+          }}
+        >
+          <BarChart3
+            className="w-8 h-8 sm:w-9 sm:h-9 text-white"
+            strokeWidth={2.4}
+            aria-hidden="true"
+          />
+          <span
+            className="text-xl sm:text-[1.4rem] font-extrabold tracking-tight leading-none text-white"
+            style={{ color: 'var(--m2-btn-text, #FFFFFF)' }}
           >
             {config.wordmarkBadge}
-          </div>
-          <span className="text-sm font-semibold tracking-wide text-slate-100">
-            {config.appName}
           </span>
         </div>
 
-        <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-slate-300/80">
-          {config.ecosystemLabel ?? 'M2 Ecosystem'}
-        </span>
-      </header>
-
-      {/* Center hero focus */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center text-center max-w-3xl w-full mx-auto py-10 sm:py-14 m2-splash-enter">
-        <div
-          className="mb-7 sm:mb-8 w-20 h-20 sm:w-24 sm:h-24 rounded-3xl flex items-center justify-center border border-white/20 shadow-2xl"
-          style={{
-            background: `linear-gradient(145deg, ${config.accentPrimary}, ${config.canvasTo})`,
-            boxShadow: `0 22px 60px -18px ${config.surfaceGlow}`,
-          }}
-        >
-          <BrandIcon className="w-9 h-9 sm:w-11 sm:h-11 text-white" aria-hidden="true" />
-        </div>
-
-        <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.28em] text-slate-300/90 mb-3">
-          {config.tagline}
-        </p>
-
-        <h1 className="text-[clamp(2.5rem,6vw,4.5rem)] font-bold tracking-[-0.03em] leading-[1.06] text-white [text-wrap:balance] mb-4 sm:mb-5">
-          {config.appName}
+        {/* Hero Heading: "Welcome to" / "M2 Report" */}
+        <h1 className="flex flex-col items-center leading-[1.06] tracking-[-0.02em] mb-2">
+          <span className="text-[clamp(2rem,8.5vw,2.75rem)] font-bold text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]">
+            Welcome to
+          </span>
+          <span className="m2-splash-hero-accent text-[clamp(2.25rem,10vw,3.15rem)] font-extrabold drop-shadow-[0_2px_14px_rgba(0,0,0,0.45)]">
+            {config.appName}
+          </span>
         </h1>
 
-        <p className="max-w-xl text-[clamp(0.95rem,1.5vw,1.125rem)] leading-relaxed text-slate-300 [text-wrap:pretty] mb-9 sm:mb-11">
-          {config.description}
-        </p>
+        {/* Curved glowing wave accent underline */}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 280 28"
+          className="w-56 sm:w-64 h-6 mb-7 sm:mb-8 overflow-visible"
+          fill="none"
+        >
+          <defs>
+            <linearGradient id="m2HeroSwoosh" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="var(--m2-accent, #22D3EE)" stopOpacity="0" />
+              <stop offset="28%" stopColor="var(--m2-accent, #22D3EE)" stopOpacity="0.9" />
+              <stop offset="68%" stopColor="#3B82F6" stopOpacity="0.95" />
+              <stop offset="100%" stopColor="#3B82F6" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M8,18 C75,24 140,2 272,16"
+            stroke="url(#m2HeroSwoosh)"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+          />
+          <path
+            d="M36,20 C96,26 155,8 250,15"
+            stroke="#67E8F9"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+            opacity="0.7"
+          />
+        </svg>
 
+        {/* Sleek horizontal glowing loading bar */}
+        <div
+          aria-hidden="true"
+          className="relative w-56 sm:w-64 h-[6px] rounded-full overflow-hidden mb-8 sm:mb-9 bg-slate-200/80 shadow-[0_2px_10px_rgba(0,0,0,0.35)]"
+        >
+          <div className="m2-splash-bar h-full rounded-full" />
+        </div>
+
+        {/* Pill-rounded Enter Portal CTA button */}
         <button
           type="button"
           data-splash-cta="true"
           onClick={onEnterPortal}
-          className="group min-h-[54px] px-9 sm:px-11 py-3.5 rounded-2xl text-sm sm:text-base font-bold tracking-[0.12em] uppercase inline-flex items-center justify-center gap-3 cursor-pointer transition-all duration-200 active:scale-[0.99]"
+          className="group min-h-[54px] min-w-[218px] px-9 py-3 rounded-full text-base sm:text-lg font-bold tracking-wide inline-flex items-center justify-center gap-3 cursor-pointer transition-all duration-200 active:scale-[0.98]"
         >
           <span>{portalLabel}</span>
           <ArrowRight
-            className="w-4 h-4 sm:w-5 sm:h-5 transition-transform duration-200 group-hover:translate-x-1"
+            className="w-5 h-5 transition-transform duration-200 group-hover:translate-x-1"
             aria-hidden="true"
           />
         </button>
       </main>
-
-      {/* Hairline-divided capability strip + minimal footer */}
-      <footer className="relative z-10 max-w-5xl w-full mx-auto space-y-6">
-        <div className="border-t border-white/12 pt-6 grid grid-cols-1 sm:grid-cols-3 gap-6 sm:gap-0 sm:divide-x sm:divide-white/12">
-          {config.capabilities.map((cap) => {
-            const CapIcon = cap.icon;
-            return (
-              <div
-                key={cap.title}
-                className="flex flex-col items-start sm:items-center sm:text-center sm:px-6 gap-2"
-              >
-                <div className="flex items-center gap-2 text-white">
-                  <CapIcon
-                    className="w-4 h-4 shrink-0"
-                    style={{ color: '#93C5FD' }}
-                    aria-hidden="true"
-                  />
-                  <h2 className="text-sm font-semibold tracking-wide text-white">
-                    {cap.title}
-                  </h2>
-                </div>
-                <p className="text-xs sm:text-[13px] leading-relaxed text-slate-300/85 max-w-xs">
-                  {cap.summary}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-
-        {config.footerNote ? (
-          <p className="text-center text-[11px] font-medium tracking-wider text-slate-400/80">
-            {config.footerNote}
-          </p>
-        ) : null}
-      </footer>
     </div>
   );
 }

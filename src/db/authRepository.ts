@@ -617,9 +617,9 @@ export async function findUserWithCredentialsByIdentifier(
       .leftJoin(userCredentials, eq(userCredentials.userId, users.id))
       .where(
         or(
-          eq(users.loginId, normalizedLower),
+          sql`lower(${users.loginId}) = ${normalizedLower}`,
           sql`lower(${users.email}) = ${normalizedLower}`,
-          eq(users.assignedUid, normalizedUpper),
+          sql`upper(${users.assignedUid}) = ${normalizedUpper}`,
         ),
       )
       .limit(1);

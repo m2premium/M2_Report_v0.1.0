@@ -2198,6 +2198,8 @@ export async function updateOrgMemberDetailsAndStatus(input: {
   organizationId: number;
   targetUserId: number;
   loginId?: string | null;
+  email?: string;
+  assignedUid?: string | null;
   displayName?: string | null;
   memberRole?: OrganizationMemberRole;
   membershipStatus?: 'active' | 'suspended' | 'deactivated';
@@ -2209,6 +2211,14 @@ export async function updateOrgMemberDetailsAndStatus(input: {
   const now = new Date();
   const normalizedLoginId =
     input.loginId !== undefined ? normalizeLoginId(input.loginId) : undefined;
+  const normalizedEmail =
+    input.email !== undefined ? input.email.trim().toLowerCase() : undefined;
+  const normalizedAssignedUid =
+    input.assignedUid !== undefined
+      ? input.assignedUid
+        ? input.assignedUid.trim().toUpperCase()
+        : null
+      : undefined;
 
   const updatedResult = await db.transaction(async (tx) => {
     const [org] = await tx
@@ -2314,6 +2324,27 @@ export async function updateOrgMemberDetailsAndStatus(input: {
       assertSeatPolicyAllowsAddition(seatPolicy);
     }
 
+    if (normalizedEmail && isLockedSuperAdminEmail(normalizedEmail)) {
+      throw new UserDomainError(
+        'CANNOT_MODIFY_SUPER_ADMIN',
+        `The reserved Super Admin email (${LOCKED_SUPER_ADMIN_EMAIL}) cannot be assigned.`,
+      );
+    }
+
+    if (normalizedEmail && normalizedEmail !== row.user.email.toLowerCase()) {
+      const [dupEmail] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, normalizedEmail))
+        .limit(1);
+      if (dupEmail && dupEmail.id !== row.user.id) {
+        throw new UserDomainError(
+          'EMAIL_ALREADY_EXISTS',
+          'This email address is already assigned to another account.',
+        );
+      }
+    }
+
     if (normalizedLoginId) {
       const [dup] = await tx
         .select({ id: users.id })
@@ -2324,6 +2355,20 @@ export async function updateOrgMemberDetailsAndStatus(input: {
         throw new UserDomainError(
           'LOGIN_ID_ALREADY_EXISTS',
           'This Login ID is already assigned to another account.',
+        );
+      }
+    }
+
+    if (normalizedAssignedUid) {
+      const [dupUid] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.assignedUid, normalizedAssignedUid))
+        .limit(1);
+      if (dupUid && dupUid.id !== row.user.id) {
+        throw new UserDomainError(
+          'LOGIN_ID_ALREADY_EXISTS',
+          'This Assigned UID is already assigned to another account.',
         );
       }
     }
@@ -2345,7 +2390,12 @@ export async function updateOrgMemberDetailsAndStatus(input: {
       .returning();
 
     let nextUser = row.user;
-    if (input.displayName !== undefined || normalizedLoginId !== undefined) {
+    if (
+      input.displayName !== undefined ||
+      normalizedLoginId !== undefined ||
+      normalizedEmail !== undefined ||
+      normalizedAssignedUid !== undefined
+    ) {
       const [u] = await tx
         .update(users)
         .set({
@@ -2354,6 +2404,10 @@ export async function updateOrgMemberDetailsAndStatus(input: {
             : {}),
           ...(normalizedLoginId !== undefined
             ? { loginId: normalizedLoginId }
+            : {}),
+          ...(normalizedEmail !== undefined ? { email: normalizedEmail } : {}),
+          ...(normalizedAssignedUid !== undefined
+            ? { assignedUid: normalizedAssignedUid }
             : {}),
           updatedAt: now,
         })

@@ -48,18 +48,38 @@ export function AppRefreshButton({
         <div
           role="status"
           aria-live="assertive"
-          className="fixed inset-0 z-[100] bg-[var(--m2-bg-app,#f1f5f9)] text-[var(--m2-text-primary,#0f172a)] flex flex-col items-center justify-center p-6"
+          className="m2-splash-shell fixed inset-0 z-[100] flex flex-col items-center justify-center px-6 py-10 overflow-hidden"
         >
-          <div className="w-full max-w-sm rounded-2xl border-[1.5px] border-black bg-white p-6 text-center shadow-[0_8px_24px_rgba(0,0,0,0.2)] space-y-3">
-            <div className="mx-auto w-12 h-12 rounded-2xl bg-[#0B2E59] text-white flex items-center justify-center border border-black">
-              <RefreshCw className="w-6 h-6 animate-spin" aria-hidden="true" />
+          <div className="relative z-10 flex flex-col items-center text-center max-w-md w-full m2-splash-enter">
+            <div
+              className="relative mb-7 w-20 h-20 rounded-[1.5rem] flex items-center justify-center border border-white/25"
+              style={{
+                backgroundImage: 'var(--m2-grad-primary)',
+                backgroundColor: 'var(--m2-accent, #2563EB)',
+                boxShadow:
+                  '0 18px 46px -12px var(--m2-accent-glow, rgba(37, 99, 235, 0.6)), inset 0 1px 0 rgba(255,255,255,0.35)',
+              }}
+            >
+              <span
+                className="text-3xl font-extrabold tracking-tight leading-none select-none"
+                style={{ color: 'var(--m2-btn-text, #FFFFFF)' }}
+              >
+                M2
+              </span>
             </div>
-            <h2 className="text-base font-bold text-slate-900">
-              Refreshing M2 Report...
+            <h2 className="text-2xl font-bold tracking-tight mb-2">
+              <span className="m2-splash-title-primary">Refreshing </span>
+              <span className="m2-splash-title-accent">M2 Report</span>
             </h2>
-            <p className="text-xs text-slate-600">
+            <p className="text-sm m2-splash-subtitle mb-7">
               Loading latest app state and subscription status.
             </p>
+            <div
+              aria-hidden="true"
+              className="relative w-52 h-[3px] rounded-full overflow-hidden m2-splash-track"
+            >
+              <div className="m2-splash-bar h-full rounded-full" />
+            </div>
           </div>
         </div>
       ) : null}

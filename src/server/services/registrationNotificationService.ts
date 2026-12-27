@@ -53,12 +53,15 @@ class UnconfiguredEmailProvider implements EmailProviderInterface {
 
 class WebhookEmailProvider implements EmailProviderInterface {
   readonly providerCode = 'webhook';
+  private readonly webhookUrl: string;
+  private readonly apiKey: string;
+  private readonly fromAddress: string;
 
-  constructor(
-    private readonly webhookUrl: string,
-    private readonly apiKey: string,
-    private readonly fromAddress: string,
-  ) {}
+  constructor(webhookUrl: string, apiKey: string, fromAddress: string) {
+    this.webhookUrl = webhookUrl;
+    this.apiKey = apiKey;
+    this.fromAddress = fromAddress;
+  }
 
   isConfigured(): boolean {
     return Boolean(this.webhookUrl && this.fromAddress);
