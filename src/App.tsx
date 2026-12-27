@@ -6,6 +6,7 @@ import {
   FileText,
   Lock,
   LogIn,
+  RefreshCw,
   Shield,
   ShieldCheck,
   User,
@@ -169,9 +170,11 @@ const FOOTER_HIGHLIGHTS = [
 function UnauthenticatedShell({
   onOpenLogin,
   onOpenSuperAdminLogin,
+  onRefreshToSplash,
 }: {
   onOpenLogin: (initialScope?: 'team_admin' | 'user') => void;
   onOpenSuperAdminLogin: () => void;
+  onRefreshToSplash?: () => void;
 }) {
   const { sessionExpiredMessage } = usePlatform();
 
@@ -255,14 +258,28 @@ function UnauthenticatedShell({
             <span>M2 Report</span>
           </a>
 
-          <button
-            type="button"
-            onClick={() => onOpenLogin('user')}
-            className="m2-tactile-btn min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Sign In</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onRefreshToSplash ? (
+              <button
+                type="button"
+                onClick={onRefreshToSplash}
+                aria-label="Refresh and return to welcome screen"
+                title="Refresh"
+                className="w-[38px] h-[38px] sm:w-[40px] sm:h-[40px] rounded-xl border border-slate-300 bg-white/95 hover:bg-slate-50 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)]"
+              >
+                <RefreshCw className="w-4 h-4 shrink-0" aria-hidden="true" />
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => onOpenLogin('user')}
+              className="m2-tactile-btn min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-5 py-1.5 text-xs sm:text-sm font-semibold rounded-xl inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Sign In</span>
+            </button>
+          </div>
         </header>
 
         {/* Main Hero, Description Pillars & Login Actions */}
@@ -791,7 +808,12 @@ function AuthenticatedWorkspace({
 const SPLASH_ENTERED_STORAGE_KEY = 'm2_report_splash_entered_v1';
 
 function PlatformRouter() {
-  const { isAuthenticated, authLoading, sessionExpiredMessage } = usePlatform();
+  const {
+    isAuthenticated,
+    authLoading,
+    sessionExpiredMessage,
+    clearSessionAlerts,
+  } = usePlatform();
 
   const [splashEntered, setSplashEntered] = useState<boolean>(() => {
     try {
@@ -809,6 +831,18 @@ function PlatformRouter() {
     }
     setSplashEntered(true);
   }, []);
+
+  const handleRefreshToSplash = useCallback(() => {
+    try {
+      window.sessionStorage.removeItem(SPLASH_ENTERED_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors in restricted browsing contexts.
+    }
+    clearSessionAlerts();
+    setAuthPortal(null);
+    setSplashEntered(false);
+    navigateAuthHistory('landing', '/', { replace: true });
+  }, [clearSessionAlerts]);
 
   const [isRegisterRoute, setIsRegisterRoute] = useState<boolean>(
     () => (window.location.pathname.replace(/\/+$/, '') || '/') === '/register',
@@ -987,6 +1021,7 @@ function PlatformRouter() {
               }
             }
           }}
+          onRefreshToSplash={handleRefreshToSplash}
         />
       );
     }
@@ -1009,6 +1044,7 @@ function PlatformRouter() {
           setAuthPortal('super_admin');
           navigateAuthHistory('super_admin_login', '/super-admin-login');
         }}
+        onRefreshToSplash={handleRefreshToSplash}
       />
     );
   }

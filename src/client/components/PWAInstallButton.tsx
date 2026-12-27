@@ -826,6 +826,7 @@ export function PWAInstallButton({
       <>
         <button
           type="button"
+          data-pwa-install-btn="true"
           onClick={() => setOpen(true)}
           title={buttonTitle}
           aria-label={
@@ -856,6 +857,7 @@ export function PWAInstallButton({
       <>
         <button
           type="button"
+          data-pwa-install-btn="true"
           onClick={() => setOpen(true)}
           title={buttonTitle}
           aria-label={
@@ -900,6 +902,7 @@ export function PWAInstallButton({
     <>
       <button
         type="button"
+        data-pwa-install-btn="true"
         onClick={() => setOpen(true)}
         title={buttonTitle}
         aria-label={

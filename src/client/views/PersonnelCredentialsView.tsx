@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   FileBadge2,
+  Globe,
   KeyRound,
   Landmark,
   Search,
@@ -38,6 +39,10 @@ import {
 } from '../components/StateViews.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
 import { useBackHandler } from '../lib/backNavigation.ts';
+import {
+  useAppLanguage,
+  type AppLanguage,
+} from '../lib/languagePreference.ts';
 
 type PersonnelTab = 'registry' | 'modification' | 'financial' | 'security';
 
@@ -75,6 +80,18 @@ export default function PersonnelCredentialsView() {
 
   const canBrowseDirectory =
     effectiveRole === 'super_admin' || effectiveRole === 'org_admin';
+
+  const [appLanguage, setAppLanguage] = useAppLanguage(principal?.userId);
+  const [languageNotice, setLanguageNotice] = useState<string | null>(null);
+
+  const handleSelectLanguage = (lang: AppLanguage) => {
+    setAppLanguage(lang);
+    setLanguageNotice(
+      lang === 'ha'
+        ? 'An zaɓi harshen Hausa.'
+        : 'Language updated to English.',
+    );
+  };
 
   const [selectedUserId, setSelectedUserId] = useState<'me' | string>('me');
   const [directory, setDirectory] = useState<PersonnelDirectoryEntry[]>([]);
@@ -769,6 +786,67 @@ export default function PersonnelCredentialsView() {
               </div>
             </div>
           </section>
+
+          {/* Language Preference (English / Hausa) — available inside every role's own Profile */}
+          {selectedUserId === 'me' || profile.userId === principal?.userId ? (
+            <section
+              aria-label="Language Preference"
+              className="bg-white border border-slate-200 rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 flex items-center justify-center shrink-0">
+                  <Globe className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Language / Harshe
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Choose your preferred language (English or Hausa).
+                  </p>
+                  {languageNotice ? (
+                    <p
+                      role="status"
+                      className="mt-1 text-xs font-medium text-emerald-700"
+                    >
+                      {languageNotice}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Select display language"
+                className="inline-flex items-center gap-2 shrink-0"
+              >
+                <button
+                  type="button"
+                  aria-pressed={appLanguage === 'en'}
+                  onClick={() => handleSelectLanguage('en')}
+                  className={`min-h-[40px] px-4 py-1.5 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    appLanguage === 'en'
+                      ? 'bg-blue-700 text-white border-blue-800 shadow-sm'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  English
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={appLanguage === 'ha'}
+                  onClick={() => handleSelectLanguage('ha')}
+                  className={`min-h-[40px] px-4 py-1.5 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    appLanguage === 'ha'
+                      ? 'bg-blue-700 text-white border-blue-800 shadow-sm'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  Hausa
+                </button>
+              </div>
+            </section>
+          ) : null}
 
           {/* 4 Section Tabs */}
           <div

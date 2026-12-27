@@ -698,8 +698,8 @@ div.bg-blue-700.rounded-2xl {
   background-image: none !important;
   background-color: var(--m2-role-header-bg) !important;
   color: var(--m2-role-header-text) !important;
-  border-right: 1.5px solid var(--m2-role-header-border) !important;
-  box-shadow: 4px 0 18px -6px rgba(15, 23, 42, 0.25) !important;
+  border-right: 1.5px solid #000000 !important;
+  box-shadow: 3px 0 8px rgba(0, 0, 0, 0.50) !important;
 }
 
 [data-role-sidebar] > div {
@@ -725,6 +725,13 @@ div.bg-blue-700.rounded-2xl {
   box-shadow: none !important;
 }
 
+[data-role-sidebar] nav button:not([data-role-nav-active="true"]):not([aria-current="page"]),
+[data-m2-mode="dark"] [data-role-sidebar] nav button:not([data-role-nav-active="true"]):not([aria-current="page"]),
+[data-m2-mode="light"] [data-role-sidebar] nav button:not([data-role-nav-active="true"]):not([aria-current="page"]) {
+  border: 1.5px solid #000000 !important;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.55) !important;
+}
+
 [data-role-sidebar] button:not([data-role-nav-active="true"]):not([aria-current="page"]) *:not([data-badge="true"]):not([data-header-badge="true"]) {
   color: var(--m2-role-header-text) !important;
   text-shadow: none !important;
@@ -732,7 +739,8 @@ div.bg-blue-700.rounded-2xl {
 
 [data-role-sidebar] button:not([data-role-nav-active="true"]):not([aria-current="page"]):hover:not(:disabled) {
   background-color: var(--m2-role-header-btn-hover-bg) !important;
-  border-color: var(--m2-role-header-btn-border) !important;
+  border-color: #000000 !important;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.65) !important;
 }
 
 [data-role-sidebar] button[data-role-nav-active="true"],
@@ -741,10 +749,10 @@ div.bg-blue-700.rounded-2xl {
 [data-m2-mode="light"] [data-role-sidebar] button[data-role-nav-active="true"] {
   background-image: none !important;
   background-color: var(--m2-role-header-active-bg) !important;
-  border: 1.5px solid var(--m2-role-header-active-bg) !important;
+  border: 1.5px solid #000000 !important;
   color: var(--m2-role-header-active-text) !important;
   text-shadow: none !important;
-  box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.35) !important;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.65) !important;
 }
 
 [data-role-sidebar] button[data-role-nav-active="true"] *:not([data-badge="true"]),
@@ -788,9 +796,9 @@ div.bg-blue-700.rounded-2xl {
 [data-m2-mode="light"] [data-role-bottom-nav] {
   background-image: none !important;
   background-color: var(--m2-role-header-bg) !important;
-  border-top: 1.5px solid var(--m2-role-header-border) !important;
+  border-top: 1.5px solid #000000 !important;
   color: var(--m2-role-header-text) !important;
-  box-shadow: 0 -4px 16px -4px rgba(15, 23, 42, 0.24) !important;
+  box-shadow: 0 -3px 8px rgba(0, 0, 0, 0.50) !important;
 }
 
 [data-role-bottom-nav] button,
@@ -798,10 +806,10 @@ div.bg-blue-700.rounded-2xl {
 [data-m2-mode="light"] [data-role-bottom-nav] button {
   background-image: none !important;
   background-color: transparent !important;
-  border: 1px solid transparent !important;
+  border: 1.5px solid #000000 !important;
   color: var(--m2-role-header-text) !important;
   text-shadow: none !important;
-  box-shadow: none !important;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.55) !important;
   border-radius: 0.625rem;
   margin-top: 0.25rem;
   margin-bottom: 0.25rem;
@@ -816,8 +824,9 @@ div.bg-blue-700.rounded-2xl {
 [data-m2-mode="dark"] [data-role-bottom-nav] button[aria-current="page"],
 [data-m2-mode="light"] [data-role-bottom-nav] button[aria-current="page"] {
   background-color: var(--m2-role-header-active-bg) !important;
-  border-color: var(--m2-role-header-active-bg) !important;
+  border: 1.5px solid #000000 !important;
   color: var(--m2-role-header-active-text) !important;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.65) !important;
 }
 
 [data-role-bottom-nav] button[aria-current="page"] *:not([data-status-dot="true"]) {
@@ -827,6 +836,25 @@ div.bg-blue-700.rounded-2xl {
 [data-role-bottom-nav] [data-status-dot="true"] {
   background-color: #E11D48 !important;
   color: #FFFFFF !important;
+}
+
+/* Install App button in navigation bars — crisp black border and black shadow */
+[data-role-sidebar] [data-pwa-install-btn="true"],
+[data-role-header] [data-pwa-install-btn="true"],
+[data-role-bottom-nav] [data-pwa-install-btn="true"],
+[data-m2-mode="dark"] [data-pwa-install-btn="true"],
+[data-m2-mode="light"] [data-pwa-install-btn="true"] {
+  border: 1.5px solid #000000 !important;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.55) !important;
+}
+
+[data-role-sidebar] [data-pwa-install-btn="true"]:hover:not(:disabled),
+[data-role-header] [data-pwa-install-btn="true"]:hover:not(:disabled),
+[data-role-bottom-nav] [data-pwa-install-btn="true"]:hover:not(:disabled),
+[data-m2-mode="dark"] [data-pwa-install-btn="true"]:hover:not(:disabled),
+[data-m2-mode="light"] [data-pwa-install-btn="true"]:hover:not(:disabled) {
+  border-color: #000000 !important;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.65) !important;
 }
 
 /* Protected Universal M2 Splash Screen CTA & compositor-only entry motion */

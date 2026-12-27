@@ -13,6 +13,7 @@ import {
   type BillingCurrency,
 } from '../../shared/config/currency.ts';
 import type { ActivePaymentAccountView } from '../../shared/types/subscriptionRequest.ts';
+import { AppRefreshButton } from '../components/AppRefreshButton.tsx';
 import { PaymentAccountCard } from '../components/PaymentAccountCard.tsx';
 import { EmptyState, ErrorState, LoadingState } from '../components/StateViews.tsx';
 import type { NavViewId } from '../config/navigation.ts';
@@ -738,6 +739,18 @@ export default function OrgBillingView({
           ) : null}
         </section>
       ) : null}
+
+      <footer className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-3">
+        <span>
+          Refresh the app to load the latest subscription status and updates.
+        </span>
+        <AppRefreshButton
+          label="Refresh App"
+          onBeforeReload={() => {
+            void loadBilling();
+          }}
+        />
+      </footer>
     </div>
   );
 }

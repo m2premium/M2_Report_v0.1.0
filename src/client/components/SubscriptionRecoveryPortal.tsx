@@ -26,6 +26,7 @@ import type {
 } from '../../shared/types/subscriptionRequest.ts';
 import type { OfficialTierCatalogEntry } from '../../shared/types/tenant.ts';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { AppRefreshButton } from './AppRefreshButton.tsx';
 import { PaymentAccountCard } from './PaymentAccountCard.tsx';
 import { RecoverySupportChat } from './RecoverySupportChat.tsx';
 import { EmptyState, ErrorState, LoadingState } from './StateViews.tsx';
@@ -697,6 +698,10 @@ export function SubscriptionRecoveryPortal({
                 {recovery.supportFallback.phone}
               </span>
             ) : null}
+            <AppRefreshButton
+              label="Refresh App"
+              onBeforeReload={onRefresh}
+            />
           </div>
         </footer>
       </main>

@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   Lock,
+  RefreshCw,
   Shield,
   Users,
 } from 'lucide-react';
@@ -55,11 +56,13 @@ export function LoginView({
   initialAccessScope = 'team_admin',
   onOpenUserRegistration,
   onCancel,
+  onRefreshToSplash,
 }: {
   portal?: LoginPortal;
   initialAccessScope?: 'team_admin' | 'user';
   onOpenUserRegistration?: () => void;
   onCancel?: () => void;
+  onRefreshToSplash?: () => void;
 }) {
   const {
     apiClient,
@@ -448,7 +451,18 @@ export function LoginView({
       className={`min-h-dvh flex flex-col justify-center px-4 py-3 sm:py-4 sm:px-6 ${theme.pageBg}`}
     >
       <div className="w-full max-w-md mx-auto space-y-3 sm:space-y-4">
-        <div className="text-center space-y-2">
+        <div className="relative text-center space-y-2">
+          {onRefreshToSplash ? (
+            <button
+              type="button"
+              onClick={onRefreshToSplash}
+              aria-label="Refresh and return to welcome screen"
+              title="Refresh"
+              className="absolute right-0 top-0 w-9 h-9 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center shadow-xs transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--m2-border-focus)]"
+            >
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            </button>
+          ) : null}
           <div
             className={`mx-auto w-10 h-10 rounded-xl flex items-center justify-center ${theme.iconBadge}`}
           >
